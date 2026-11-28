@@ -1,7 +1,7 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — Symbol completo; faltan statics, colecciones ES2025 y métodos genéricos de typed arrays.
 
 ## Problema
 
@@ -16,8 +16,8 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 | `typeof Function` | `undefined` | `function` |
 | `typeof Array.of` | `undefined` | `function` |
 | `typeof Array.fromAsync` | `undefined` | `function` |
-| `typeof Symbol.for` | `undefined` | `function` |
-| `typeof Symbol.keyFor` | `undefined` | `function` |
+| `typeof Symbol.for` | `function` | `function` |
+| `typeof Symbol.keyFor` | `function` | `function` |
 | `Set.prototype.union` | ausente | `function` |
 | `typeof Object.getPrototypeOf` | `undefined` | `function` |
 | `typeof Object.defineProperties` | `undefined` | `function` |
@@ -32,7 +32,8 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 ### A. Statics fáciles (sin rediseño)
 - `Array.of`, `Array.fromAsync`.
 - `String.raw`.
-- `Symbol.for`, `Symbol.keyFor` y registro global de símbolos.
+- ✅ `Symbol.for`, `Symbol.keyFor`, registro global, símbolos well-known y
+  `Symbol.prototype.toString/valueOf` (fixture `symbols`).
 - `Promise.try`.
 - `Number.prototype.toLocaleString` (puede delegar en `Intl.NumberFormat`).
 

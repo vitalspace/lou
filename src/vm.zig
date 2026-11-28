@@ -12,6 +12,8 @@ const evaluateGeneratorNext = @import("evaluator.zig").evaluateGeneratorNext;
 const evaluateGeneratorReturn = @import("evaluator.zig").evaluateGeneratorReturn;
 const evaluateGeneratorThrow = @import("evaluator.zig").evaluateGeneratorThrow;
 const callFunctionValue = @import("evaluator.zig").callFunctionValue;
+const toPrimitiveForAddition = @import("evaluator.zig").toPrimitiveForAddition;
+const bindArgumentsObject = @import("evaluator.zig").bindArgumentsObject;
 const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
 const throwError = @import("./builtins/error.zig").throwError;
 const runtime = @import("./types/runtime.zig");
@@ -19,6 +21,7 @@ const objectPrototypeMod = @import("./builtins/object/prototype.zig");
 const coercion = @import("coercion.zig");
 const regexpMod = @import("./builtins/regex/regexp.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
+const symbolMod = @import("./builtins/symbol.zig");
 
 pub const Op = enum(u8) {
     constant,
@@ -1696,6 +1699,7 @@ pub const VM = struct {
                     }
                 }
                 try bindRestParam(&func_env, rest_param, params, args);
+                try bindArgumentsObject(&func_env, params, rest_param, args.items);
                 if (body.* == .BlockStatement) predeclareLexicals(&func_env, body.BlockStatement.statements);
                 var sub_vm = VM.init(&func_env);
                 sub_vm.compiled_chunks = self.compiled_chunks; // inherit parent's chunks
@@ -1736,6 +1740,7 @@ pub const VM = struct {
             }
         }
         try bindRestParam(&func_env, rest_param, params, args);
+        if (funcNode.* != .ArrowFunction) try bindArgumentsObject(&func_env, params, rest_param, args.items);
         if (body.* == .BlockStatement) predeclareLexicals(&func_env, body.BlockStatement.statements);
         const r = evaluate(body, &func_env) catch |err| {
             if (func_env.throw_hit) {
@@ -1796,8 +1801,23 @@ pub const VM = struct {
                 .null_ => self.push(.{ .null = {} }),
                 .void_ => self.push(.{ .void = {} }),
                 .add, .sub, .mul, .div, .mod_ => {
-                    const b = self.pop();
-                    const a = self.pop();
+                    var b = self.pop();
+                    var a = self.pop();
+                    if (op == .add) {
+                        a = toPrimitiveForAddition(a, self.env) catch |err| {
+                            if (try self.deliverBuiltinThrow()) continue;
+                            return err;
+                        };
+                        b = toPrimitiveForAddition(b, self.env) catch |err| {
+                            if (try self.deliverBuiltinThrow()) continue;
+                            return err;
+                        };
+                    }
+                    if (op == .add and (a == .symbol or b == .symbol)) {
+                        _ = throwError(self.env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+                        if (try self.deliverBuiltinThrow()) continue;
+                        return error.Thrown;
+                    }
                     if (op == .add and (a == .string or b == .string)) {
                         var buf = std.ArrayList(u8).initCapacity(self.env.allocator, 64) catch unreachable;
                         defer buf.deinit(self.env.allocator);
@@ -1811,8 +1831,8 @@ pub const VM = struct {
                         const result = vmBigIntArith(self.env.allocator, &self.env.bigints, op, a, b);
                         self.push(result);
                     } else {
-                        const av = toNumber(a);
-                        const bv = toNumber(b);
+                        const av = toNumberWithAlloc(a, self.env.allocator);
+                        const bv = toNumberWithAlloc(b, self.env.allocator);
                         self.push(.{ .float = switch (op) {
                             .add => av + bv,
                             .sub => av - bv,
@@ -1844,13 +1864,13 @@ pub const VM = struct {
                         };
                         self.push(.{ .big_int = result });
                     } else {
-                        const av = toNumber(a);
-                        const bv = toNumber(b);
+                        const av = toNumberWithAlloc(a, self.env.allocator);
+                        const bv = toNumberWithAlloc(b, self.env.allocator);
                         self.push(.{ .float = std.math.pow(f64, av, bv) });
                     }
                 },
                 .negate => {
-                    const v = toNumber(self.pop());
+                    const v = toNumberWithAlloc(self.pop(), self.env.allocator);
                     self.push(.{ .float = -v });
                 },
                 .eq => self.push(.{ .boolean = valEq(self.env.allocator, &self.env.bigints, self.pop(), self.pop()) }),
@@ -1865,8 +1885,8 @@ pub const VM = struct {
                     } else if (a == .big_int and b == .big_int) {
                         self.push(.{ .boolean = a.big_int.compare(b.big_int) == .lt });
                     } else {
-                        const av = toNumber(a);
-                        const bv = toNumber(b);
+                        const av = toNumberWithAlloc(a, self.env.allocator);
+                        const bv = toNumberWithAlloc(b, self.env.allocator);
                         self.push(.{ .boolean = av < bv });
                     }
                 },
@@ -1878,8 +1898,8 @@ pub const VM = struct {
                     } else if (a == .big_int and b == .big_int) {
                         self.push(.{ .boolean = a.big_int.compare(b.big_int) == .gt });
                     } else {
-                        const av = toNumber(a);
-                        const bv = toNumber(b);
+                        const av = toNumberWithAlloc(a, self.env.allocator);
+                        const bv = toNumberWithAlloc(b, self.env.allocator);
                         self.push(.{ .boolean = av > bv });
                     }
                 },
@@ -1893,7 +1913,7 @@ pub const VM = struct {
                         const cmp = a.big_int.compare(b.big_int);
                         self.push(.{ .boolean = cmp == .lt or cmp == .eq });
                     } else {
-                        self.push(.{ .boolean = toNumber(a) <= toNumber(b) });
+                        self.push(.{ .boolean = toNumberWithAlloc(a, self.env.allocator) <= toNumberWithAlloc(b, self.env.allocator) });
                     }
                 },
                 .ge => {
@@ -1906,7 +1926,7 @@ pub const VM = struct {
                         const cmp = a.big_int.compare(b.big_int);
                         self.push(.{ .boolean = cmp == .gt or cmp == .eq });
                     } else {
-                        self.push(.{ .boolean = toNumber(a) >= toNumber(b) });
+                        self.push(.{ .boolean = toNumberWithAlloc(a, self.env.allocator) >= toNumberWithAlloc(b, self.env.allocator) });
                     }
                 },
                 .not_ => self.push(.{ .boolean = !truthy(self.pop()) }),
@@ -2191,6 +2211,22 @@ pub const VM = struct {
                         }
                     } else if (obj == .regexp) {
                         self.push(regexpMod.getProperty(obj.regexp, p));
+                    } else if (obj == .symbol) {
+                        if (std.mem.eql(u8, p, "description")) {
+                            self.push(if (obj.symbol.description_defined) .{ .string = obj.symbol.description } else .{ .void = {} });
+                        } else if (std.mem.eql(u8, p, "toString") or std.mem.eql(u8, p, "valueOf")) {
+                            if (self.env.getBuiltinPrototype("Symbol")) |proto| {
+                                if (proto.properties.get(p)) |method| {
+                                    self.push(method);
+                                } else {
+                                    self.push(.{ .void = {} });
+                                }
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        } else {
+                            self.push(.{ .void = {} });
+                        }
                     } else if (obj == .function) {
                         const fn_node: *ast.Node = @alignCast(@ptrCast(obj.function));
                         if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration) {
@@ -2296,6 +2332,13 @@ pub const VM = struct {
                             const r = invokeBoundFunction(val.js_object, args.items, self.env) catch Value{ .void = {} };
                             if (try self.deliverBuiltinThrow()) continue;
                             self.push(r);
+                        } else if (val == .js_object and symbolMod.isSymbolNamespace(val.js_object)) {
+                            const r = symbolMod.SymbolConstructor(args.items, self.env);
+                            if (try self.deliverBuiltinThrow()) continue;
+                            switch (r) {
+                                .value => |v| self.push(v),
+                                .void => self.push(.{ .void = {} }),
+                            }
                         } else {
                             return error.UndefinedFunction;
                         }
@@ -3228,6 +3271,14 @@ fn toNumber(v: Value) f64 {
         .js_object => coercion.dateTimestamp(v) orelse 0.0,
         else => 0.0,
     };
+}
+
+/// ToNumber for arithmetic, including Array ToPrimitive (join).
+fn toNumberWithAlloc(v: Value, allocator: std.mem.Allocator) f64 {
+    if (v != .array) return toNumber(v);
+    const primitive = coercion.toPrimitiveString(allocator, v) orelse return std.math.nan(f64);
+    defer allocator.free(primitive);
+    return stringToNumber(primitive);
 }
 
 /// Reading a hole yields undefined, like a missing element (ES ArrayGet).

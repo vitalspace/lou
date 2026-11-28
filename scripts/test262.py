@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BINARY = ROOT / "zig-out" / "bin" / "lou"
 DEFAULT_TIMEOUT = 15.0
+DEFAULT_INCLUDES = ("sta.js", "assert.js")
 
 HOST_PRELUDE = """\
 var $262 = {
@@ -135,7 +136,8 @@ def wrap_runtime_negative(source: str, expected: str) -> str:
 def make_source(root: Path, path: Path, strict: bool) -> tuple[str, list[str]]:
     source = path.read_text(encoding="utf-8", errors="replace")
     meta = parse_frontmatter(source)
-    harness, missing = load_harness(root, meta["includes"])
+    includes = list(dict.fromkeys((*DEFAULT_INCLUDES, *meta["includes"])))
+    harness, missing = load_harness(root, includes)
     prefix = '"use strict";\n' if strict else ""
     body = prefix + HOST_PRELUDE + "\n" + harness + "\n" + source
     if meta["negative"] and meta["negative"].get("phase") == "runtime":

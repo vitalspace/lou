@@ -5,18 +5,18 @@
 
 ## Problema
 
-Los 110 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
+Los 118 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
 especificación. Sin Test262 no se puede decir cuánto falta ni evitar
 regresiones semánticas. El runner ya existe; falta convertirlo en una señal
 de CI más amplia y estable.
 
 ## Baseline
 
-- `tests/compat/`: 110 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,146 tests.
+- `tests/compat/`: 118 PASS, 0 FAIL, 0 SKIP.
+- `zig test`: 1,150 tests.
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
 - Primer baseline real (`language/expressions`, 50 tests):
-  `PASS=32 FAIL=18 SKIP=0 CRASH=0`.
+  `PASS=44 FAIL=6 SKIP=0 CRASH=0`.
 
 ## Quick verify (estado actual)
 
@@ -92,7 +92,8 @@ python3 scripts/test262.py --test262-dir /tmp/test262-src \
 - Runner Python autocontenido en `scripts/test262.py`, sin PyYAML.
 - Parsea `flags`, `includes`, `features` y `negative.phase/type`.
 - Ejecuta variantes sloppy/strict (`onlyStrict`, `noStrict`, default).
-- Inyecta harness (`assert.js`, `sta.js`, etc.) y un `$262` mínimo.
+- Inyecta harness implícito (`sta.js` + `assert.js`) y los `includes` del test,
+  más un `$262` mínimo.
 - Verifica negativos de parse y runtime; detecta crashes por señal.
 - Salida de consola por test y `--json` estable (sin timings).
 - SKIP explícito para `module`, `async` y flags no soportadas.

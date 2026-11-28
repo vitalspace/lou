@@ -26,7 +26,11 @@ fn keyString(env: *Types.Environment, v: Types.Value) ?[]const u8 {
             env.owned_strings.append(env.allocator, s) catch {};
             break :blk s;
         },
-        .symbol => |sym| sym.description,
+        .symbol => |sym| blk: {
+            const key = Ast.symbolPropertyName(env.allocator, sym.property_key) catch return null;
+            env.owned_strings.append(env.allocator, key) catch {};
+            break :blk key;
+        },
         else => null,
     };
 }

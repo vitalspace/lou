@@ -12,7 +12,7 @@ const Parser = @import("parser.zig").Parser;
 const VM = @import("vm.zig").VM;
 const Compiler = @import("vm.zig").Compiler;
 const Chunk = @import("vm.zig").Chunk;
-const initSimboloObject = @import("builtins/symbol.zig").initSimboloObject;
+const initSymbolObject = @import("builtins/symbol.zig").initSymbolObject;
 const objectPrototypeMod = @import("builtins/object/prototype.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
 
@@ -201,7 +201,15 @@ pub fn main(init: std.process.Init) !void {
 
     env_.module_dir = dir_buf;
 
-    try initSimboloObject(&env_);
+    const symbol_obj = try initSymbolObject(&env_);
+    {
+        const symbol_proto = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Symbol");
+        try env_.registerBuiltinPrototype("Symbol", symbol_proto);
+        const symbol_proto_methods = [_][]const u8{ "toString", "valueOf" };
+        try objectPrototypeMod.addMethodStubs(allocator, symbol_proto, &env_.objects, "Symbol", &symbol_proto_methods);
+        try symbol_proto.properties.put("constructor", .{ .js_object = symbol_obj });
+        try symbol_obj.properties.put("prototype", .{ .js_object = symbol_proto });
+    }
 
     // Register eval builtin
     try env_.builtins.put("eval", @import("evaluator.zig").evalFn);
@@ -222,6 +230,7 @@ pub fn main(init: std.process.Init) !void {
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
     }
+    try global_this_obj.properties.put("Symbol", .{ .js_object = symbol_obj });
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
 
     // Reserve top-level lexical bindings so reads before their declaration

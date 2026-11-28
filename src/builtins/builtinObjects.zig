@@ -29,6 +29,7 @@ const intl = @import("./intl/intl.zig");
 const NUMBER_OBJECT = @import("./number/number_object.zig").NUMBER_OBJECT;
 const REGEXP_OBJECT = @import("./regex/regexp.zig").REGEXP_OBJECT;
 const PROXY_OBJECT = @import("./proxy.zig").PROXY_OBJECT;
+const SYMBOL_OBJECT = @import("./symbol.zig").SYMBOL_OBJECT;
 const typed = @import("./typedarray.zig");
 const temporal = @import("./temporal.zig");
 
@@ -66,6 +67,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &NUMBER_OBJECT,
     &REGEXP_OBJECT,
     &PROXY_OBJECT,
+    &SYMBOL_OBJECT,
     &typed.ARRAYBUFFER_OBJECT,
     &typed.SHARED_ARRAYBUFFER_OBJECT,
     &typed.DATAVIEW_OBJECT,

@@ -1,7 +1,7 @@
 # Object model, prototypes and Function
 
 ## status
-🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target` y prototipos de builtins listos; faltan métodos genéricos en esos prototipos y Symbol.
+🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target`, `Symbol` y `arguments` listos; faltan métodos genéricos en los prototipos de typed arrays y `setPrototypeOf` sobre arrays/funciones.
 
 ## Problema
 
@@ -51,12 +51,18 @@ Implementado en esta etapa:
 - `.prototype` estable para `String`, `Number`, `Boolean`, `BigInt`, `Date`,
   `RegExp`, `Map`, `Set`, `Promise`, errores, typed arrays, etc.; constructor
   enlazado y métodos first-class vía `call`.
+- `Symbol` completo: constructor, `Symbol.for`/`Symbol.keyFor`, símbolos
+  well-known con descripción `Symbol.*`, `Symbol.prototype.toString/valueOf`,
+  claves de propiedad simbólicas (`@@iterator`) y errores de `new Symbol`.
+- `arguments` real por función no-arrow, tanto en evaluator como en la VM.
+- Declaraciones `var`/`let`/`const` con lista de declaradores e inicializador
+  opcional (`var a, b = 1, c;`), manteniendo el rechazo de `let =`.
 - Fixtures `object-prototypes`, `function-constructor`, `new-target`,
-  `builtin-prototypes`, `reference-errors` y tests Zig.
+  `builtin-prototypes`, `reference-errors`, `symbols`, `arguments` y tests Zig.
 
 Pendiente:
 
-- `Symbol.prototype` y métodos genéricos sobre prototipos de typed arrays.
+- Métodos genéricos sobre prototipos de typed arrays (`Uint8Array.prototype.slice`, etc.).
 - `Object.setPrototypeOf` sobre arrays/funciones (hoy solo `js_object`).
 - Sustituir el despacho `@@type` restante por métodos en prototypes.
 
@@ -122,6 +128,9 @@ Pendiente:
   `Function.prototype.toString` y errores de sintaxis.
 - `tests/compat/new-target.js` / `.lou`: constructor vs llamada normal y herencia
   lexical en arrow functions.
+- `tests/compat/unary-plus.js` / `.lou` y `addition-coercion.js` / `.lou`:
+  ToNumber/ToPrimitive para arrays, wrappers, objetos planos, funciones,
+  Date y `Number(...)`.
 - Unit tests en `src/types`, `src/evaluator.zig` y `src/vm.zig`.
 - Agregar casos Test262 de `built-ins/Object` y `language/expressions/function`.
 
@@ -131,7 +140,7 @@ Pendiente:
 - `Object.getPrototypeOf([]) === Array.prototype`.
 - `new Function("a", "return a + 1")(2) === 3`.
 - `instanceof` funciona con prototypes modificados.
-- Sin regresiones en `zig test` ni en los 114 fixtures.
+- Sin regresiones en `zig test` ni en los 118 fixtures.
 
 ## Archivos de referencia
 

@@ -72,6 +72,10 @@ pub const Environment = struct {
     iterators: std.ArrayList(*ast.ArrayIterator),
     objects: std.ArrayList(*ast.ObjectValue),
     symbols: std.ArrayList(*ast.SymbolValue),
+    /// Root-only: `Symbol.for` registry, keyed by description.
+    symbol_registry: std.StringHashMapUnmanaged(*ast.SymbolValue) = .{},
+    /// Root-only: monotonic id source for runtime-created symbols.
+    next_symbol_id: u64 = 12,
     bigints: std.ArrayList(*ast.BigIntValue),
     regexp_objects: std.ArrayList(*ast.RegExpValue),
     generators: std.ArrayList(*ast.GeneratorObject),
@@ -458,6 +462,33 @@ pub const Environment = struct {
         try env.functions.put(name, node);
     }
 
+    /// Allocate a fresh runtime symbol id (well-known symbols reserve 0..11).
+    pub fn createSymbol(self: *Environment, description: []const u8) !*ast.SymbolValue {
+        const rt = self.root();
+        const sym = try ast.SymbolValue.init(rt.allocator, rt.next_symbol_id, description);
+        errdefer sym.deinit();
+        rt.next_symbol_id += 1;
+        try rt.symbols.append(rt.allocator, sym);
+        return sym;
+    }
+
+    /// `Symbol.for`: reuse the process-wide symbol for a description.
+    pub fn getOrCreateRegisteredSymbol(self: *Environment, description: []const u8) !*ast.SymbolValue {
+        const rt = self.root();
+        if (rt.symbol_registry.get(description)) |sym| return sym;
+        const sym = try rt.createSymbol(description);
+        try rt.symbol_registry.put(rt.allocator, sym.description, sym);
+        return sym;
+    }
+
+    /// `Symbol.keyFor`: only symbols created through `Symbol.for` qualify.
+    pub fn getRegisteredSymbolKey(self: *Environment, sym: *ast.SymbolValue) ?[]const u8 {
+        const rt = self.root();
+        const registered = rt.symbol_registry.get(sym.description) orelse return null;
+        if (registered.id != sym.id) return null;
+        return sym.description;
+    }
+
     pub fn getBuiltin(self: *Environment, name: []const u8) ?builtinsTypes.BuiltinFn {
         if (self.builtins.get(name)) |fn_ptr| {
             return fn_ptr;
@@ -645,6 +676,7 @@ pub const Environment = struct {
             }
         }
         self.symbols.deinit(self.allocator);
+        if (self.outer == null) self.symbol_registry.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.bigints.items) |bi| {

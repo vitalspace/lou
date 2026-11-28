@@ -1,12 +1,12 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
+const coercion = @import("../../coercion.zig");
 
 /// Number(value?) — JS `Number()` constructor.
 /// Converts a value to a Number (integer/float in our runtime).
 /// Special handling: BigInt is converted (with possible precision loss).
 pub fn NumberConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    _ = env;
     if (args.len == 0) {
         return .{ .value = .{ .integer = 0 } };
     }
@@ -26,17 +26,14 @@ pub fn NumberConstructor(args: []Types.Value, env: *Types.Environment) Types.Bui
             }
         },
         .boolean => |b| .{ .value = .{ .integer = if (b) 1 else 0 } },
-        .string => |s| blk: {
-            // Try integer parse first, then float.
-            if (std.fmt.parseInt(i64, s, 10)) |i| {
-                break :blk .{ .value = .{ .integer = i } };
-            } else |_| {}
-            if (std.fmt.parseFloat(f64, s)) |f| {
-                break :blk .{ .value = .{ .float = f } };
-            } else |_| {
+        .string => |s| .{ .value = .{ .float = coercion.stringToNumber(s) } },
+        .array => blk: {
+            const primitive = coercion.toPrimitiveString(env.allocator, arg) orelse
                 break :blk .{ .value = .{ .float = std.math.nan(f64) } };
-            }
+            defer env.allocator.free(primitive);
+            break :blk .{ .value = .{ .float = coercion.stringToNumber(primitive) } };
         },
+        .js_object => .{ .value = .{ .float = coercion.dateTimestamp(arg) orelse std.math.nan(f64) } },
         .null => .{ .value = .{ .integer = 0 } },
         .void => .{ .value = .{ .float = std.math.nan(f64) } },
         else => .{ .value = .{ .float = std.math.nan(f64) } },

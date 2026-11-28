@@ -619,10 +619,31 @@ pub const Lexer = struct {
                 this.input[this.position + 2] == 0xA9);
     }
 
+    /// True for the non-ASCII code points ECMAScript lists as WhiteSpace
+    /// (all Unicode `Zs` plus U+FEFF). Line separators are handled by
+    /// `isLineSeparator` and counted as line breaks separately.
+    fn isUnicodeSpace(this: *Lexer) bool {
+        const pos = this.position;
+        const input = this.input;
+        if (pos + 1 >= input.len) return false;
+        return switch (this.ch) {
+            0xC2 => input[pos + 1] == 0xA0, // U+00A0 NO-BREAK SPACE
+            0xE1 => pos + 2 < input.len and input[pos + 1] == 0x9A and input[pos + 2] == 0x80, // U+1680
+            0xE2 => pos + 2 < input.len and
+                ((input[pos + 1] == 0x80 and
+                    ((input[pos + 2] >= 0x80 and input[pos + 2] <= 0x8A) or // U+2000..U+200A
+                        input[pos + 2] == 0xAF)) or // U+202F
+                    (input[pos + 1] == 0x81 and input[pos + 2] == 0x9F)), // U+205F
+            0xE3 => pos + 2 < input.len and input[pos + 1] == 0x80 and input[pos + 2] == 0x80, // U+3000
+            0xEF => pos + 2 < input.len and input[pos + 1] == 0xBB and input[pos + 2] == 0xBF, // U+FEFF
+            else => false,
+        };
+    }
+
     fn skipWhitespace(this: *Lexer) void {
         // U+2028 / U+2029 act as line terminators between tokens too.
         while (this.ch == ' ' or this.ch == '\t' or this.ch == '\n' or this.ch == '\r' or
-            isLineSeparator(this))
+            this.ch == 0x0B or this.ch == 0x0C or isUnicodeSpace(this) or isLineSeparator(this))
         {
             this.readChar();
         }
@@ -1496,6 +1517,23 @@ test "punctuation" {
         .{ .type = .EOF, .literal = "" },
     };
 
+    for (expected) |exp| {
+        const tok = lexer.nextToken();
+        try std.testing.expectEqual(exp.type, tok.type);
+        try std.testing.expectEqualSlices(u8, exp.literal, tok.literal);
+    }
+}
+
+test "whitespace handling includes all ECMAScript spaces" {
+    const input = "3 \t\n\x0B\x0C\u{00A0}\u{1680}\u{2000}\u{202F}\u{205F}\u{3000}\u{FEFF}+ 4";
+
+    var lexer = Lexer.init(input);
+    const expected = [_]struct { type: TokenType, literal: []const u8 }{
+        .{ .type = .Integer, .literal = "3" },
+        .{ .type = .Plus, .literal = "+" },
+        .{ .type = .Integer, .literal = "4" },
+        .{ .type = .EOF, .literal = "" },
+    };
     for (expected) |exp| {
         const tok = lexer.nextToken();
         try std.testing.expectEqual(exp.type, tok.type);

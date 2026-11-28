@@ -312,17 +312,33 @@ pub const ArrayIterator = struct {
 
 pub const SymbolValue = struct {
     id: u64,
+    /// User-visible description (`Symbol.iterator` for well-known symbols).
     description: []const u8,
+    /// Property-key fragment (`iterator` for well-known symbols); differs
+    /// from `description` only for the well-known set.
+    property_key: []const u8,
+    /// False for `Symbol()`: its description is undefined even though the
+    /// internal string is empty (Symbol("").description is "").
+    description_defined: bool = true,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, id: u64, description: []const u8) !*SymbolValue {
+        return initWithKey(allocator, id, description, description);
+    }
+
+    pub fn initWithKey(allocator: std.mem.Allocator, id: u64, description: []const u8, property_key: []const u8) !*SymbolValue {
         const sym = try allocator.create(SymbolValue);
-        sym.* = .{ .id = id, .description = try allocator.dupe(u8, description), .allocator = allocator };
+        errdefer allocator.destroy(sym);
+        const desc = try allocator.dupe(u8, description);
+        errdefer allocator.free(desc);
+        const key = try allocator.dupe(u8, property_key);
+        sym.* = .{ .id = id, .description = desc, .property_key = key, .allocator = allocator };
         return sym;
     }
 
     pub fn deinit(this: *SymbolValue) void {
         this.allocator.free(this.description);
+        this.allocator.free(this.property_key);
         this.allocator.destroy(this);
     }
 };

@@ -190,9 +190,9 @@ zig build test
 
 Current status:
 
-- **1,148** Zig tests pass, with no skipped tests.
-- **114** JavaScript compatibility fixtures.
-- **114** match their reference output: Node for 113 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
+- **1,150** Zig tests pass, with no skipped tests.
+- **118** JavaScript compatibility fixtures.
+- **118** match their reference output: Node for 117 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
 
 The compatibility runner strips ANSI before diffing, so color behavior is also
@@ -225,9 +225,11 @@ test:
 python3 scripts/test262.py --self-test
 ```
 
-A first 50-test `language/expressions` sample currently gives **35 PASS /
-15 FAIL / 0 CRASH**. The failures are genuine semantic gaps (bigint coercion,
-symbol-to-primitive and array edge cases); the harness itself is green.
+A first 50-test `language/expressions` sample currently gives **44 PASS /
+6 FAIL / 0 CRASH**. The remaining failures are genuine semantic gaps
+(BigInt arithmetic/coercion, function own valueOf/toString properties,
+sloppy-mode implicit globals, and one Array.prototype edge case); the
+harness itself is green.
 
 ## Philosophy
 

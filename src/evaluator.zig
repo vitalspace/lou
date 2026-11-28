@@ -13,6 +13,8 @@ const functionMod = @import("./builtins/function/function.zig");
 const regexpMod = @import("./builtins/regex/regexp.zig");
 const promiseMod = @import("./builtins/promise/promise.zig");
 const proxyMod = @import("./builtins/proxy.zig");
+const dateMethods = @import("./builtins/date/methods.zig");
+const symbolMod = @import("./builtins/symbol.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
 
 pub const Environment = env_mod.Environment;
@@ -611,7 +613,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             .null => "null",
                             .void => "undefined",
                             .symbol => |sym| blk2: {
-                                const prop_name = try ast.symbolPropertyName(env.allocator, sym.description);
+                                const prop_name = try ast.symbolPropertyName(env.allocator, sym.property_key);
                                 env.owned_strings.append(env.allocator, prop_name) catch {};
                                 break :blk2 prop_name;
                             },
@@ -657,7 +659,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             if (array_val == .generator) {
                 const index_val = try evaluate(a.index, env);
                 if (index_val == .symbol) {
-                    const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.description);
+                    const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.property_key);
                     env.owned_strings.append(env.allocator, prop_name) catch {};
                     if (std.mem.eql(u8, prop_name, "@@iterator")) {
                         return array_val;
@@ -688,7 +690,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         break :blk owned;
                     },
                     .symbol => |sym| blk: {
-                        const prop_name = try ast.symbolPropertyName(env.allocator, sym.description);
+                        const prop_name = try ast.symbolPropertyName(env.allocator, sym.property_key);
                         env.owned_strings.append(env.allocator, prop_name) catch {};
                         break :blk prop_name;
                     },
@@ -713,7 +715,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             const index_val = try evaluate(a.index, env);
             const key_str: ?[]const u8 = switch (index_val) {
                 .symbol => |sym| blk: {
-                    const prop_name = try ast.symbolPropertyName(env.allocator, sym.description);
+                    const prop_name = try ast.symbolPropertyName(env.allocator, sym.property_key);
                     env.owned_strings.append(env.allocator, prop_name) catch {};
                     break :blk prop_name;
                 },
@@ -844,6 +846,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                 const owned = try env.allocator.dupe(u8, s);
                                 env.owned_strings.append(env.allocator, owned) catch {};
                                 break :blk owned;
+                            },
+                            .symbol => |sym| blk: {
+                                const key = try ast.symbolPropertyName(env.allocator, sym.property_key);
+                                env.owned_strings.append(env.allocator, key) catch {};
+                                break :blk key;
                             },
                             else => return error.InvalidIndex,
                         };
@@ -1228,8 +1235,18 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
             }
 
-            const left = try evaluate(b.left, env);
-            const right = try evaluate(b.right, env);
+            var left = try evaluate(b.left, env);
+            var right = try evaluate(b.right, env);
+
+            if (b.operator == .Plus) {
+                left = try toPrimitiveForAddition(left, env);
+                right = try toPrimitiveForAddition(right, env);
+            }
+
+            if (b.operator == .Plus and (left == .symbol or right == .symbol)) {
+                _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+                return error.Thrown;
+            }
 
             if (b.operator == .Plus and (left == .string or right == .string)) {
                 var buf = std.ArrayList(u8).initCapacity(env.allocator, 64) catch return error.OutOfMemory;
@@ -1312,7 +1329,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     .boolean => |bv| if (bv) "true" else "false",
                     .symbol => |sym| blk: {
-                        const prop_name = try ast.symbolPropertyName(env.allocator, sym.description);
+                        const prop_name = try ast.symbolPropertyName(env.allocator, sym.property_key);
                         env.owned_strings.append(env.allocator, prop_name) catch {};
                         break :blk prop_name;
                     },
@@ -1567,20 +1584,26 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             const toNum = struct {
-                fn convert(val: ast.Value) f64 {
+                fn convert(val: ast.Value, allocator: std.mem.Allocator) f64 {
                     return switch (val) {
                         .integer => |i| @floatFromInt(i),
                         .float => |f| f,
                         .void => std.math.nan(f64),
+                        .null => 0.0,
                         .boolean => |bv| if (bv) 1.0 else 0.0,
-                        .string => |s| std.fmt.parseFloat(f64, s) catch std.math.nan(f64),
+                        .string => |s| coercion.stringToNumber(s),
+                        .array => blk: {
+                            const primitive = coercion.toPrimitiveString(allocator, val) orelse break :blk std.math.nan(f64);
+                            defer allocator.free(primitive);
+                            break :blk coercion.stringToNumber(primitive);
+                        },
                         .js_object => coercion.dateTimestamp(val) orelse std.math.nan(f64),
                         else => std.math.nan(f64),
                     };
                 }
             }.convert;
-            const left_num = toNum(left);
-            const right_num = toNum(right);
+            const left_num = toNum(left, env.allocator);
+            const right_num = toNum(right, env.allocator);
 
             // ES spec: any relational comparison with NaN returns false
             if (std.math.isNan(left_num) or std.math.isNan(right_num)) {
@@ -3223,6 +3246,19 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
 
+            if (env.get(f.name)) |callee| {
+                if (callee == .js_object and symbolMod.isSymbolNamespace(callee.js_object)) {
+                    var symbol_args = try evaluateArgs(f.arguments, env);
+                    defer symbol_args.deinit(env.allocator);
+                    const result = symbolMod.SymbolConstructor(symbol_args.items, env);
+                    if (env.throw_hit) return error.Thrown;
+                    return switch (result) {
+                        .value => |val| val,
+                        .void => .{ .void = {} },
+                    };
+                }
+            }
+
             if (env.getBuiltin(f.name)) |builtin_fn| {
                 if (has_spread_args) {
                     var expanded = try evaluateArgs(f.arguments, env);
@@ -3391,6 +3427,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 var promise_args = try evaluateArgs(ne.arguments, env);
                 defer promise_args.deinit(env.allocator);
                 return try constructPromise(env, promise_args.items);
+            }
+
+            if (std.mem.eql(u8, func_name, "Symbol")) {
+                _ = throwError(env, "TypeError", .{ .string = "Symbol is not a constructor" });
+                return error.Thrown;
             }
 
             if (env.get(func_name)) |callee_val| {
@@ -3730,6 +3771,19 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .void = {} };
             } else if (value == .regexp) {
                 return regexpMod.getProperty(value.regexp, m.property);
+            } else if (value == .symbol) {
+                if (std.mem.eql(u8, m.property, "description")) {
+                    return if (value.symbol.description_defined)
+                        .{ .string = value.symbol.description }
+                    else
+                        .{ .void = {} };
+                }
+                if (std.mem.eql(u8, m.property, "toString") or std.mem.eql(u8, m.property, "valueOf")) {
+                    if (env.getBuiltinPrototype("Symbol")) |proto| {
+                        if (proto.properties.get(m.property)) |method| return method;
+                    }
+                }
+                return .{ .void = {} };
             } else if (value == .js_object) {
                 var cur: ?*ast.ObjectValue = value.js_object;
                 while (cur) |o| {
@@ -4071,6 +4125,8 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         defer env.allocator.free(_msg);
                         _ = throwError(env, "TypeError", .{ .string = _msg });
                         return error.Thrown;
+                    } else if (value == .symbol) {
+                        return try callSymbolPrototypeMethod(m.method, value, m.arguments, env);
                     } else if (value == .js_object) {
                         if (findPropertyInChain(value.js_object, m.method)) |method_val| {
                             if (accessorPart(method_val, "get")) |getter| {
@@ -4314,6 +4370,8 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     return try evaluateGeneratorThrow(value.generator, env, method_args.items);
                 }
                 return .{ .void = {} };
+            } else if (value == .symbol) {
+                return try callSymbolPrototypeMethod(m.method, value, m.arguments, env);
             } else if (value == .js_object) {
                 if (findPropertyInChain(value.js_object, m.method)) |method_val| {
                     if (accessorPart(method_val, "get")) |getter| {
@@ -4818,6 +4876,7 @@ fn invokeClassConstructor(ctor: ast.Value, args: []ast.Value, env: *Environment,
         try func_env.set(param, try resolveArgumentIn(idx, args, func.param_defaults, func_env));
     }
     try bindRestArguments(func_env, func.parameters, func.rest_param, args);
+    try bindArgumentsObject(func_env, func.parameters, func.rest_param, args);
     if (func.body.* == .BlockStatement) predeclareLexicals(func_env, func.body.BlockStatement.statements);
     const result = evaluate(func.body, func_env) catch |err| {
         if (func_env.throw_hit) {
@@ -4974,6 +5033,22 @@ fn callSuperMethod(env: *Environment, method: []const u8, args: []ast.Value) any
     }
     return try callFunctionValue(method_val, args, env, this_val);
 }
+/// Create the array-like `arguments` binding for a normal function.
+/// Arrow functions do not get their own (they inherit lexically).
+pub fn bindArgumentsObject(dest: *Environment, parameters: []const []const u8, rest_param: ?[]const u8, args: []ast.Value) !void {
+    for (parameters) |param| {
+        if (std.mem.eql(u8, param, "arguments")) return;
+    }
+    if (rest_param) |rest| {
+        if (std.mem.eql(u8, rest, "arguments")) return;
+    }
+    const arr = try ast.ArrayObject.init(dest.allocator);
+    errdefer arr.deinit();
+    for (args) |arg| try arr.elements.append(dest.allocator, arg);
+    try dest.arrays.append(dest.allocator, arr);
+    try dest.setVar("arguments", .{ .array = arr });
+}
+
 fn bindRestArguments(dest: *Environment, parameters: []const []const u8, rest_param: ?[]const u8, args: []ast.Value) !void {
     const name = rest_param orelse return;
     const restrict = try ast.ArrayObject.init(dest.allocator);
@@ -4990,6 +5065,84 @@ fn isCallableValue(value: ast.Value) bool {
         .js_object => |obj| obj.properties.get("@@callable") != null,
         else => false,
     };
+}
+
+/// ToPrimitive for the `+` operator. Objects get one chance at
+/// `Symbol.toPrimitive`, then OrdinaryToPrimitive (valueOf, toString).
+/// Symbol results are left for the caller, which rejects them.
+pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.Value {
+    if (value == .function or value == .closure or value == .generator) {
+        return .{ .string = "function () { [native code] }" };
+    }
+    if (value != .js_object) return value;
+    const obj = value.js_object;
+
+    if (findPropertyInChain(obj, "@@toPrimitive")) |prop| {
+        var exotic = prop;
+        if (accessorPart(prop, "get")) |getter| {
+            exotic = try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+            if (env.throw_hit) return error.Thrown;
+        } else if (isAccessorValue(prop)) {
+            exotic = .{ .void = {} };
+        }
+        if (exotic != .void) {
+            if (!isCallableValue(exotic)) {
+                _ = throwError(env, "TypeError", .{ .string = "Symbol.toPrimitive is not a function" });
+                return error.Thrown;
+            }
+            var hint = [_]ast.Value{.{ .string = "default" }};
+            const result = try callFunctionValue(exotic, &hint, env, value);
+            if (env.throw_hit) return error.Thrown;
+            if (result == .js_object) {
+                _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
+                return error.Thrown;
+            }
+            return result;
+        }
+    }
+
+    // Boxed primitives (`new Boolean`, `new Number`, `new String`) keep
+    // their primitive value in `@@primitive`; ToPrimitive unwraps it.
+    if (obj.properties.get("@@primitive")) |prim| {
+        switch (prim) {
+            .string, .integer, .float, .boolean, .big_int, .null, .void => return prim,
+            else => {},
+        }
+    }
+    const is_date = if (obj.properties.get("@@type")) |tag|
+        tag == .string and std.mem.eql(u8, tag.string, "Date")
+    else
+        false;
+    if (is_date) {
+        // Date uses the string hint for `+`; its prototype is not yet linked
+        // into the object chain, so call the builtin formatter directly.
+        var formatted_args = [_]ast.Value{value};
+        const formatted = dateMethods.DateToString(&formatted_args, env);
+        switch (formatted) {
+            .value => |v| return v,
+            .void => {},
+        }
+    }
+    const order: []const []const u8 = if (is_date)
+        &[_][]const u8{ "toString", "valueOf" }
+    else
+        &[_][]const u8{ "valueOf", "toString" };
+    var attempted = false;
+    for (order) |name| {
+        const method = findPropertyInChain(obj, name) orelse continue;
+        if (isAccessorValue(method)) continue;
+        if (!isCallableValue(method)) continue;
+        attempted = true;
+        const result = try callFunctionValue(method, &[_]ast.Value{}, env, value);
+        if (env.throw_hit) return error.Thrown;
+        if (result != .js_object) return result;
+    }
+
+    // Plain objects inherit Object.prototype.toString even when the
+    // prototype chain is not materialized; tagged builtins keep throwing.
+    if (!attempted and obj.properties.get("@@type") == null) return .{ .string = "[object Object]" };
+    _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
+    return error.Thrown;
 }
 
 fn valueTruthy(value: ast.Value) bool {
@@ -5282,6 +5435,7 @@ fn invokeAsyncFunctionNode(func_node: *ast.Node, args: []ast.Value, env: *Enviro
             try func_env.set(param, try resolveArgumentIn(idx, args, func.param_defaults, func_env));
         }
         try bindRestArguments(func_env, func.parameters, func.rest_param, args);
+        try bindArgumentsObject(func_env, func.parameters, func.rest_param, args);
         body = func.body;
     } else if (func_node.* == .ArrowFunction) {
         const func = func_node.ArrowFunction;
@@ -5496,6 +5650,7 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
                 try gen_env.set(param, try resolveArgumentIn(idx, args, gen_decl.param_defaults, &gen_env));
             }
             try bindRestArguments(&gen_env, gen_decl.parameters, gen_decl.rest_param, args);
+            try bindArgumentsObject(&gen_env, gen_decl.parameters, gen_decl.rest_param, args);
         gen_obj.gen_env = @ptrCast(try env.allocator.create(Environment));
         const stored_env: *Environment = @alignCast(@ptrCast(gen_obj.gen_env.?));
         stored_env.* = gen_env;
@@ -5527,6 +5682,7 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
                 env.allocator.destroy(func_env);
             };
             try func_env.set("@@new_target", new_target orelse ast.Value{ .void = {} });
+            try bindArgumentsObject(func_env, func.parameters, func.rest_param, args);
             if (this_val) |tv| {
                 // Sloppy-mode `this` coercion: null/undefined become the global object.
                 const bound_this: ast.Value = switch (tv) {
@@ -5714,6 +5870,14 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
     };
 }
 
+fn callSymbolPrototypeMethod(method: []const u8, receiver: ast.Value, arg_nodes: []*ast.Node, env: *Environment) anyerror!ast.Value {
+    const proto = env.getBuiltinPrototype("Symbol") orelse return .{ .void = {} };
+    const stub = proto.properties.get(method) orelse return .{ .void = {} };
+    var args = try evaluateArgs(arg_nodes, env);
+    defer args.deinit(env.allocator);
+    return try callFunctionValue(stub, args.items, env, receiver);
+}
+
 fn evaluateFunctionPrototypeMethod(method: []const u8, receiver: ast.Value, arg_nodes: []*ast.Node, env: *Environment) anyerror!ast.Value {
     var args = try std.ArrayList(ast.Value).initCapacity(env.allocator, arg_nodes.len);
     defer args.deinit(env.allocator);
@@ -5769,7 +5933,7 @@ fn ocKeyString(value: ast.Value, env: *Environment) anyerror![]const u8 {
             break :blk owned;
         },
         .symbol => |sym| blk: {
-            const prop_name = try ast.symbolPropertyName(env.allocator, sym.description);
+            const prop_name = try ast.symbolPropertyName(env.allocator, sym.property_key);
             env.owned_strings.append(env.allocator, prop_name) catch {};
             break :blk prop_name;
         },
@@ -5911,6 +6075,14 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
             return .{ .generator = gen };
         },
         .js_object => |obj| {
+            if (symbolMod.isSymbolNamespace(obj)) {
+                const result = symbolMod.SymbolConstructor(args, env);
+                if (env.throw_hit) return error.Thrown;
+                return switch (result) {
+                    .value => |v| v,
+                    .void => .{ .void = {} },
+                };
+            }
             if (objectPrototypeMod.isObjectPrototypeMethodStub(val)) |stub_name| {
                 return try dispatchObjectPrototypeMethod(stub_name, this_val orelse ast.Value{ .void = {} }, args, env);
             }

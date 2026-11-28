@@ -12,12 +12,13 @@ mida el progreso.
 
 ## Baseline actual
 
-- **114** fixtures de compatibilidad (`tests/compat/`).
-- **1,148** tests Zig, 0 skipped.
+- **118** fixtures de compatibilidad (`tests/compat/`).
+- **1,150** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
-  `language/expressions`: **35 PASS / 15 FAIL / 0 CRASH**.
-- Prototipos observables, descriptores, `instanceof` de usuario, `Function` y
-  `new.target` implementados; faltan los prototipos del resto de builtins.
+  `language/expressions`: **44 PASS / 6 FAIL / 0 CRASH**.
+- Prototipos observables, descriptores, `instanceof` de usuario, `Function`,
+  `new.target`, `Symbol` y `arguments` implementados; faltan los métodos
+  genéricos de los prototipos de typed arrays.
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
 - No hay event loop, timers ni APIs de plataforma.
 
@@ -74,7 +75,7 @@ interno ni de todos los tests de host.
 ## Orden recomendado
 
 1. Test262 harness (medir antes de tocar).
-2. Modelo de objetos + `Function` + `new.target` (hecho); prototipos builtin restantes.
+2. Modelo de objetos + `Function` + `new.target` + `Symbol` (hecho); métodos genéricos de typed arrays y `setPrototypeOf` restantes.
 3. Módulos reales.
 4. Builtins modernos.
 5. Event loop + timers.

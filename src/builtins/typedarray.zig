@@ -1448,7 +1448,7 @@ fn keyFromValue(value: Types.Value, env: *Environment) ?[]const u8 {
             break :blk owned;
         },
         .symbol => |sym| blk: {
-            const s = Ast.symbolPropertyName(env.allocator, sym.description) catch break :blk null;
+            const s = Ast.symbolPropertyName(env.allocator, sym.property_key) catch break :blk null;
             env.owned_strings.append(env.allocator, s) catch {};
             break :blk s;
         },

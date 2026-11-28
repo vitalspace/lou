@@ -125,66 +125,9 @@ pub const Parser = struct {
     pub fn parseStatement(this: *Parser) anyerror!*ast.Node {
         const result = stmt: {
             switch (this.current_token.type) {
-                .Const => {
-                    const first = try this.parseConstantDeclaration();
-                    if (this.current_token.type != .Comma) break :stmt first;
-                    var stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 4);
-                    defer stmts.deinit(this.allocator);
-                    try stmts.append(this.allocator, first);
-                    while (this.current_token.type == .Comma) {
-                        this.nextToken(); // consume ','
-                        const name = this.current_token.literal;
-                        this.nextToken(); // consume identifier
-                        this.nextToken(); // consume '='
-                        const value = try this.parseExpression();
-                        const n = try this.allocator.create(ast.Node);
-                        n.* = .{ .ConstantDeclaration = .{ .name = name, .value = value } };
-                        try stmts.append(this.allocator, n);
-                    }
-                    const node = try this.allocator.create(ast.Node);
-                    node.* = .{ .BlockStatement = .{ .statements = try stmts.toOwnedSlice(this.allocator), .is_scope = false } };
-                    break :stmt node;
-                },
-                .Var => {
-                    const first = try this.parseVariableDeclaration();
-                    if (this.current_token.type != .Comma) break :stmt first;
-                    var stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 4);
-                    defer stmts.deinit(this.allocator);
-                    try stmts.append(this.allocator, first);
-                    while (this.current_token.type == .Comma) {
-                        this.nextToken(); // consume ','
-                        const name = this.current_token.literal;
-                        this.nextToken(); // consume identifier
-                        this.nextToken(); // consume '='
-                        const value = try this.parseExpression();
-                        const n = try this.allocator.create(ast.Node);
-                        n.* = .{ .VariableDeclaration = .{ .name = name, .value = value } };
-                        try stmts.append(this.allocator, n);
-                    }
-                    const node = try this.allocator.create(ast.Node);
-                    node.* = .{ .BlockStatement = .{ .statements = try stmts.toOwnedSlice(this.allocator), .is_scope = false } };
-                    break :stmt node;
-                },
-                .Let => {
-                    const first = try this.parseLetDeclaration();
-                    if (this.current_token.type != .Comma) break :stmt first;
-                    var stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 4);
-                    defer stmts.deinit(this.allocator);
-                    try stmts.append(this.allocator, first);
-                    while (this.current_token.type == .Comma) {
-                        this.nextToken(); // consume ','
-                        const name = this.current_token.literal;
-                        this.nextToken(); // consume identifier
-                        this.nextToken(); // consume '='
-                        const value = try this.parseExpression();
-                        const n = try this.allocator.create(ast.Node);
-                        n.* = .{ .LetDeclaration = .{ .name = name, .value = value } };
-                        try stmts.append(this.allocator, n);
-                    }
-                    const node = try this.allocator.create(ast.Node);
-                    node.* = .{ .BlockStatement = .{ .statements = try stmts.toOwnedSlice(this.allocator), .is_scope = false } };
-                    break :stmt node;
-                },
+                .Const => break :stmt try this.parseConstantDeclaration(),
+                .Var => break :stmt try this.parseVariableDeclaration(),
+                .Let => break :stmt try this.parseLetDeclaration(),
                 .For => break :stmt try this.parseForLoop(),
                 .While => break :stmt try this.parseWhileLoop(),
                 .Do => break :stmt try this.parseDoWhileLoop(),
@@ -739,53 +682,61 @@ pub const Parser = struct {
 
     fn parseConstantDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'const'
-        if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
-            return this.parseDestructuredDecl(.Const);
-        }
-        const name = this.current_token.literal;
-        this.nextToken(); // consume identifier
-        this.nextToken(); // consume '='
-        const value = try this.parseExpression();
-        if (this.current_token.type == .Semicolon) this.nextToken();
-        const node = try this.allocator.create(ast.Node);
-        node.* = .{ .ConstantDeclaration = .{
-            .name = name,
-            .value = value,
-        } };
-        return node;
+        return this.parseDeclarationList(.Const);
     }
 
     fn parseVariableDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'var'
-        if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
-            return this.parseDestructuredDecl(.Var);
-        }
-        const name = this.current_token.literal;
-        this.nextToken(); // consume identifier
-        this.nextToken(); // consume '='
-        const value = try this.parseExpression();
-        const node = try this.allocator.create(ast.Node);
-        node.* = .{ .VariableDeclaration = .{
-            .name = name,
-            .value = value,
-        } };
-        return node;
+        return this.parseDeclarationList(.Var);
     }
 
     fn parseLetDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'let'
+        return this.parseDeclarationList(.Let);
+    }
+
+    /// Parse one or more declarators. Each declarator may omit its
+    /// initializer (`var a, b;`), and all declarators in the list are
+    /// returned as a non-scoping block so evaluation order is preserved.
+    fn parseDeclarationList(this: *Parser, kind: TokenType) !*ast.Node {
+        const first = try this.parseDeclarator(kind);
+        if (this.current_token.type != .Comma) return first;
+
+        var stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 4);
+        defer stmts.deinit(this.allocator);
+        try stmts.append(this.allocator, first);
+        while (this.current_token.type == .Comma) {
+            this.nextToken(); // consume ','
+            try stmts.append(this.allocator, try this.parseDeclarator(kind));
+        }
+        const node = try this.allocator.create(ast.Node);
+        node.* = .{ .BlockStatement = .{ .statements = try stmts.toOwnedSlice(this.allocator), .is_scope = false } };
+        return node;
+    }
+
+    fn parseDeclarator(this: *Parser, kind: TokenType) !*ast.Node {
         if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
-            return this.parseDestructuredDecl(.Let);
+            return this.parseDestructuredDecl(kind);
+        }
+        switch (this.current_token.type) {
+            .Identifier, .Async, .From, .As, .Get, .Set, .Of, .Static => {},
+            else => return error.ExpectedIdentifier,
         }
         const name = this.current_token.literal;
         this.nextToken(); // consume identifier
-        this.nextToken(); // consume '='
-        const value = try this.parseExpression();
+        var value: ?*ast.Node = null;
+        if (this.current_token.type == .Assign) {
+            this.nextToken(); // consume '='
+            value = try this.parseExpression();
+        }
+        if (kind == .Const and value == null) return error.ExpectedAssign;
         const node = try this.allocator.create(ast.Node);
-        node.* = .{ .LetDeclaration = .{
-            .name = name,
-            .value = value,
-        } };
+        node.* = switch (kind) {
+            .Var => .{ .VariableDeclaration = .{ .name = name, .value = value } },
+            .Let => .{ .LetDeclaration = .{ .name = name, .value = value } },
+            .Const => .{ .ConstantDeclaration = .{ .name = name, .value = value } },
+            else => unreachable,
+        };
         return node;
     }
 
@@ -1062,6 +1013,14 @@ pub const Parser = struct {
                     .operator = .Increment,
                 } };
                 return node;
+            },
+            .Plus => {
+                // Unary plus: ToNumber(operand). Desugar to `operand - 0`
+                // so the existing numeric coercion path handles strings,
+                // booleans, null, undefined and BigInt errors.
+                this.nextToken();
+                const operand = try this.parsePrimary();
+                return try this.parseBinaryExpression(operand.*, .Minus, .{ .IntegerLiteral = .{ .value = 0 } });
             },
             .Minus => {
                 // Unary minus: -literal, -identifier, -(expr), etc.
@@ -3923,6 +3882,31 @@ test "async remains a valid identifier" {
     const node = try parser.parseStatement();
     try std.testing.expect(node.* == .ConstantDeclaration);
     try std.testing.expectEqualStrings("async", node.ConstantDeclaration.name);
+}
+
+test "declarations may omit initializers and list declarators" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("var a, b = 1, c;");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const node = try parser.parseStatement();
+    try std.testing.expect(node.* == .BlockStatement);
+    const statements = node.BlockStatement.statements;
+    try std.testing.expectEqual(@as(usize, 3), statements.len);
+    try std.testing.expect(statements[0].* == .VariableDeclaration);
+    try std.testing.expect(statements[0].VariableDeclaration.value == null);
+    try std.testing.expectEqualStrings("b", statements[1].VariableDeclaration.name);
+    try std.testing.expect(statements[1].VariableDeclaration.value != null);
+    try std.testing.expect(statements[2].* == .VariableDeclaration);
+    try std.testing.expect(statements[2].VariableDeclaration.value == null);
+}
+
+test "let declaration requires a binding identifier" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("let =");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.ExpectedIdentifier, parser.parseStatement());
 }
 
 test "async generator declarations are marked async" {
