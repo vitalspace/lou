@@ -149,7 +149,7 @@ development machine.
 | Collections | `Array`, `Object`, `Map`, `Set`, iterators |
 | Text | `String`, `RegExp`, `JSON` |
 | Numbers | `Number`, `Boolean`, `BigInt`, `Math`, `parseInt`, `parseFloat`, `isFinite`, `isNaN` |
-| Time | `Date`, `Intl` |
+| Time | `Date`, `Intl`, `Temporal` |
 | Promises | `Promise` |
 | Runtime | `Symbol`, `WeakRef`, `FinalizationRegistry`, `DisposableStack`, URI helpers |
 
@@ -186,9 +186,9 @@ zig build test
 
 Current status:
 
-- **1,136** Zig tests pass.
-- **105** JavaScript compatibility fixtures.
-- **105** produce byte-identical output to Node.
+- **1,139** Zig tests pass (4 ICU-native tests are skipped in `zig test` and run in the native build).
+- **108** JavaScript compatibility fixtures.
+- **108** match their reference output: Node for 107 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
 
 The compatibility runner strips ANSI before diffing, so color behavior is also

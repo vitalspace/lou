@@ -29,6 +29,7 @@ const NUMBER_OBJECT = @import("./number/number_object.zig").NUMBER_OBJECT;
 const REGEXP_OBJECT = @import("./regex/regexp.zig").REGEXP_OBJECT;
 const PROXY_OBJECT = @import("./proxy.zig").PROXY_OBJECT;
 const typed = @import("./typedarray.zig");
+const temporal = @import("./temporal.zig");
 
 pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &CONSOLE_OBJECT,
@@ -77,4 +78,16 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &typed.FLOAT64ARRAY_OBJECT,
     &typed.BIGINT64ARRAY_OBJECT,
     &typed.BIGUINT64ARRAY_OBJECT,
+    &temporal.TEMPORAL_OBJECT,
+    &temporal.PLAIN_DATE_OBJECT,
+    &temporal.PLAIN_TIME_OBJECT,
+    &temporal.PLAIN_DATE_TIME_OBJECT,
+    &temporal.PLAIN_YEAR_MONTH_OBJECT,
+    &temporal.PLAIN_MONTH_DAY_OBJECT,
+    &temporal.DURATION_OBJECT,
+    &temporal.INSTANT_OBJECT,
+    &temporal.ZONED_DATE_TIME_OBJECT,
+    &temporal.CALENDAR_OBJECT,
+    &temporal.TIME_ZONE_OBJECT,
+    &temporal.NOW_OBJECT,
 };

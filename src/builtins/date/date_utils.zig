@@ -221,14 +221,14 @@ fn parseU16(s: []const u8) ?u16 {
     return @intCast(value);
 }
 
-const CivilDate = struct {
+pub const CivilDate = struct {
     year: i32,
     month: u8, // 1-12
     day: u8, // 1-31
 };
 
 /// Howard Hinnant's `civil_from_days` (z = days since 1970-01-01).
-fn civilFromDays(z: i64) CivilDate {
+pub fn civilFromDays(z: i64) CivilDate {
     // Shift epoch from 1970-01-01 to 0000-03-01.
     const z2 = z + 719468;
     const era = @divFloor(z2, 146097);
@@ -248,7 +248,7 @@ fn civilFromDays(z: i64) CivilDate {
 }
 
 /// Howard Hinnant's `days_from_civil`. `m` is 1-based (1=Jan, 12=Dec).
-fn daysFromCivil(y: i64, m: u8, d: u8) i64 {
+pub fn daysFromCivil(y: i64, m: u8, d: u8) i64 {
     const y_adj: i64 = if (m <= 2) y - 1 else y;
     const era: i64 = @divFloor(y_adj, 400);
     const yoe: i64 = y_adj - era * 400;

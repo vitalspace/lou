@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const icu = @import("../icu.zig");
 
 const DecompEntry = struct { code: u21, base: u21, comb: u21 };
 
@@ -295,24 +296,30 @@ pub fn Normalize(args: []const Types.Value, env: *Types.Environment) Types.Built
         else => "NFC",
     } else "NFC";
 
-    const result = if (std.mem.eql(u8, form, "NFC")) blk: {
-        break :blk toNFC(env.allocator, s) catch {
-            return .{ .value = .{ .string = s } };
-        };
-    } else if (std.mem.eql(u8, form, "NFD")) blk: {
-        break :blk toNFD(env.allocator, s) catch {
-            return .{ .value = .{ .string = s } };
-        };
-    } else if (std.mem.eql(u8, form, "NFKC")) blk: {
-        break :blk toNFKC(env.allocator, s) catch {
-            return .{ .value = .{ .string = s } };
-        };
-    } else if (std.mem.eql(u8, form, "NFKD")) blk: {
-        break :blk toNFKD(env.allocator, s) catch {
-            return .{ .value = .{ .string = s } };
-        };
-    } else {
+    const normalization_form: icu.NormalizationForm = if (std.mem.eql(u8, form, "NFC"))
+        .nfc
+    else if (std.mem.eql(u8, form, "NFD"))
+        .nfd
+    else if (std.mem.eql(u8, form, "NFKC"))
+        .nfkc
+    else if (std.mem.eql(u8, form, "NFKD"))
+        .nfkd
+    else
         return .{ .value = .{ .string = s } };
+
+    // ICU owns the full Unicode normalization data. Keep the small fallback
+    // tables below for environments where the library cannot be loaded or
+    // rejects the (already UTF-8 validated) input.
+    if (icu.normalize(env.allocator, s, normalization_form) catch null) |normalized| {
+        env.owned_strings.append(env.allocator, normalized) catch {};
+        return .{ .value = .{ .string = normalized } };
+    }
+
+    const result = switch (normalization_form) {
+        .nfc => toNFC(env.allocator, s) catch return .{ .value = .{ .string = s } },
+        .nfd => toNFD(env.allocator, s) catch return .{ .value = .{ .string = s } },
+        .nfkc => toNFKC(env.allocator, s) catch return .{ .value = .{ .string = s } },
+        .nfkd => toNFKD(env.allocator, s) catch return .{ .value = .{ .string = s } },
     };
 
     env.owned_strings.append(env.allocator, result) catch {};

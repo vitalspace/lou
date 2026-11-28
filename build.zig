@@ -39,7 +39,14 @@ pub fn build(b: *std.Build) void {
         // Later on we'll use this module as the root module of a test executable
         // which requires us to specify a target.
         .target = target,
+        // Unicode normalization, locale case mapping and collation are backed
+        // by the system ICU. The string modules keep their small fallback
+        // implementations, but the normal build links the full Unicode data.
+        .link_libc = true,
     });
+    mod.linkSystemLibrary("icuuc", .{});
+    mod.linkSystemLibrary("icui18n", .{});
+    mod.addCSourceFile(.{ .file = b.path("src/builtins/icu_shim.c") });
 
     // Here we define an executable. An executable needs to have a root module
     // which needs to expose a `main` function. While we could add a main function
@@ -70,6 +77,7 @@ pub fn build(b: *std.Build) void {
             // definition if desireable (e.g. firmware for embedded devices).
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             // List of modules available for import in source files part of the
             // root module.
             .imports = &.{
@@ -82,7 +90,6 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-
     // This declares intent for the executable to be installed into the
     // install prefix when running `zig build` (i.e. when executing the default
     // step). By default the install prefix is `zig-out/` but can be overridden
@@ -165,6 +172,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = .ReleaseFast,
+            .link_libc = true,
             .imports = &.{
                 .{ .name = "lou", .module = mod },
             },

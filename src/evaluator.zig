@@ -1341,7 +1341,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 // ECMAScript 12.9.4: left instanceof right.
                 // If left is a primitive value, return false immediately.
                 switch (left) {
-                    .array, .js_object, .function, .closure, .generator, .iterator => {},
+                    .array, .js_object, .function, .closure, .generator, .iterator, .regexp => {},
                     else => return .{ .boolean = false },
                 }
                 // Class constructors: walk the instance prototype chain.
@@ -1368,6 +1368,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 // Check the left operand's type identity.
                 return .{ .boolean = switch (left) {
                     .array => std.mem.eql(u8, name, "Array") or std.mem.eql(u8, name, "Object"),
+                    .regexp => std.mem.eql(u8, name, "RegExp"),
                     .js_object => |obj| blk: {
                         if (typedArrayMod.isArrayBuffer(left)) {
                             if (typedArrayMod.getTag(left)) |tag| {
@@ -3299,6 +3300,54 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
         },
         .NewExpression => |ne| {
+            if (ne.callee.* == .MemberAccess) {
+                const member = ne.callee.MemberAccess;
+                const owner = try evaluate(member.object, env);
+                var ctor_value: ?ast.Value = null;
+                if (owner == .object) {
+                    const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(owner.object));
+                    ctor_value = impl.getProperty(member.property);
+                    if (ctor_value == null) {
+                        if (impl.getMethod(member.property)) |method| {
+                            var method_args = try evaluateArgs(ne.arguments, env);
+                            defer method_args.deinit(env.allocator);
+                            const result = method(method_args.items, env);
+                            if (env.throw_hit) return error.Thrown;
+                            return switch (result) {
+                                .value => |val| val,
+                                .void => .{ .void = {} },
+                            };
+                        }
+                    }
+                } else if (owner == .js_object) {
+                    if (findPropertyInChain(owner.js_object, member.property)) |v| ctor_value = v;
+                }
+                if (ctor_value) |cv| {
+                    if (cv == .object) {
+                        const ctor_impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(cv.object));
+                        const ctor = ctor_impl.getMethod("constructor") orelse {
+                            _ = throwError(env, "TypeError", .{ .string = "not a constructor" });
+                            return error.Thrown;
+                        };
+                        var ctor_args = try evaluateArgs(ne.arguments, env);
+                        defer ctor_args.deinit(env.allocator);
+                        const result = ctor(ctor_args.items, env);
+                        if (env.throw_hit) return error.Thrown;
+                        return switch (result) {
+                            .value => |val| val,
+                            .void => .{ .void = {} },
+                        };
+                    }
+                    if (cv == .function or cv == .closure or cv == .generator) {
+                        var ctor_args = try evaluateArgs(ne.arguments, env);
+                        defer ctor_args.deinit(env.allocator);
+                        return try callFunctionValue(cv, ctor_args.items, env, .{ .void = {} });
+                    }
+                }
+                _ = throwError(env, "TypeError", .{ .string = "not a constructor" });
+                return error.Thrown;
+            }
+
             const func_name = switch (ne.callee.*) {
                 .Identifier => |id| id.name,
                 else => return error.InvalidCallee,

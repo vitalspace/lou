@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const icu = @import("../icu.zig");
 
 fn isTurkishLocale(locale: []const u8) bool {
     if (locale.len < 2) return false;
@@ -15,12 +16,23 @@ pub fn ToLocaleLower(args: []const Types.Value, env: *Types.Environment) Types.B
         else => return .{ .value = .{ .void = {} } },
     };
 
-    var turkish = false;
+    var locale: []const u8 = "";
     if (args.len >= 2) {
         switch (args[1]) {
-            .string => |loc| turkish = isTurkishLocale(loc),
+            .string => |loc| locale = loc,
+            .array => |arr| {
+                if (arr.elements.items.len > 0 and arr.elements.items[0] == .string) {
+                    locale = arr.elements.items[0].string;
+                }
+            },
             else => {},
         }
+    }
+    const turkish = isTurkishLocale(locale);
+
+    if (icu.toLowerCase(env.allocator, s, locale) catch null) |mapped| {
+        env.owned_strings.append(env.allocator, mapped) catch {};
+        return .{ .value = .{ .string = mapped } };
     }
 
     var buf = std.ArrayList(u8).initCapacity(env.allocator, s.len) catch {

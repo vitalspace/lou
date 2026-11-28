@@ -969,14 +969,26 @@ pub const Parser = struct {
             },
             .New => {
                 this.nextToken(); // consume 'new'
-                // Parse just the callee identifier, not a full primary expression
+                // Parse a callee identifier, optionally followed by dotted
+                // member accesses (e.g. `new Temporal.PlainDate(...)`).
                 if (this.current_token.type != .Identifier) {
                     return error.ExpectedIdentifier;
                 }
                 const callee_name = this.current_token.literal;
                 this.nextToken(); // consume identifier
-                const callee = try this.allocator.create(ast.Node);
+                var callee = try this.allocator.create(ast.Node);
                 callee.* = .{ .Identifier = .{ .name = callee_name } };
+                while (this.current_token.type == .Dot) {
+                    this.nextToken(); // consume '.'
+                    if (this.current_token.type != .Identifier) {
+                        return error.ExpectedIdentifier;
+                    }
+                    const property = this.current_token.literal;
+                    this.nextToken(); // consume property
+                    const member = try this.allocator.create(ast.Node);
+                    member.* = .{ .MemberAccess = .{ .object = callee, .property = property } };
+                    callee = member;
+                }
                 var arguments: []*ast.Node = &.{};
                 if (this.current_token.type == .LParen) {
                     this.nextToken(); // consume '('

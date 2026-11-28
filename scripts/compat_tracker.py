@@ -84,12 +84,16 @@ def main() -> int:
     rows = []
     for lou in sorted(COMPAT.glob("*.lou")):
         js = lou.with_suffix(".js")
+        expected = lou.with_suffix(".expected")
         name = lou.stem
-        if not js.exists():
+        if not js.exists() and not expected.exists():
             rows.append({"name": name, "status": "SKIP"})
             continue
         lou_code, lou_text = run([str(args.bin), "run", str(lou)])
-        js_code, js_text = run(["node", str(js)])
+        if expected.exists():
+            js_code, js_text = 0, expected.read_text()
+        else:
+            js_code, js_text = run(["node", str(js)])
         la = normalize(lou_text).splitlines()
         lb = normalize(js_text).splitlines()
         same = la == lb and lou_code == js_code

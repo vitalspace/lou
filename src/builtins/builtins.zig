@@ -33,6 +33,7 @@ const IntlConstructorFn = @import("./intl/intl.zig").IntlConstructor;
 const RegExpConstructorFn = @import("./regex/regexp_constructor.zig").RegExpConstructor;
 const ProxyConstructorFn = @import("./proxy.zig").ProxyConstructor;
 const typed = @import("./typedarray.zig");
+const structuredCloneFn = @import("./structuredClone.zig").StructuredClone;
 
 fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -102,6 +103,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Intl", .func = IntlConstructorFn },
     .{ .name = "RegExp", .func = RegExpConstructorFn },
     .{ .name = "Proxy", .func = ProxyConstructorFn },
+    .{ .name = "structuredClone", .func = structuredCloneFn },
     .{ .name = "ArrayBuffer", .func = typed.ArrayBufferConstructor },
     .{ .name = "SharedArrayBuffer", .func = typed.SharedArrayBufferConstructor },
     .{ .name = "DataView", .func = typed.DataViewConstructor },

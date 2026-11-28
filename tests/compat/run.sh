@@ -10,10 +10,11 @@ RESULTS=()
 
 for lou in tests/compat/*.lou; do
   js="${lou%.lou}.js"
+  expected="${lou%.lou}.expected"
   name="$(basename "$lou")"
 
-  if [ ! -f "$js" ]; then
-    RESULTS+=("SKIP  $name  (no .js counterpart)")
+  if [ ! -f "$js" ] && [ ! -f "$expected" ]; then
+    RESULTS+=("SKIP  $name  (no .js or .expected counterpart)")
     SKIP=$((SKIP+1))
     continue
   fi
@@ -42,8 +43,13 @@ print(text, end="")
   }
   lou_out=$(./zig-out/bin/lou run "$lou" 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | normalize)
   lou_exit=$?
-  js_out=$(node "$js" 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | normalize)
-  js_exit=$?
+  if [ -f "$expected" ]; then
+    js_out=$(sed -E 's/\x1b\[[0-9;]*m//g' "$expected" | normalize)
+    js_exit=0
+  else
+    js_out=$(node "$js" 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | normalize)
+    js_exit=$?
+  fi
 
   if [ "$lou_out" = "$js_out" ] && [ "$lou_exit" = "$js_exit" ]; then
     RESULTS+=("PASS  $name")
