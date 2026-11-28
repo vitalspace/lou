@@ -17,7 +17,7 @@
 
 ## Tests
 - `tests/compat/string-icu.js` / `.lou`: collation alemana, NFD/NFC, casing turco/alemán/griego. PASS contra Node.
-- Tests unitarios ICU en `src/builtins/icu.zig` (4, se ejecutan en el build nativo; `zig test` los marca SKIP).
+- Tests unitarios ICU en `src/builtins/icu.zig` (4). `zig build test` los ejecuta con ICU nativo; `zig test` directo verifica el contrato de fallback sin omitir ningún test.
 
 ## Limitaciones
 - Requiere ICU del sistema en tiempo de enlace; no se empaqueta ICU estático.

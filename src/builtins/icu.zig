@@ -11,9 +11,9 @@ const builtin = @import("builtin");
 
 // A bare `zig test src/main.zig` does not go through build.zig, so the C shim
 // and the ICU system libraries are not part of that link. The build/test suite
-// and the `lou` executable link them; unit tests exercise the pure-Zig
-// fallbacks and the compat suite exercises the native path end to end.
-pub const native_available = !builtin.is_test;
+// links libc (and therefore ICU); the direct test command checks the documented
+// fallback contract instead of skipping tests.
+pub const native_available = builtin.link_libc;
 
 extern fn lou_icu_normalize(form: c_int, src: [*]const u8, src_len: i32, out_len: *i32) ?[*]u8;
 extern fn lou_icu_change_case(upper: c_int, locale: [*:0]const u8, src: [*]const u8, src_len: i32, out_len: *i32) ?[*]u8;
@@ -114,7 +114,10 @@ pub fn collate(
 const testing = std.testing;
 
 test "normalize matches canonical equivalence" {
-    if (!native_available) return error.SkipZigTest;
+    if (!native_available) {
+        try testing.expect((try normalize(testing.allocator, "caf\u{00e9}", .nfc)) == null);
+        return;
+    }
     const composed = (try normalize(testing.allocator, "caf\u{00e9}", .nfc)).?;
     defer testing.allocator.free(composed);
     const decomposed = (try normalize(testing.allocator, "cafe\u{0301}", .nfc)).?;
@@ -123,14 +126,20 @@ test "normalize matches canonical equivalence" {
 }
 
 test "normalize expands compatibility characters" {
-    if (!native_available) return error.SkipZigTest;
+    if (!native_available) {
+        try testing.expect((try normalize(testing.allocator, "\u{fb01}", .nfkd)) == null);
+        return;
+    }
     const result = (try normalize(testing.allocator, "\u{fb01}", .nfkd)).?;
     defer testing.allocator.free(result);
     try testing.expectEqualStrings("fi", result);
 }
 
 test "locale case mapping handles Turkish" {
-    if (!native_available) return error.SkipZigTest;
+    if (!native_available) {
+        try testing.expect((try toLowerCase(testing.allocator, "I", "tr")) == null);
+        return;
+    }
     const lower = (try toLowerCase(testing.allocator, "I", "tr")).?;
     defer testing.allocator.free(lower);
     try testing.expectEqualStrings("\u{0131}", lower);
@@ -141,7 +150,10 @@ test "locale case mapping handles Turkish" {
 }
 
 test "collation ignores accents at primary strength" {
-    if (!native_available) return error.SkipZigTest;
+    if (!native_available) {
+        try testing.expect((try collate(testing.allocator, "cafe", "caf\u{00e9}", "", .{ .sensitivity = .base })) == null);
+        return;
+    }
     const order = (try collate(testing.allocator, "cafe", "caf\u{00e9}", "", .{ .sensitivity = .base })).?;
     try testing.expectEqual(@as(i32, 0), order);
 }

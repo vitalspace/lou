@@ -186,7 +186,7 @@ zig build test
 
 Current status:
 
-- **1,139** Zig tests pass (4 ICU-native tests are skipped in `zig test` and run in the native build).
+- **1,143** Zig tests pass, with no skipped tests.
 - **108** JavaScript compatibility fixtures.
 - **108** match their reference output: Node for 107 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
