@@ -13,7 +13,7 @@ mida el progreso.
 ## Baseline actual
 
 - **118** fixtures de compatibilidad (`tests/compat/`).
-- **1,150** tests Zig, 0 skipped.
+- **1,151** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **44 PASS / 6 FAIL / 0 CRASH**.
 - Prototipos observables, descriptores, `instanceof` de usuario, `Function`,

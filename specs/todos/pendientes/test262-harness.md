@@ -13,7 +13,7 @@ de CI más amplia y estable.
 ## Baseline
 
 - `tests/compat/`: 118 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,150 tests.
+- `zig test`: 1,151 tests.
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
 - Primer baseline real (`language/expressions`, 50 tests):
   `PASS=44 FAIL=6 SKIP=0 CRASH=0`.
