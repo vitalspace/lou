@@ -6,11 +6,11 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-28 14:57:42 |
-| Commit | `48061d8` |
+| Snapshot | 2026-11-28 15:56:54 |
+| Commit | `60590a2` |
 | Binario | `zig-out/bin/lou` |
-| Fixtures | 114 |
-| PASS | 114 |
+| Fixtures | 118 |
+| PASS | 118 |
 | FAIL | 0 |
 | SKIP | 0 |
 
@@ -18,8 +18,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Estado | Count |
 |---|---|
-| Test files total | 114 |
-| **PASS** | 114 |
+| Test files total | 118 |
+| **PASS** | 118 |
 | **FAIL** | 0 |
 | SKIP (sin .js) | 0 |
 | Specs pendientes | 11 |
@@ -31,7 +31,7 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Spec | Estado declarado | Test | Resultado |
 |---|---|---|---|
-| `builtins-completion.md` | ❌ PENDIENTE | — | sin test |
+| `builtins-completion.md` | 🟡 PARCIAL — Symbol completo; faltan statics, colecciones ES2025 y mét… | — | sin test |
 | `full-js-parity-roadmap.md` | ❌ PENDIENTE | — | sin test |
 | `intl-and-timezones.md` | ❌ PENDIENTE | — | sin test |
 | `language-semantics.md` | ❌ PENDIENTE | — | sin test |
