@@ -1,7 +1,7 @@
 # Object model, prototypes and Function
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — prototipos observables, descriptores y `instanceof` de usuario listos; faltan `Function`, `new.target` y prototipos del resto de builtins.
 
 ## Problema
 
@@ -13,15 +13,44 @@ librerías, herencia de builtins, feature detection y gran parte de Test262.
 ## Baseline
 
 ```js
-console.log(typeof Array.prototype);          // Lou: undefined, Node: object
-console.log(typeof Object.getPrototypeOf);    // Lou: undefined, Node: function
-console.log(typeof Object.defineProperties);  // Lou: undefined, Node: function
+console.log(typeof Array.prototype);          // Lou: object, Node: object
+console.log(typeof Object.getPrototypeOf);    // Lou: function, Node: function
+console.log(typeof Object.defineProperties);  // Lou: function, Node: function
 console.log(typeof Function);                 // Lou: undefined, Node: function
 ```
 
 `src/types/runtime.zig` tiene `ObjectValue` con `StringArrayHashMapUnmanaged`
-de propiedades. `BuiltinObjectImpl` aporta `name`, `methods` y `properties`; no
-hay puntero `[[Prototype]]` ni descriptors.
+de propiedades. `BuiltinObjectImpl` aporta `name`, `methods` y `properties`;
+ahora `ObjectValue` también guarda `prototype` y un mapa de descriptors.
+
+## Progreso
+
+Implementado en esta etapa:
+
+- `ObjectValue.prototype` real y búsqueda en cadena (propia → prototipo).
+- `Object.prototype`, `Array.prototype` y `Function.prototype` bootstrapeados;
+  `Array.prototype.constructor === Array` y `Object.prototype.constructor === Object`.
+- `Object.getPrototypeOf`, `Object.setPrototypeOf`, `Object.create`,
+  `Object.defineProperty`, `Object.defineProperties`.
+- Descriptores de datos y accessors con `writable`/`enumerable`/`configurable`;
+  `Object.keys`, `for...in`, `JSON.stringify` y `Reflect.ownKeys` respetan
+  enumerabilidad; `Object.getOwnPropertyNames` incluye no enumerables.
+- `Object.freeze`/`seal`/`preventExtensions` coherentes con asignación y
+  redefinición de propiedades.
+- Funciones declaradas con `.prototype` estable, `constructor` y `name`.
+- `new Foo()` enlaza la instancia con `Foo.prototype`; `instanceof` recorre la
+  cadena para funciones y clases de usuario.
+- Métodos builtin de `Array.prototype` first-class: `typeof` es `function` y
+  funcionan `.call`/`.apply`/`.bind` (incluido `const f = Array.prototype.map`).
+- Fixture `tests/compat/object-prototypes.js/.lou` y tests Zig de regresión.
+
+Pendiente:
+
+- Constructor global `Function` y `new Function(...)`.
+- `new.target` y `Function.prototype.toString`.
+- `.prototype` para `String`, `Number`, `Map`, `Set`, `Promise`, etc.
+- `Object.setPrototypeOf` sobre arrays/funciones (hoy solo `js_object`).
+- Sustituir el despacho `@@type` restante por métodos en prototypes.
 
 ## Objetivo
 
@@ -92,7 +121,7 @@ hay puntero `[[Prototype]]` ni descriptors.
 - `Object.getPrototypeOf([]) === Array.prototype`.
 - `new Function("a", "return a + 1")(2) === 3`.
 - `instanceof` funciona con prototypes modificados.
-- Sin regresiones en `zig test` ni en los 108 fixtures.
+- Sin regresiones en `zig test` ni en los 110 fixtures.
 
 ## Archivos de referencia
 

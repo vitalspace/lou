@@ -1,24 +1,30 @@
 # Test262 conformance harness
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — runner funcional con smoke test y baseline real; faltan cache, agrupación por feature y soporte module/async.
 
 ## Problema
 
-No hay una suite de conformidad ECMAScript. Los 108 fixtures de `tests/compat/`
-fueron elegidos a mano y no cubren la especificación. Sin Test262 no se puede
-decir cuánto falta ni evitar regresiones semánticas.
+Los 110 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
+especificación. Sin Test262 no se puede decir cuánto falta ni evitar
+regresiones semánticas. El runner ya existe; falta convertirlo en una señal
+de CI más amplia y estable.
 
 ## Baseline
 
-- `tests/compat/`: 108 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,143 tests.
-- No existe `tests/test262/` ni un runner que entienda frontmatter de Test262.
+- `tests/compat/`: 110 PASS, 0 FAIL, 0 SKIP.
+- `zig test`: 1,146 tests.
+- Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
+- Primer baseline real (`language/expressions`, 50 tests):
+  `PASS=32 FAIL=18 SKIP=0 CRASH=0`.
 
 ## Quick verify (estado actual)
 
 ```bash
-test -d tests/test262 && echo present || echo missing   # missing
+python3 scripts/test262.py --self-test
+python3 scripts/test262.py --test262-dir /tmp/test262-src \
+  --suite language/expressions --limit 50 --allow-failures \
+  --json /tmp/test262.json
 ```
 
 ## Implementación sugerida
@@ -76,10 +82,21 @@ test -d tests/test262 && echo present || echo missing   # missing
 
 ## Tests del harness
 
-- Unit tests Python para parsear frontmatter, flags y negative phases.
-- Smoke test con 5 tests conocidos (1 pass, 1 fail esperado, 1 negative,
-  1 strict, 1 skip por feature).
-- Verificar que el reporte JSON sea determinista (sin timestamps dentro del hash).
+- Smoke test con 4 tests conocidos: pass, negative runtime, strict-only y
+  negative parse; hoy `--self-test` da `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
+- Reporte JSON sin timings ni rutas absolutas.
+
+
+## Progreso
+
+- Runner Python autocontenido en `scripts/test262.py`, sin PyYAML.
+- Parsea `flags`, `includes`, `features` y `negative.phase/type`.
+- Ejecuta variantes sloppy/strict (`onlyStrict`, `noStrict`, default).
+- Inyecta harness (`assert.js`, `sta.js`, etc.) y un `$262` mínimo.
+- Verifica negativos de parse y runtime; detecta crashes por señal.
+- Salida de consola por test y `--json` estable (sin timings).
+- SKIP explícito para `module`, `async` y flags no soportadas.
+- Baseline real documentado en README y en este spec.
 
 ## Criterio de aceptación
 

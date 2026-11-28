@@ -60,6 +60,18 @@ pub const ObjectValue = struct {
      sealed: bool = false,
      frozen: bool = false,
 
+     /// Per-property attributes set by Object.defineProperty. Properties
+     /// inserted through normal assignment do not need an entry: callers
+     /// treat a missing entry as the ES default (all attributes true).
+     descriptors: std.StringArrayHashMapUnmanaged(PropertyDescriptor) = .{},
+
+     pub const PropertyDescriptor = struct {
+         writable: bool = true,
+         enumerable: bool = true,
+         configurable: bool = true,
+
+         pub const default: PropertyDescriptor = .{};
+     };
 
      pub const StringHashMap = struct {
          map: std.StringArrayHashMapUnmanaged(Value),
@@ -110,7 +122,25 @@ pub const ObjectValue = struct {
 
      pub fn deinit(this: *ObjectValue) void {
          this.properties.deinit();
+         this.descriptors.deinit(this.allocator);
          this.allocator.destroy(this);
+     }
+
+     /// Attributes for an own property. A missing entry means the
+     /// property was created by assignment and still has the ES defaults.
+     pub fn descriptorOf(this: *const ObjectValue, key: []const u8) PropertyDescriptor {
+         if (this.descriptors.get(key)) |desc| return desc;
+         if (this.frozen) return .{ .writable = false, .enumerable = true, .configurable = false };
+         if (this.sealed) return .{ .writable = true, .enumerable = true, .configurable = false };
+         return .{};
+     }
+
+     pub fn setDescriptor(this: *ObjectValue, key: []const u8, desc: PropertyDescriptor) !void {
+         try this.descriptors.put(this.allocator, key, desc);
+     }
+
+     pub fn removeDescriptor(this: *ObjectValue, key: []const u8) void {
+         _ = this.descriptors.swapRemove(key);
      }
 
      /// Returns keys in ES for-in enumeration order:
@@ -118,6 +148,16 @@ pub const ObjectValue = struct {
      /// 2. String keys in insertion order (skipping @@-prefixed internal keys)
      /// The result is an ArrayObject whose elements are .string Values (the key names).
      pub fn getForInKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
+         return this.collectKeys(env_allocator, arrays, true);
+     }
+
+     /// Own keys including non-enumerable properties, used by
+     /// `Object.getOwnPropertyNames` and `Reflect.ownKeys`.
+     pub fn getOwnKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
+         return this.collectKeys(env_allocator, arrays, false);
+     }
+
+     fn collectKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject), only_enumerable: bool) !*ArrayObject {
          const keys_arr = try ArrayObject.init(env_allocator);
          errdefer keys_arr.deinit();
 
@@ -131,6 +171,7 @@ pub const ObjectValue = struct {
              const key = entry.key_ptr.*;
              // Skip internal @@-prefixed keys
              if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+             if (only_enumerable and !this.descriptorOf(key).enumerable) continue;
              // Try parse as non-negative integer index.
              // Must be canonical (no leading zeros except "0" itself)
              // per ES 7.3.23 - only canonical numeric strings are array indices.
@@ -678,5 +719,30 @@ test "getForInKeys: empty object returns empty array" {
     defer keys.deinit();
 
     try std.testing.expectEqual(@as(usize, 0), keys.elements.items.len);
+}
+
+test "getOwnKeys includes non-enumerable properties, getForInKeys skips them" {
+    const allocator = std.testing.allocator;
+
+    var obj = try ObjectValue.init(allocator);
+    defer obj.deinit();
+    try obj.properties.put("visible", .{ .integer = 1 });
+    try obj.properties.put("hidden", .{ .integer = 2 });
+    try obj.setDescriptor("hidden", .{ .writable = true, .enumerable = false, .configurable = true });
+
+    var arrays = try std.ArrayList(*ArrayObject).initCapacity(allocator, 0);
+    defer {
+        for (arrays.items) |arr| arr.deinit();
+        arrays.deinit(allocator);
+    }
+
+    const enumerable = try obj.getForInKeys(allocator, &arrays);
+    try std.testing.expectEqual(@as(usize, 1), enumerable.elements.items.len);
+    try std.testing.expectEqualStrings("visible", enumerable.elements.items[0].string);
+
+    const own = try obj.getOwnKeys(allocator, &arrays);
+    try std.testing.expectEqual(@as(usize, 2), own.elements.items.len);
+    try std.testing.expectEqualStrings("visible", own.elements.items[0].string);
+    try std.testing.expectEqualStrings("hidden", own.elements.items[1].string);
 }
 

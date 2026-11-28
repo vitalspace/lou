@@ -188,7 +188,7 @@ pub fn OwnKeys(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult
     if (args.len == 0 or !requireObject(env, args[0], "ownKeys")) return .{ .value = .{ .array = result } };
     switch (args[0]) {
         .js_object => |o| {
-            const keys = o.getForInKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .array = result } };
+            const keys = o.getOwnKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .array = result } };
             for (keys.elements.items) |k| result.elements.append(env.allocator, k) catch {};
         },
         .array => |arr| {

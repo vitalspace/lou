@@ -142,6 +142,27 @@ pub fn main(init: std.process.Init) !void {
     // Bootstrap Object.prototype singleton so plain object literals
     // created later inherit it via their `.prototype` field.
     env_.object_prototype = try objectPrototypeMod.createObjectPrototype(allocator, &env_.objects);
+    env_.array_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Array");
+    try env_.builtin_prototypes.append(allocator, env_.array_prototype.?);
+    const array_proto_methods = [_][]const u8{
+        "at",         "concat",    "copyWithin", "entries",  "every",
+        "fill",       "filter",    "find",       "findIndex", "findLast",
+        "findLastIndex", "flat",    "flatMap",    "forEach",  "includes",
+        "indexOf",    "join",      "keys",       "lastIndexOf", "map",
+        "pop",        "push",      "reduce",     "reduceRight", "reverse",
+        "shift",      "slice",     "some",       "sort",     "splice",
+        "unshift",    "values",    "with",       "toReversed", "toSorted",
+        "toSpliced",  "toString",
+    };
+    try objectPrototypeMod.addMethodStubs(allocator, env_.array_prototype.?, &env_.objects, "Array", &array_proto_methods);
+    if (env_.getBuiltinObject("Array")) |array_ctor| {
+        try env_.array_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(array_ctor)) });
+    }
+    env_.function_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Function");
+    try env_.builtin_prototypes.append(allocator, env_.function_prototype.?);
+    if (env_.getBuiltinObject("Object")) |object_ctor| {
+        try env_.object_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(object_ctor)) });
+    }
     defer env_.deinit();
 
     var dir_buf: []const u8 = ".";

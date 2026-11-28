@@ -20,6 +20,7 @@ that follows Node's `util.inspect` output.
 ## Highlights
 
 - **JavaScript/TypeScript syntax** — classes (inheritance, `super`, static members, private fields, getters/setters), closures, arrow functions, default and rest parameters, destructuring, spread, computed properties, and generators (`function*`, `yield`).
+- **Object model** — observable prototype chain, `Object.create`/`getPrototypeOf`/`defineProperty`, property descriptors, and prototype-based `instanceof` for user constructors.
 - **Promises** — a built-in `Promise` object and promise chaining.
 - **Modern data types** — `BigInt`, `Symbol`, `Map`, `Set`, `WeakRef`, `FinalizationRegistry`, and `DisposableStack`.
 - **Node-compatible console** — `dir`, `table`, `trace`, groups, counters, timers, assertion messages, and ANSI colors on real terminals.
@@ -176,6 +177,9 @@ src/
 tests/
 ├── compat/             # .lou fixtures + Node .js counterparts
 └── ...                 # Zig unit tests
+
+scripts/
+└── test262.py         # Test262 conformance harness
 ```
 
 ## Testing
@@ -186,13 +190,45 @@ zig build test
 
 Current status:
 
-- **1,143** Zig tests pass, with no skipped tests.
-- **108** JavaScript compatibility fixtures.
-- **108** match their reference output: Node for 107 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
+- **1,146** Zig tests pass, with no skipped tests.
+- **110** JavaScript compatibility fixtures.
+- **110** match their reference output: Node for 109 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
 
 The compatibility runner strips ANSI before diffing, so color behavior is also
 covered by dedicated unit tests and a PTY diff against Node.
+
+### Test262 conformance
+
+`scripts/test262.py` runs the official ECMAScript conformance suite without
+adding a Python dependency or vendoring the Test262 checkout. Point it at a
+local clone and choose a suite:
+
+```bash
+git clone --depth 1 --filter=blob:none --sparse \
+  https://github.com/tc39/test262.git /tmp/test262
+cd /tmp/test262 && git sparse-checkout set test/language/expressions test/harness
+cd /home/vital/Desktop/lou
+
+python3 scripts/test262.py --test262-dir /tmp/test262 \
+  --suite language/expressions --limit 50 --allow-failures \
+  --json /tmp/test262.json
+```
+
+The harness parses Test262 frontmatter, injects the standard harness files,
+runs sloppy and strict variants, and checks parse/runtime negative tests. It
+reports `PASS`, `FAIL`, `SKIP`, and `CRASH` per test. Module and async tests
+are skipped until a loader and event loop exist. The runner has its own smoke
+test:
+
+```bash
+python3 scripts/test262.py --self-test
+```
+
+A first 50-test `language/expressions` sample currently gives **32 PASS /
+18 FAIL / 0 CRASH**. The failures are genuine semantic gaps (for example,
+unresolvable identifiers do not yet throw a catchable `ReferenceError`); the
+harness itself is green.
 
 ## Philosophy
 

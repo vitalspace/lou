@@ -2,10 +2,11 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const errorMod = @import("../error.zig");
 
 fn isObject(v: Types.Value) bool {
     return switch (v) {
-        .js_object, .array, .function, .closure, .generator, .iterator, .array_iterator, .regexp => true,
+        .js_object, .array, .function, .closure, .generator, .iterator, .array_iterator, .regexp, .object => true,
         else => false,
     };
 }
@@ -31,12 +32,129 @@ fn keyString(env: *Types.Environment, v: Types.Value) ?[]const u8 {
 }
 
 fn newObject(env: *Types.Environment) ?*Ast.ObjectValue {
-    const obj = Ast.ObjectValue.init(env.allocator) catch return null;
+    const obj = Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype) catch return null;
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return null;
     };
     return obj;
+}
+
+fn throwTypeError(env: *Types.Environment, message: []const u8) void {
+    _ = errorMod.throwError(env, "TypeError", .{ .string = message });
+}
+
+fn isAccessorValue(v: Types.Value) ?*Ast.ObjectValue {
+    if (v != .js_object) return null;
+    const tag = v.js_object.properties.get("@@native") orelse return null;
+    if (tag != .string or !std.mem.eql(u8, tag.string, "Accessor")) return null;
+    return v.js_object;
+}
+
+fn boolField(obj: *Ast.ObjectValue, key: []const u8) ?bool {
+    const value = obj.properties.get(key) orelse return null;
+    return switch (value) {
+        .boolean => |b| b,
+        .integer => |i| i != 0,
+        .float => |f| f != 0,
+        .null => false,
+        .void => false,
+        else => true,
+    };
+}
+
+fn makeAccessor(env: *Types.Environment, getter: ?Types.Value, setter: ?Types.Value) ?*Ast.ObjectValue {
+    const acc = newObject(env) orelse return null;
+    acc.properties.put("@@native", .{ .string = "Accessor" }) catch {};
+    if (getter) |g| acc.properties.put("get", g) catch {};
+    if (setter) |s| acc.properties.put("set", s) catch {};
+    return acc;
+}
+
+/// Apply an ES property descriptor to an own property. Returns false after
+/// setting `env.throw_hit` when the descriptor is invalid or violates the
+/// object integrity state.
+pub fn definePropertyValue(env: *Types.Environment, obj: *Ast.ObjectValue, key: []const u8, desc: *Ast.ObjectValue) bool {
+    if (obj.frozen or (!obj.extensible and !obj.properties.contains(key))) {
+        throwTypeError(env, "Cannot define a property on a non-extensible object");
+        return false;
+    }
+
+    const existing = obj.properties.contains(key);
+    const old_attrs = if (existing) obj.descriptorOf(key) else Ast.ObjectValue.PropertyDescriptor{ .writable = false, .enumerable = false, .configurable = false };
+
+    const raw_get = desc.properties.get("get");
+    const raw_set = desc.properties.get("set");
+    const has_accessor = raw_get != null or raw_set != null;
+    const has_value = desc.properties.get("value") != null;
+    const has_writable = desc.properties.get("writable") != null;
+    if (has_accessor and (has_value or has_writable)) {
+        throwTypeError(env, "Invalid property descriptor");
+        return false;
+    }
+
+    var attrs = old_attrs;
+    if (boolField(desc, "writable")) |w| attrs.writable = w;
+    if (boolField(desc, "enumerable")) |e| attrs.enumerable = e;
+    if (boolField(desc, "configurable")) |c| attrs.configurable = c;
+
+    if (obj.frozen and (attrs.writable or attrs.configurable)) {
+        throwTypeError(env, "Cannot redefine a frozen property");
+        return false;
+    }
+    if (existing and !old_attrs.configurable and (attrs.configurable or (attrs.writable and !old_attrs.writable))) {
+        throwTypeError(env, "Cannot redefine a non-configurable property");
+        return false;
+    }
+
+    var next_value: Types.Value = if (existing) obj.properties.get(key) orelse .{ .void = {} } else .{ .void = {} };
+    if (has_accessor) {
+        var old_get: ?Types.Value = null;
+        var old_set: ?Types.Value = null;
+        if (existing) {
+            if (isAccessorValue(next_value)) |old_acc| {
+                old_get = old_acc.properties.get("get");
+                old_set = old_acc.properties.get("set");
+            }
+        }
+        const getter: ?Types.Value = raw_get orelse old_get;
+        const setter: ?Types.Value = raw_set orelse old_set;
+        const acc = makeAccessor(env, getter, setter) orelse {
+            throwTypeError(env, "Out of memory");
+            return false;
+        };
+        next_value = .{ .js_object = acc };
+    } else if (has_value) {
+        next_value = desc.properties.get("value").?;
+    }
+
+    if (has_accessor or has_value or !existing) {
+        obj.properties.put(key, next_value) catch {
+            throwTypeError(env, "Out of memory");
+            return false;
+        };
+    }
+    obj.setDescriptor(key, attrs) catch {
+        throwTypeError(env, "Out of memory");
+        return false;
+    };
+    return true;
+}
+
+/// Object.create's second argument and Object.defineProperties share this
+/// loop. Returns false if one descriptor is not an object.
+pub fn definePropertiesFrom(env: *Types.Environment, obj: *Ast.ObjectValue, descriptors: *Ast.ObjectValue) bool {
+    var it = descriptors.properties.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+        if (entry.value_ptr.* != .js_object) {
+            throwTypeError(env, "Property descriptor must be an object");
+            return false;
+        }
+        if (!definePropertyValue(env, obj, key, entry.value_ptr.*.js_object)) return false;
+    }
+    return true;
 }
 
 fn newArray(env: *Types.Environment) ?*Ast.ArrayObject {
@@ -132,18 +250,26 @@ pub fn GetOwnPropertyNames(args: []Types.Value, env: *Types.Environment) Types.B
         const empty = newArray(env) orelse return .{ .value = .{ .void = {} } };
         return .{ .value = .{ .array = empty } };
     }
-    const keys = args[0].js_object.getForInKeys(env.allocator, &env.arrays) catch {
+    const keys = args[0].js_object.getOwnKeys(env.allocator, &env.arrays) catch {
         return .{ .value = .{ .void = {} } };
     };
     return .{ .value = .{ .array = keys } };
 }
 
-fn descriptorFor(env: *Types.Environment, value: Types.Value) ?*Ast.ObjectValue {
+fn descriptorFor(env: *Types.Environment, obj: *Ast.ObjectValue, key: []const u8, value: Types.Value) ?*Ast.ObjectValue {
     const desc = newObject(env) orelse return null;
-    desc.properties.put("value", value) catch {};
-    desc.properties.put("writable", .{ .boolean = true }) catch {};
-    desc.properties.put("enumerable", .{ .boolean = true }) catch {};
-    desc.properties.put("configurable", .{ .boolean = true }) catch {};
+    const attrs = obj.descriptorOf(key);
+    if (isAccessorValue(value)) |acc| {
+        const getter = acc.properties.get("get") orelse Types.Value{ .void = {} };
+        const setter = acc.properties.get("set") orelse Types.Value{ .void = {} };
+        desc.properties.put("get", getter) catch {};
+        desc.properties.put("set", setter) catch {};
+    } else {
+        desc.properties.put("value", value) catch {};
+        desc.properties.put("writable", .{ .boolean = attrs.writable }) catch {};
+    }
+    desc.properties.put("enumerable", .{ .boolean = attrs.enumerable }) catch {};
+    desc.properties.put("configurable", .{ .boolean = attrs.configurable }) catch {};
     return desc;
 }
 
@@ -152,7 +278,7 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
     if (args.len < 2 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .void = {} } };
     const value = args[0].js_object.properties.get(key) orelse return .{ .value = .{ .void = {} } };
-    const desc = descriptorFor(env, value) orelse return .{ .value = .{ .void = {} } };
+    const desc = descriptorFor(env, args[0].js_object, key, value) orelse return .{ .value = .{ .void = {} } };
     return .{ .value = .{ .js_object = desc } };
 }
 
@@ -160,11 +286,11 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
 pub fn GetOwnPropertyDescriptors(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const result = newObject(env) orelse return .{ .value = .{ .void = {} } };
     if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .js_object = result } };
-    const ordered = args[0].js_object.getForInKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .js_object = result } };
+    const ordered = args[0].js_object.getOwnKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .js_object = result } };
     for (ordered.elements.items) |key_val| {
         const key = key_val.string;
         const value = args[0].js_object.properties.get(key) orelse continue;
-        const desc = descriptorFor(env, value) orelse continue;
+        const desc = descriptorFor(env, args[0].js_object, key, value) orelse continue;
         result.properties.put(key, .{ .js_object = desc }) catch {};
     }
     return .{ .value = .{ .js_object = result } };
@@ -178,16 +304,78 @@ pub fn GetOwnPropertySymbols(args: []Types.Value, env: *Types.Environment) Types
     return .{ .value = .{ .array = empty } };
 }
 
-/// `Object.defineProperty(obj, key, descriptor)` — data descriptors only.
+/// `Object.defineProperty(obj, key, descriptor)`.
 pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len < 3 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
-    const key = keyString(env, args[1]) orelse return .{ .value = .{ .js_object = args[0].js_object } };
-    if (args[2] == .js_object) {
-        if (args[2].js_object.properties.get("value")) |v| {
-            args[0].js_object.properties.put(key, v) catch {};
-        }
+    if (args.len < 3 or args[0] != .js_object) {
+        throwTypeError(env, "Object.defineProperty called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
+    const key = keyString(env, args[1]) orelse {
+        throwTypeError(env, "Invalid property key");
+        return .{ .value = .{ .void = {} } };
+    };
+    if (args[2] != .js_object or !definePropertyValue(env, args[0].js_object, key, args[2].js_object)) {
+        return .{ .value = .{ .void = {} } };
     }
     return .{ .value = .{ .js_object = args[0].js_object } };
+}
+
+/// `Object.defineProperties(obj, descriptors)`.
+pub fn DefineProperties(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 2 or args[0] != .js_object or args[1] != .js_object) {
+        throwTypeError(env, "Object.defineProperties called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
+    if (!definePropertiesFrom(env, args[0].js_object, args[1].js_object)) {
+        return .{ .value = .{ .void = {} } };
+    }
+    return .{ .value = .{ .js_object = args[0].js_object } };
+}
+
+/// `Object.getPrototypeOf(obj)`.
+pub fn GetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or !isObject(args[0])) {
+        throwTypeError(env, "Object.getPrototypeOf called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
+    const proto: ?*Ast.ObjectValue = switch (args[0]) {
+        .js_object => |obj| obj.prototype,
+        .array => env.array_prototype orelse env.object_prototype,
+        .function, .closure, .generator, .object => env.function_prototype orelse env.object_prototype,
+        else => env.object_prototype,
+    };
+    return .{ .value = if (proto) |p| .{ .js_object = p } else .{ .null = {} } };
+}
+
+/// `Object.setPrototypeOf(obj, proto)`.
+pub fn SetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 2 or args[0] != .js_object) {
+        throwTypeError(env, "Object.setPrototypeOf called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
+    const target = args[0].js_object;
+    const proto: ?*Ast.ObjectValue = switch (args[1]) {
+        .null => null,
+        .js_object => |p| p,
+        else => {
+            throwTypeError(env, "Object prototype may only be an Object or null");
+            return .{ .value = .{ .void = {} } };
+        },
+    };
+    if (!target.extensible) {
+        throwTypeError(env, "Cannot set prototype of a non-extensible object");
+        return .{ .value = .{ .void = {} } };
+    }
+    var cursor = proto;
+    while (cursor) |p| {
+        if (p == target) {
+            throwTypeError(env, "Cyclic __proto__ value");
+            return .{ .value = .{ .void = {} } };
+        }
+        cursor = p.prototype;
+    }
+    target.prototype = proto;
+    return .{ .value = .{ .js_object = target } };
 }
 
 pub fn Freeze(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
@@ -245,4 +433,29 @@ test "Object.is distinguishes -0 and treats NaN as equal" {
     var zero_args = [_]Types.Value{ .{ .integer = 0 }, .{ .float = -0.0 } };
     const zero = Is(&zero_args, &env);
     try testing.expect(!zero.value.boolean);
+}
+
+test "Object.defineProperty accepts accessors on new properties" {
+    const allocator = testing.allocator;
+    var env = try Environment.init(allocator, null);
+    defer env.deinit();
+
+    const target = newObject(&env).?;
+    const desc = newObject(&env).?;
+    try desc.properties.put("get", .{ .integer = 1 });
+    try desc.properties.put("enumerable", .{ .boolean = true });
+    try desc.properties.put("configurable", .{ .boolean = true });
+
+    var args = [_]Types.Value{ .{ .js_object = target }, .{ .string = "half" }, .{ .js_object = desc } };
+    _ = DefineProperty(&args, &env);
+    try testing.expect(!env.throw_hit);
+    try testing.expect(target.properties.contains("half"));
+    try testing.expect(target.descriptorOf("half").enumerable);
+    try testing.expect(target.descriptorOf("half").configurable);
+
+    var desc_args = [_]Types.Value{ .{ .js_object = target }, .{ .string = "half" } };
+    const got = GetOwnPropertyDescriptor(&desc_args, &env);
+    try testing.expect(got.value == .js_object);
+    const enumerable = got.value.js_object.properties.get("enumerable").?;
+    try testing.expect(enumerable == .boolean and enumerable.boolean);
 }

@@ -12,19 +12,23 @@ mida el progreso.
 
 ## Baseline actual
 
-- **108** fixtures de compatibilidad (`tests/compat/`).
-- **1,143** tests Zig, 0 skipped.
-- **0** specs pendientes antes de este roadmap.
-- No hay Test262, WPT ni tests de Node.
+- **110** fixtures de compatibilidad (`tests/compat/`).
+- **1,146** tests Zig, 0 skipped.
+- Test262 runner operativo; baseline inicial de 50 tests de
+  `language/expressions`: **32 PASS / 18 FAIL / 0 CRASH**.
+- Prototipos observables, descriptores y `instanceof` de usuario implementados;
+  `Function`/`new.target` y el resto de prototipos siguen pendientes.
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
 - No hay event loop, timers ni APIs de plataforma.
 
 ## Diagnóstico
 
 El cuello de botella no es la cantidad de métodos sueltos: es el modelo de
-objetos. Hoy `Array.prototype` es `undefined`, `Object.getPrototypeOf` no
-existe y las builtins se despachan por `@@type`. Sin prototipos, descriptores
-y `Function`, agregar métodos no alcanza para correr librerías reales.
+objetos. Ya existen `Array.prototype`, `Object.getPrototypeOf`, descriptores y
+cadena de prototipos para objetos/funciones de usuario, pero las builtins aún
+se despachan por `@@type` y faltan `Function`, `new.target` y los prototipos
+del resto de constructores. Sin completar eso, agregar métodos no alcanza
+para correr librerías reales.
 
 ## Fases
 

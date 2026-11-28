@@ -5,6 +5,7 @@ const Environment = @import("evaluator.zig").Environment;
 const builtinsTypes = @import("./types/types.zig");
 const evaluate = @import("evaluator.zig").evaluate;
 const invokeBoundFunction = @import("evaluator.zig").invokeBoundFunction;
+const invokeBuiltinMethodStub = @import("evaluator.zig").invokeBuiltinMethodStub;
 const functionMod = @import("./builtins/function/function.zig");
 const GeneratorObject = @import("./types/runtime.zig").GeneratorObject;
 const evaluateGeneratorNext = @import("evaluator.zig").evaluateGeneratorNext;
@@ -988,6 +989,9 @@ pub const Compiler = struct {
             .ArrowFunction => return, // arrow functions handled in decl() with variable name
             else => return,
         };
+        // Anonymous function expressions are executed by the AST evaluator;
+        // storing them under the empty name would collide and leak chunks.
+        if (name.len == 0) return;
         var chunk = Chunk.init(self.env.allocator);
         var sub_comp = Compiler.init(self.env);
         const body_stmts: [1]*ast.Node = .{body};
@@ -2174,9 +2178,29 @@ pub const VM = struct {
                         }
                     } else if (obj == .regexp) {
                         self.push(regexpMod.getProperty(obj.regexp, p));
+                    } else if (obj == .function) {
+                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj.function));
+                        if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration) {
+                            const proto = self.env.getFunctionPrototype(fn_node) catch unreachable;
+                            self.push(.{ .js_object = proto });
+                        } else if (std.mem.eql(u8, p, "name") and fn_node.* == .FunctionDeclaration) {
+                            self.push(.{ .string = fn_node.FunctionDeclaration.name });
+                        } else {
+                            self.push(.{ .void = {} });
+                        }
                     } else if (obj == .object) {
                         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
-                        if (bObjPtr.getProperty(p)) |prop_val| {
+                        if (std.mem.eql(u8, p, "prototype") and
+                            (std.mem.eql(u8, bObjPtr.name, "Object") or std.mem.eql(u8, bObjPtr.name, "Array") or std.mem.eql(u8, bObjPtr.name, "Function")))
+                        {
+                            const proto = if (std.mem.eql(u8, bObjPtr.name, "Object"))
+                                self.env.object_prototype
+                            else if (std.mem.eql(u8, bObjPtr.name, "Array"))
+                                self.env.array_prototype
+                            else
+                                self.env.function_prototype;
+                            self.push(if (proto) |pval| .{ .js_object = pval } else .{ .void = {} });
+                        } else if (bObjPtr.getProperty(p)) |prop_val| {
                             self.push(prop_val);
                         } else {
                             self.push(.{ .void = {} });
@@ -2202,7 +2226,13 @@ pub const VM = struct {
                     const p = self.c.consts.items[ci].string;
                     const val = self.pop();
                     const obj = self.pop();
-                    if (obj == .regexp) {
+                    if (obj == .function) {
+                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj.function));
+                        if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration and val == .js_object) {
+                            self.env.setFunctionPrototype(fn_node, val.js_object) catch return error.OutOfMemory;
+                        }
+                        self.push(val);
+                    } else if (obj == .regexp) {
                         regexpMod.setProperty(obj.regexp, p, val) catch {};
                         self.push(val);
                     } else if (obj == .js_object) {
@@ -2219,7 +2249,8 @@ pub const VM = struct {
                             }
                             self.push(val);
                         } else {
-                            obj.js_object.properties.put(p, val) catch {};
+                            const attrs = obj.js_object.descriptorOf(p);
+                            if (attrs.writable) obj.js_object.properties.put(p, val) catch {};
                             if (self.env.globalObject()) |g| {
                                 if (g == obj.js_object) self.env.setGlobalProperty(p, val);
                             }
@@ -2343,6 +2374,18 @@ pub const VM = struct {
                             const v = obj.iterator.next(self.env.allocator, &self.env.arrays, &self.env.objects);
                             self.push(v);
                         } else if (obj == .js_object) {
+                            if (objectPrototypeMod.isBuiltinMethod(obj)) |stub| {
+                                if (std.mem.eql(u8, m, "call")) {
+                                    const this_arg: Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
+                                    const rest: []Value = if (args.items.len > 1) args.items[1..] else &[_]Value{};
+                                    const r = invokeBuiltinMethodStub(stub, rest, this_arg, self.env) catch {
+                                        if (try self.deliverBuiltinThrow()) continue;
+                                        return self.throwTypeError(m);
+                                    };
+                                    self.push(r);
+                                    continue;
+                                }
+                            }
                             const type_tag = obj.js_object.properties.get("@@type");
                             if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Set")) {
                                 args.insert(self.env.allocator, 0, obj) catch {};
@@ -2878,7 +2921,7 @@ pub const VM = struct {
                         .void => "undefined",
                         .null => "object",
                         .array => "object",
-                        .js_object => if (objectPrototypeMod.isObjectPrototypeMethodStub(val) != null) "function" else "object",
+                        .js_object => if (objectPrototypeMod.isObjectPrototypeMethodStub(val) != null or runtime.isCallable(val)) "function" else "object",
                         .function, .closure, .generator => "function",
                         .object => |obj| blk: {
                             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj));

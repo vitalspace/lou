@@ -1019,6 +1019,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     .MemberAccess => |m| {
                         if (proxyMod.isProxy(obj_val)) {
                             try proxySet(env, obj_val, m.property, result, obj_val);
+                        } else if (obj_val == .function) {
+                            const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                            if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and result == .js_object) {
+                                try env.setFunctionPrototype(fn_node, result.js_object);
+                            }
                         } else {
                             try obj_val.js_object.properties.put(m.property, result);
                         }
@@ -1091,6 +1096,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             const obj_val = try evaluate(m.object, env);
                             if (proxyMod.isProxy(obj_val)) {
                                 try proxySet(env, obj_val, m.property, val, obj_val);
+                            } else if (obj_val == .function) {
+                                const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                                if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and val == .js_object) {
+                                    try env.setFunctionPrototype(fn_node, val.js_object);
+                                }
                             } else if (obj_val == .js_object) {
                                 try obj_val.js_object.properties.put(m.property, val);
                             } else return error.InvalidAssignment;
@@ -1343,6 +1353,24 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 switch (left) {
                     .array, .js_object, .function, .closure, .generator, .iterator, .regexp => {},
                     else => return .{ .boolean = false },
+                }
+                // User-defined constructors: compare against the stable
+                // `.prototype` object created for the function AST node.
+                if (right == .function or right == .closure) {
+                    const fn_node: *ast.Node = switch (right) {
+                        .function => |f| @alignCast(@ptrCast(f)),
+                        .closure => |c| @alignCast(@ptrCast(c.func_node)),
+                        else => unreachable,
+                    };
+                    if (fn_node.* == .FunctionDeclaration and left == .js_object) {
+                        const target = env.getFunctionPrototype(fn_node) catch return error.OutOfMemory;
+                        var cur = left.js_object.prototype;
+                        while (cur) |o| {
+                            if (o == target) return .{ .boolean = true };
+                            cur = o.prototype;
+                        }
+                    }
+                    return .{ .boolean = false };
                 }
                 // Class constructors: walk the instance prototype chain.
                 if (right == .js_object and right.js_object.properties.get("prototype") != null) {
@@ -1685,6 +1713,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     const obj_val = try evaluate(m.object, env);
                     if (proxyMod.isProxy(obj_val)) {
                         try proxySet(env, obj_val, m.property, new_val, obj_val);
+                    } else if (obj_val == .function) {
+                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                        if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and new_val == .js_object) {
+                            try env.setFunctionPrototype(fn_node, new_val.js_object);
+                        }
                     } else if (obj_val == .js_object) {
                         try obj_val.js_object.properties.put(m.property, new_val);
                     }
@@ -3425,8 +3458,14 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
 
             const func_node = env.getFunctionWithModuleFallback(func_name) orelse return error.UndefinedFunction;
 
-            // Create 'this' object for constructor calls
-            const new_obj = try ast.ObjectValue.init(env.allocator);
+            // Create 'this' object for constructor calls. Function
+            // declarations expose a stable `.prototype`, so the instance
+            // chain makes `new Foo() instanceof Foo` true.
+            const new_proto: ?*ast.ObjectValue = if (func_node.* == .FunctionDeclaration)
+                try env.getFunctionPrototype(func_node)
+            else
+                env.object_prototype;
+            const new_obj = try ast.ObjectValue.initWithProto(env.allocator, new_proto);
             try env.objects.append(env.allocator, new_obj);
             const ne_this = ast.Value{ .js_object = new_obj };
 
@@ -3701,6 +3740,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         return v;
                     }
                     cur = o.prototype;
+                }
+                return .{ .void = {} };
+            } else if (value == .function) {
+                const fn_node: *ast.Node = @alignCast(@ptrCast(value.function));
+                if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration) {
+                    const proto = try env.getFunctionPrototype(fn_node);
+                    return .{ .js_object = proto };
+                }
+                if (std.mem.eql(u8, m.property, "name") and fn_node.* == .FunctionDeclaration) {
+                    return .{ .string = fn_node.FunctionDeclaration.name };
                 }
                 return .{ .void = {} };
             } else if (value == .object) {
@@ -5586,6 +5635,54 @@ pub fn invokeBoundFunction(obj: *ast.ObjectValue, extra_args: []const ast.Value,
     return try callFunctionValue(info.target, merged.items, env, info.bound_this);
 }
 
+/// Invoke a placeholder produced by addMethodStubs. The receiver, when
+/// present, is passed first, matching BuiltinObjectImpl method ABI.
+fn invokeFunctionHelper(helper: []const u8, args: []const ast.Value, target: ?ast.Value, env: *Environment) anyerror!ast.Value {
+    const receiver = target orelse return error.NotAFunction;
+    if (std.mem.eql(u8, helper, "bind")) {
+        const this_arg: ast.Value = if (args.len > 0) args[0] else .{ .void = {} };
+        const bound_args: []const ast.Value = if (args.len > 1) args[1..] else &[_]ast.Value{};
+        return .{ .js_object = functionMod.makeBoundFunction(env, receiver, this_arg, bound_args) };
+    }
+
+    const this_arg: ast.Value = if (args.len > 0) args[0] else .{ .void = {} };
+    var call_args = std.ArrayList(ast.Value).initCapacity(env.allocator, if (args.len > 1) args.len - 1 else 0) catch return error.OutOfMemory;
+    defer call_args.deinit(env.allocator);
+    if (std.mem.eql(u8, helper, "call")) {
+        if (args.len > 1) call_args.appendSlice(env.allocator, args[1..]) catch return error.OutOfMemory;
+    } else if (std.mem.eql(u8, helper, "apply")) {
+        if (args.len > 1 and args[1] == .array) {
+            call_args.appendSlice(env.allocator, args[1].array.elements.items) catch return error.OutOfMemory;
+        }
+    } else return error.NotAFunction;
+    return try callFunctionValue(receiver, call_args.items, env, this_arg);
+}
+
+pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, receiver: ?ast.Value, env: *Environment) anyerror!ast.Value {
+    const builtin_name = switch (stub.properties.get("@@builtin") orelse return error.NotAFunction) {
+        .string => |s| s,
+        else => return error.NotAFunction,
+    };
+    const method_name = switch (stub.properties.get("@@method") orelse return error.NotAFunction) {
+        .string => |s| s,
+        else => return error.NotAFunction,
+    };
+    const builtin = env.getBuiltinObject(builtin_name) orelse return error.NotAFunction;
+    const method = builtin.getMethod(method_name) orelse return error.NotAFunction;
+
+    var call_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, args.len + 1);
+    defer call_args.deinit(env.allocator);
+    if (receiver) |recv| try call_args.append(env.allocator, recv);
+    try call_args.appendSlice(env.allocator, args);
+    env.throw_hit = false;
+    const result = method(call_args.items, env);
+    if (env.throw_hit) return error.Thrown;
+    return switch (result) {
+        .value => |v| v,
+        .void => .{ .void = {} },
+    };
+}
+
 fn evaluateFunctionPrototypeMethod(method: []const u8, receiver: ast.Value, arg_nodes: []*ast.Node, env: *Environment) anyerror!ast.Value {
     var args = try std.ArrayList(ast.Value).initCapacity(env.allocator, arg_nodes.len);
     defer args.deinit(env.allocator);
@@ -5605,8 +5702,13 @@ fn evaluateFunctionPrototypeMethod(method: []const u8, receiver: ast.Value, arg_
         try call_args.appendSlice(env.allocator, args.items[1].array.elements.items);
     }
 
-    if (receiver == .js_object and functionMod.isBoundFunction(receiver.js_object)) {
-        return try invokeBoundFunction(receiver.js_object, call_args.items, env);
+    if (receiver == .js_object) {
+        if (objectPrototypeMod.isBuiltinMethod(receiver)) |stub| {
+            return try invokeBuiltinMethodStub(stub, call_args.items, this_arg, env);
+        }
+        if (functionMod.isBoundFunction(receiver.js_object)) {
+            return try invokeBoundFunction(receiver.js_object, call_args.items, env);
+        }
     }
     return try callFunctionValue(receiver, call_args.items, env, this_arg);
 }
@@ -5672,6 +5774,15 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
     }
     if (value == .object) {
         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+        if (std.mem.eql(u8, property, "prototype")) {
+            if (std.mem.eql(u8, bObjPtr.name, "Object")) {
+                if (env.object_prototype) |proto| return .{ .js_object = proto };
+            } else if (std.mem.eql(u8, bObjPtr.name, "Array")) {
+                if (env.array_prototype) |proto| return .{ .js_object = proto };
+            } else if (std.mem.eql(u8, bObjPtr.name, "Function")) {
+                if (env.function_prototype) |proto| return .{ .js_object = proto };
+            }
+        }
         if (bObjPtr.getProperty(property)) |prop_val| return prop_val;
         return .{ .void = {} };
     }
@@ -5774,6 +5885,12 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
                 return .{ .void = {} };
             }
             if (functionMod.isBoundFunction(obj)) return try invokeBoundFunction(obj, args, env);
+            if (objectPrototypeMod.isFunctionHelper(.{ .js_object = obj })) |helper| {
+                return try invokeFunctionHelper(helper, args, this_val, env);
+            }
+            if (objectPrototypeMod.isBuiltinMethod(.{ .js_object = obj })) |stub| {
+                return try invokeBuiltinMethodStub(stub, args, this_val, env);
+            }
             return error.NotAFunction;
         },
         else => return error.NotAFunction,

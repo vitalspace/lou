@@ -47,6 +47,84 @@ fn makeStub(allocator: std.mem.Allocator, name: []const u8) !*ObjectValue {
     return stub;
 }
 
+/// Create an empty builtin prototype object (Array.prototype,
+/// Function.prototype, …). The prototype chain link is what makes
+/// `Object.getPrototypeOf([]) === Array.prototype` observable; methods
+/// are added lazily by the builtin that owns the prototype.
+pub fn createBuiltinPrototype(
+    allocator: std.mem.Allocator,
+    objects_list: *std.ArrayList(*ObjectValue),
+    parent: ?*ObjectValue,
+    name: []const u8,
+) !*ObjectValue {
+    const proto = try ObjectValue.initWithProto(allocator, parent);
+    errdefer proto.deinit();
+    try objects_list.append(allocator, proto);
+    try proto.properties.put("@@proto_name", .{ .string = name });
+    return proto;
+}
+
+const BUILTIN_METHOD_TAG = "BuiltinMethod";
+
+/// Populate a builtin prototype with callable method placeholders. The
+/// placeholders carry the owning builtin and method name; callFunctionValue
+/// turns them into normal builtin calls (with an explicit receiver if one
+/// was supplied through Function.prototype.call).
+pub fn addMethodStubs(
+    allocator: std.mem.Allocator,
+    proto: *ObjectValue,
+    objects_list: *std.ArrayList(*ObjectValue),
+    builtin_name: []const u8,
+    methods: []const []const u8,
+) !void {
+    const call_helper = try makeFunctionHelper(allocator, "call");
+    errdefer call_helper.deinit();
+    try objects_list.append(allocator, call_helper);
+    const apply_helper = try makeFunctionHelper(allocator, "apply");
+    errdefer apply_helper.deinit();
+    try objects_list.append(allocator, apply_helper);
+    const bind_helper = try makeFunctionHelper(allocator, "bind");
+    errdefer bind_helper.deinit();
+    try objects_list.append(allocator, bind_helper);
+    for (methods) |method| {
+        const stub = try ObjectValue.initWithProto(allocator, proto);
+        errdefer stub.deinit();
+        try objects_list.append(allocator, stub);
+        try stub.properties.put("@@native", .{ .string = BUILTIN_METHOD_TAG });
+        try stub.properties.put("@@callable", .{ .boolean = true });
+        try stub.properties.put("@@builtin", .{ .string = builtin_name });
+        try stub.properties.put("@@method", .{ .string = method });
+        try stub.properties.put("call", .{ .js_object = call_helper });
+        try stub.properties.put("apply", .{ .js_object = apply_helper });
+        try stub.properties.put("bind", .{ .js_object = bind_helper });
+        try proto.properties.put(method, .{ .js_object = stub });
+    }
+}
+
+fn makeFunctionHelper(allocator: std.mem.Allocator, kind: []const u8) !*ObjectValue {
+    const helper = try ObjectValue.init(allocator);
+    errdefer helper.deinit();
+    try helper.properties.put("@@native", .{ .string = "FunctionHelper" });
+    try helper.properties.put("@@callable", .{ .boolean = true });
+    try helper.properties.put("@@helper", .{ .string = kind });
+    return helper;
+}
+
+pub fn isFunctionHelper(v: Value) ?[]const u8 {
+    if (v != .js_object) return null;
+    const tag = v.js_object.properties.get("@@native") orelse return null;
+    if (tag != .string or !std.mem.eql(u8, tag.string, "FunctionHelper")) return null;
+    const kind = v.js_object.properties.get("@@helper") orelse return null;
+    return if (kind == .string) kind.string else null;
+}
+
+pub fn isBuiltinMethod(v: Value) ?*ObjectValue {
+    if (v != .js_object) return null;
+    const tag = v.js_object.properties.get("@@native") orelse return null;
+    if (tag != .string or !std.mem.eql(u8, tag.string, BUILTIN_METHOD_TAG)) return null;
+    return v.js_object;
+}
+
 pub fn isObjectPrototypeMethodStub(v: Value) ?[]const u8 {
     if (v != .js_object) return null;
     const obj = v.js_object;

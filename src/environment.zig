@@ -98,6 +98,15 @@ pub const Environment = struct {
     /// Only set on the root environment so it outlives all derived
     /// object literals whose `.prototype` field points at it.
     object_prototype: ?*ast.ObjectValue = null,
+    /// Builtin constructor prototypes created lazily on first access.
+    /// The ObjectValue pointers are owned by `objects`; this list only
+    /// records identity so `Array.prototype` stays stable.
+    builtin_prototypes: std.ArrayList(*ast.ObjectValue) = .empty,
+    array_prototype: ?*ast.ObjectValue = null,
+    function_prototype: ?*ast.ObjectValue = null,
+    /// Lazily-created `.prototype` objects for user function declarations.
+    /// Keyed by AST node identity so `Foo.prototype` is stable.
+    function_prototypes: std.AutoHashMapUnmanaged(*ast.Node, *ast.ObjectValue) = .{},
     /// The global this object (js_object wrapper for the root environment).
     /// Only set on the root environment. Property reads/writes on this object
     /// are synchronized with the root environment's values map.
@@ -318,6 +327,23 @@ pub const Environment = struct {
             heap.constants.put(entry.key_ptr.*, {}) catch {};
         }
         return heap;
+    }
+
+    /// Return the `.prototype` object for a user function, creating it on
+    /// first access. Arrow functions have no prototype (callers check).
+    pub fn getFunctionPrototype(self: *Environment, fn_node: *ast.Node) !*ast.ObjectValue {
+        const root_env = self.root();
+        if (root_env.function_prototypes.get(fn_node)) |proto| return proto;
+        const proto = try ast.ObjectValue.initWithProto(self.allocator, root_env.object_prototype);
+        errdefer proto.deinit();
+        try root_env.objects.append(self.allocator, proto);
+        try proto.properties.put("constructor", .{ .function = @ptrCast(fn_node) });
+        try root_env.function_prototypes.put(self.allocator, fn_node, proto);
+        return proto;
+    }
+
+    pub fn setFunctionPrototype(self: *Environment, fn_node: *ast.Node, proto: *ast.ObjectValue) !void {
+        try self.root().function_prototypes.put(self.allocator, fn_node, proto);
     }
 
     pub fn retain(self: *Environment) void {
@@ -580,6 +606,8 @@ pub const Environment = struct {
             }
         }
         self.objects.deinit(self.allocator);
+        self.builtin_prototypes.deinit(self.allocator);
+        self.function_prototypes.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.symbols.items) |sym| {
@@ -800,4 +828,26 @@ test "globalThis writes are visible as bindings" {
     env.removeGlobalProperty("g");
     try std.testing.expect(env.get("g") == null);
     try std.testing.expect(obj.properties.get("g") == null);
+}
+
+test "function declarations get a stable prototype object" {
+    const allocator = std.testing.allocator;
+    var env = try Environment.init(allocator, null);
+    defer env.deinit();
+
+    var empty_body = ast.Node{ .EmptyStatement = {} };
+    var fn_node = ast.Node{ .FunctionDeclaration = .{
+        .name = "Foo",
+        .parameters = &[_][]const u8{},
+        .body = &empty_body,
+    } };
+
+    const first = try env.getFunctionPrototype(&fn_node);
+    const second = try env.getFunctionPrototype(&fn_node);
+    try std.testing.expect(first == second);
+    try std.testing.expect(first.prototype == env.object_prototype);
+
+    const ctor = first.properties.get("constructor").?;
+    try std.testing.expect(ctor == .function);
+    try std.testing.expectEqual(@intFromPtr(&fn_node), @intFromPtr(ctor.function));
 }

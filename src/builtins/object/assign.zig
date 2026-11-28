@@ -5,7 +5,7 @@ const Environment = @import("../../evaluator.zig").Environment;
 
 pub fn Assign(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
-        const obj = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+        const obj = Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype) catch return .{ .value = .{ .void = {} } };
         env.objects.append(env.allocator, obj) catch {
             obj.deinit();
             return .{ .value = .{ .void = {} } };
@@ -19,7 +19,7 @@ pub fn Assign(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
     }
 
     // Create a new object that's a copy of the target
-    const result = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    const result = Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype) catch return .{ .value = .{ .void = {} } };
     env.objects.append(env.allocator, result) catch {
         result.deinit();
         return .{ .value = .{ .void = {} } };

@@ -2,33 +2,33 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const Static = @import("static.zig");
 
 pub fn Create(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     // Object.create(proto[, propertiesObject])
-    // Creates a new object with the specified prototype and properties
-    
-    const obj = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    if (args.len == 0) {
+        _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "Object.create requires a prototype argument" });
+        return .{ .value = .{ .void = {} } };
+    }
+
+    const proto: ?*Ast.ObjectValue = switch (args[0]) {
+        .null => null,
+        .js_object => |p| p,
+        else => {
+            _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "Object prototype may only be an Object or null" });
+            return .{ .value = .{ .void = {} } };
+        },
+    };
+
+    const obj = Ast.ObjectValue.initWithProto(env.allocator, proto) catch return .{ .value = .{ .void = {} } };
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
 
-    // If first arg is null, we create an object with null prototype
-    if (args.len > 0 and args[0] == .null) {
-        // Object with null prototype - no @@proto property needed
-        // The object already has no prototype by default
-    } else if (args.len > 0 and args[0] == .js_object) {
-        // Set the prototype by adding a @@proto marker
-        obj.properties.put("@@proto", args[0]) catch {};
-    }
-
-    // If second arg is provided and is an object, copy its properties
     if (args.len > 1 and args[1] == .js_object) {
-        var it = args[1].js_object.properties.iterator();
-        while (it.next()) |entry| {
-            // Skip internal @@ properties
-            if (entry.key_ptr.*.len > 2 and std.mem.eql(u8, entry.key_ptr.*[0..2], "@@")) continue;
-            obj.properties.put(entry.key_ptr.*, entry.value_ptr.*) catch {};
+        if (!Static.definePropertiesFrom(env, obj, args[1].js_object)) {
+            return .{ .value = .{ .void = {} } };
         }
     }
 
