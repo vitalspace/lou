@@ -6,11 +6,11 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-27 20:53:28 |
-| Commit | `7028a9c` |
+| Snapshot | 2026-11-28 13:39:53 |
+| Commit | `a56a851` |
 | Binario | `zig-out/bin/lou` |
-| Fixtures | 105 |
-| PASS | 105 |
+| Fixtures | 108 |
+| PASS | 108 |
 | FAIL | 0 |
 | SKIP | 0 |
 
@@ -18,11 +18,11 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Estado | Count |
 |---|---|
-| Test files total | 105 |
-| **PASS** | 105 |
+| Test files total | 108 |
+| **PASS** | 108 |
 | **FAIL** | 0 |
 | SKIP (sin .js) | 0 |
-| Specs pendientes | 3 |
+| Specs pendientes | 0 |
 | Specs hechos | 61 |
 
 ## Section 2 — Failing Tests (first divergence)
@@ -31,9 +31,6 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Spec | Estado declarado | Test | Resultado |
 |---|---|---|---|
-| `string-icu.md` | ❌ PENDIENTE | — | sin test |
-| `structured-clone.md` | pendiente | `structured-clone` | sin test |
-| `temporal.md` | pendiente | `temporal` | sin test |
 
 ## Section 4 — Drift: specs en `hechos/` cuyo test sigue FAIL
 
