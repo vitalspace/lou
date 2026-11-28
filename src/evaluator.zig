@@ -512,9 +512,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                 while (idx < len) : (idx += 1) try array_obj.elements.append(env.allocator, typedArrayMod.getElement(spread_val, idx, env));
                                 continue;
                             }
+                            var handled = false;
                             const type_tag = obj.properties.get("@@type");
                             if (type_tag != null and type_tag.? == .string) {
                                 if (std.mem.eql(u8, type_tag.?.string, "Set")) {
+                                    handled = true;
                                     if (obj.properties.get("values")) |vals| {
                                         if (vals == .array) {
                                             for (vals.array.elements.items) |item| {
@@ -523,6 +525,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                         }
                                     }
                                 } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
+                                    handled = true;
                                     if (obj.properties.get("entries")) |ents| {
                                         if (ents == .array) {
                                             for (ents.array.elements.items) |item| {
@@ -532,6 +535,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     }
                                 }
                             }
+                            if (!handled) try appendIterableValues(env, array_obj, spread_val);
                         },
                         .string => |s| {
                             for (s, 0..) |_, i| {
@@ -582,11 +586,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (prop.value.* == .SpreadExpression) {
                     const spread_val = try evaluate(prop.value.SpreadExpression.value, env);
                     if (spread_val == .js_object) {
-                        var it = spread_val.js_object.properties.iterator();
-                        while (it.next()) |entry| {
-                            // Skip internal @@type keys, copy all others
-                            if (entry.key_ptr.*.len > 2 and std.mem.eql(u8, entry.key_ptr.*[0..2], "@@")) continue;
-                            try obj.properties.put(entry.key_ptr.*, entry.value_ptr.*);
+                        try copyOwnEnumerableProperties(env, obj, spread_val.js_object);
+                    } else if (spread_val == .array) {
+                        for (spread_val.array.elements.items, 0..) |item, idx| {
+                            if (item == .hole) continue;
+                            var buf: [32]u8 = undefined;
+                            const key = std.fmt.bufPrint(&buf, "{d}", .{idx}) catch continue;
+                            const owned = try env.allocator.dupe(u8, key);
+                            env.owned_strings.append(env.allocator, owned) catch {};
+                            try obj.properties.put(owned, item);
                         }
                     }
                 } else {
@@ -801,6 +809,22 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (obj_val == .regexp) {
                         const val = try evaluate(b.right, env);
                         regexpMod.setProperty(obj_val.regexp, b.left.MemberAccess.property, val) catch {};
+                        return val;
+                    }
+                    if (obj_val == .function or obj_val == .closure) {
+                        const val = try evaluate(b.right, env);
+                        const fn_node: *ast.Node = switch (obj_val) {
+                            .function => @alignCast(@ptrCast(obj_val.function)),
+                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            else => unreachable,
+                        };
+                        if (std.mem.eql(u8, b.left.MemberAccess.property, "prototype") and
+                            fn_node.* == .FunctionDeclaration and val == .js_object)
+                        {
+                            try env.setFunctionPrototype(fn_node, val.js_object);
+                        } else {
+                            try env.setFunctionProperty(fn_node, b.left.MemberAccess.property, val);
+                        }
                         return val;
                     }
                     if (obj_val != .js_object) return error.InvalidAssignment;
@@ -1026,10 +1050,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     .MemberAccess => |m| {
                         if (proxyMod.isProxy(obj_val)) {
                             try proxySet(env, obj_val, m.property, result, obj_val);
-                        } else if (obj_val == .function) {
-                            const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                        } else if (obj_val == .function or obj_val == .closure) {
+                            const fn_node: *ast.Node = switch (obj_val) {
+                                .function => @alignCast(@ptrCast(obj_val.function)),
+                                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                else => unreachable,
+                            };
                             if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and result == .js_object) {
                                 try env.setFunctionPrototype(fn_node, result.js_object);
+                            } else {
+                                try env.setFunctionProperty(fn_node, m.property, result);
                             }
                         } else {
                             try obj_val.js_object.properties.put(m.property, result);
@@ -1103,10 +1133,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             const obj_val = try evaluate(m.object, env);
                             if (proxyMod.isProxy(obj_val)) {
                                 try proxySet(env, obj_val, m.property, val, obj_val);
-                            } else if (obj_val == .function) {
-                                const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                            } else if (obj_val == .function or obj_val == .closure) {
+                                const fn_node: *ast.Node = switch (obj_val) {
+                                    .function => @alignCast(@ptrCast(obj_val.function)),
+                                    .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                    else => unreachable,
+                                };
                                 if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and val == .js_object) {
                                     try env.setFunctionPrototype(fn_node, val.js_object);
+                                } else {
+                                    try env.setFunctionProperty(fn_node, m.property, val);
                                 }
                             } else if (obj_val == .js_object) {
                                 try obj_val.js_object.properties.put(m.property, val);
@@ -1448,6 +1484,22 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .big_int = result };
             }
 
+            // Mixing BigInt with any non-BigInt operand is a TypeError for
+            // arithmetic and bitwise operators. `0 - x` remains the internal
+            // encoding of unary minus, so allow that one shape for BigInt.
+            if ((left == .big_int) != (right == .big_int)) {
+                const unary_minus = b.operator == .Minus and left == .integer and left.integer == 0 and right == .big_int;
+                if (!unary_minus) {
+                    switch (b.operator) {
+                        .Equal, .NotEqual, .StrictEqual, .StrictNotEqual, .LessThan, .LessThanOrEqual, .GreaterThan, .GreaterThanOrEqual => {},
+                        else => {
+                            _ = throwError(env, "TypeError", .{ .string = "Cannot mix BigInt and other types, use explicit conversions" });
+                            return error.Thrown;
+                        },
+                    }
+                }
+            }
+
             if (left == .big_int and right == .big_int) {
                 const lb = left.big_int;
                 const rb = right.big_int;
@@ -1693,9 +1745,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     .big_int => |bi| {
                         const result = ast.BigIntValue.init(env.allocator) catch return error.OutOfMemory;
                         env.bigints.append(env.allocator, result) catch {};
-                        const one_str = if (u.operator == .Increment) "1" else "-1";
-                        const delta = ast.BigIntValue.fromString(env.allocator, one_str) catch return error.OutOfMemory;
-                        defer env.allocator.free(delta.value.toString(env.allocator, 10, .lower) catch "");
+                        const delta = ast.BigIntValue.fromString(env.allocator, "1") catch return error.OutOfMemory;
                         env.bigints.append(env.allocator, delta) catch {};
                         if (u.operator == .Increment) {
                             result.value.add(&bi.value, &delta.value) catch return error.OutOfMemory;
@@ -1736,10 +1786,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     const obj_val = try evaluate(m.object, env);
                     if (proxyMod.isProxy(obj_val)) {
                         try proxySet(env, obj_val, m.property, new_val, obj_val);
-                    } else if (obj_val == .function) {
-                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj_val.function));
+                    } else if (obj_val == .function or obj_val == .closure) {
+                        const fn_node: *ast.Node = switch (obj_val) {
+                            .function => @alignCast(@ptrCast(obj_val.function)),
+                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            else => unreachable,
+                        };
                         if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration and new_val == .js_object) {
                             try env.setFunctionPrototype(fn_node, new_val.js_object);
+                        } else {
+                            try env.setFunctionProperty(fn_node, m.property, new_val);
                         }
                     } else if (obj_val == .js_object) {
                         try obj_val.js_object.properties.put(m.property, new_val);
@@ -3196,6 +3252,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     break :blk v;
                 } else .{ .void = {} };
                 if (tc.catch_param) |param| try env.setVar(param, error_val);
+                // A throw can interrupt a `return` in the try block; the
+                // pending control transfer must not skip the first catch
+                // statement (or its return value).
+                env.return_hit = false;
+                env.break_hit = false;
+                env.continue_hit = false;
                 var catch_val: ast.Value = .{ .void = {} };
                 if (evaluate(cb, env)) |v| { catch_val = v; } else |_| {}
                 if (tc.finally_body) |fb| _ = try evaluate(fb, env);
@@ -3752,21 +3814,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     return .{ .integer = @intCast(value.array.elements.items.len) };
                 }
 
-                const builtin_obj = env.getBuiltinObject("Array") orelse {
-                    return error.UndefinedObject;
-                };
-
-                if (builtin_obj.getMethod(m.property)) |_| {
-                    return .{ .object = @ptrCast(builtin_obj) };
-                } else {
-                    const _msg = std.fmt.allocPrint(env.allocator, "{s} is not a function", .{m.property}) catch {
-                        _ = throwError(env, "TypeError", .{ .string = "is not a function" });
-                        return error.Thrown;
-                    };
-                    defer env.allocator.free(_msg);
-                    _ = throwError(env, "TypeError", .{ .string = _msg });
-                    return error.Thrown;
+                // Arrays inherit their methods from Array.prototype; return
+                // the same method value so `a.toString === Array.prototype.toString`.
+                if (env.getBuiltinPrototype("Array")) |proto| {
+                    if (proto.properties.get(m.property)) |method| return method;
                 }
+                return .{ .void = {} };
             } else if (value == .iterator) {
                 return .{ .void = {} };
             } else if (value == .regexp) {
@@ -3797,8 +3850,19 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     cur = o.prototype;
                 }
                 return .{ .void = {} };
-            } else if (value == .function) {
-                const fn_node: *ast.Node = @alignCast(@ptrCast(value.function));
+            } else if (value == .function or value == .closure) {
+                const fn_node: *ast.Node = switch (value) {
+                    .function => @alignCast(@ptrCast(value.function)),
+                    .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                    else => unreachable,
+                };
+                if (env.getFunctionProperty(fn_node, m.property)) |v| {
+                    if (accessorPart(v, "get")) |getter| {
+                        return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                    }
+                    if (isAccessorValue(v)) return .{ .void = {} };
+                    return v;
+                }
                 if (std.mem.eql(u8, m.property, "prototype") and fn_node.* == .FunctionDeclaration) {
                     const proto = try env.getFunctionPrototype(fn_node);
                     return .{ .js_object = proto };
@@ -3871,8 +3935,34 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             if (m.object.* == .Identifier) {
                 const obj_name = m.object.Identifier.name;
 
+                if (env.get(obj_name) == null) {
+                    if (env.getFunctionWithModuleFallback(obj_name)) |fn_node| {
+                        if (env.getFunctionProperty(fn_node, m.method)) |method_val| {
+                            if (accessorPart(method_val, "get")) |getter| {
+                                return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .function = @ptrCast(@alignCast(fn_node)) });
+                            }
+                            if (isAccessorValue(method_val)) return .{ .void = {} };
+                            var fn_decl_args = try evaluateArgs(m.arguments, env);
+                            defer fn_decl_args.deinit(env.allocator);
+                            return try callFunctionValue(method_val, fn_decl_args.items, env, .{ .function = @ptrCast(@alignCast(fn_node)) });
+                        }
+                        const recv = ast.Value{ .function = @ptrCast(@alignCast(fn_node)) };
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                            var op_args = try evaluateArgs(m.arguments, env);
+                            defer op_args.deinit(env.allocator);
+                            return try dispatchObjectPrototypeMethod(m.method, recv, op_args.items, env);
+                        }
+                        return .{ .void = {} };
+                    }
+                }
+
                 if (env.get(obj_name)) |value| {
                     if (value == .array) {
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                            var op_args = try evaluateArgs(m.arguments, env);
+                            defer op_args.deinit(env.allocator);
+                            return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
+                        }
                         if (expanded_method_args) |ema| {
                             var ma = try std.ArrayList(ast.Value).initCapacity(env.allocator, 1 + ema.items.len);
                             defer ma.deinit(env.allocator);
@@ -4128,6 +4218,27 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     } else if (value == .symbol) {
                         return try callSymbolPrototypeMethod(m.method, value, m.arguments, env);
                     } else if (value == .js_object) {
+                        if (objectPrototypeMod.isObjectPrototypeMethodStub(value) != null) {
+                            if (std.mem.eql(u8, m.method, "call") or std.mem.eql(u8, m.method, "apply")) {
+                                var op_args = if (expanded_method_args) |ema| blk: {
+                                    var list = try std.ArrayList(ast.Value).initCapacity(env.allocator, ema.items.len);
+                                    try list.appendSlice(env.allocator, ema.items);
+                                    break :blk list;
+                                } else try evaluateArgs(m.arguments, env);
+                                defer op_args.deinit(env.allocator);
+                                const this_arg: ast.Value = if (op_args.items.len > 0) op_args.items[0] else .{ .void = {} };
+                                var rest = std.ArrayList(ast.Value).initCapacity(env.allocator, 0) catch unreachable;
+                                defer rest.deinit(env.allocator);
+                                if (std.mem.eql(u8, m.method, "call")) {
+                                    if (op_args.items.len > 1) try rest.appendSlice(env.allocator, op_args.items[1..]);
+                                } else if (op_args.items.len > 1 and op_args.items[1] == .array) {
+                                    for (op_args.items[1].array.elements.items) |item| {
+                                        try rest.append(env.allocator, if (item == .hole) .{ .void = {} } else item);
+                                    }
+                                }
+                                return try callFunctionValue(value, rest.items, env, this_arg);
+                            }
+                        }
                         if (findPropertyInChain(value.js_object, m.method)) |method_val| {
                             if (accessorPart(method_val, "get")) |getter| {
                                 return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
@@ -4192,6 +4303,27 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     .void => .void,
                                 };
                             }
+                        }
+                        return .{ .void = {} };
+                    } else if (value == .function or value == .closure) {
+                        const fn_node: *ast.Node = switch (value) {
+                            .function => @alignCast(@ptrCast(value.function)),
+                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            else => unreachable,
+                        };
+                        if (env.getFunctionProperty(fn_node, m.method)) |method_val| {
+                            if (accessorPart(method_val, "get")) |getter| {
+                                return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                            }
+                            if (isAccessorValue(method_val)) return .{ .void = {} };
+                            var fn_args = try evaluateArgs(m.arguments, env);
+                            defer fn_args.deinit(env.allocator);
+                            return try callFunctionValue(method_val, fn_args.items, env, value);
+                        }
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                            var op_args = try evaluateArgs(m.arguments, env);
+                            defer op_args.deinit(env.allocator);
+                            return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
                         }
                         return .{ .void = {} };
                     }
@@ -4275,6 +4407,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
             if (value == .array) {
+                if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                    var op_args = try evaluateArgs(m.arguments, env);
+                    defer op_args.deinit(env.allocator);
+                    return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
+                }
                 if (expanded_method_args) |ema| {
                     var ma = try std.ArrayList(ast.Value).initCapacity(env.allocator, 1 + ema.items.len);
                     defer ma.deinit(env.allocator);
@@ -4373,6 +4510,27 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             } else if (value == .symbol) {
                 return try callSymbolPrototypeMethod(m.method, value, m.arguments, env);
             } else if (value == .js_object) {
+                if (objectPrototypeMod.isObjectPrototypeMethodStub(value) != null) {
+                    if (std.mem.eql(u8, m.method, "call") or std.mem.eql(u8, m.method, "apply")) {
+                        var op_args = if (expanded_method_args) |ema| blk: {
+                            var list = try std.ArrayList(ast.Value).initCapacity(env.allocator, ema.items.len);
+                            try list.appendSlice(env.allocator, ema.items);
+                            break :blk list;
+                        } else try evaluateArgs(m.arguments, env);
+                        defer op_args.deinit(env.allocator);
+                        const this_arg: ast.Value = if (op_args.items.len > 0) op_args.items[0] else .{ .void = {} };
+                        var rest = std.ArrayList(ast.Value).initCapacity(env.allocator, 0) catch unreachable;
+                        defer rest.deinit(env.allocator);
+                        if (std.mem.eql(u8, m.method, "call")) {
+                            if (op_args.items.len > 1) try rest.appendSlice(env.allocator, op_args.items[1..]);
+                        } else if (op_args.items.len > 1 and op_args.items[1] == .array) {
+                            for (op_args.items[1].array.elements.items) |item| {
+                                try rest.append(env.allocator, if (item == .hole) .{ .void = {} } else item);
+                            }
+                        }
+                        return try callFunctionValue(value, rest.items, env, this_arg);
+                    }
+                }
                 if (findPropertyInChain(value.js_object, m.method)) |method_val| {
                     if (accessorPart(method_val, "get")) |getter| {
                         return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
@@ -5062,7 +5220,17 @@ fn bindRestArguments(dest: *Environment, parameters: []const []const u8, rest_pa
 fn isCallableValue(value: ast.Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null,
+        .js_object => |obj| obj.properties.get("@@callable") != null or
+            objectPrototypeMod.isObjectPrototypeMethodStub(value) != null,
+        else => false,
+    };
+}
+
+/// True for the runtime representations of ECMAScript Objects;
+/// ToPrimitive must throw when a coercion method returns one of these.
+fn isObjectValue(value: ast.Value) bool {
+    return switch (value) {
+        .js_object, .array, .function, .closure, .object, .regexp, .generator, .iterator, .array_iterator => true,
         else => false,
     };
 }
@@ -5071,8 +5239,49 @@ fn isCallableValue(value: ast.Value) bool {
 /// `Symbol.toPrimitive`, then OrdinaryToPrimitive (valueOf, toString).
 /// Symbol results are left for the caller, which rejects them.
 pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.Value {
-    if (value == .function or value == .closure or value == .generator) {
+    if (value == .function or value == .closure) {
+        const fn_node: *ast.Node = switch (value) {
+            .function => @alignCast(@ptrCast(value.function)),
+            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+            else => unreachable,
+        };
+        const native_source: ast.Value = .{ .string = "function () { [native code] }" };
+        if (env.getFunctionProperty(fn_node, "@@toPrimitive")) |exotic| {
+            if (exotic != .void and exotic != .null) {
+                if (!isCallableValue(exotic)) {
+                    _ = throwError(env, "TypeError", .{ .string = "Symbol.toPrimitive is not a function" });
+                    return error.Thrown;
+                }
+                var hint = [_]ast.Value{.{ .string = "default" }};
+                const result = try callFunctionValue(exotic, &hint, env, value);
+                if (env.throw_hit) return error.Thrown;
+                if (isObjectValue(result)) {
+                    _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
+                    return error.Thrown;
+                }
+                return result;
+            }
+        }
+        const order = [_][]const u8{ "valueOf", "toString" };
+        for (order) |name| {
+            const method = env.getFunctionProperty(fn_node, name) orelse continue;
+            if (!isCallableValue(method)) continue;
+            const result = try callFunctionValue(method, &[_]ast.Value{}, env, value);
+            if (env.throw_hit) return error.Thrown;
+            if (result != .js_object) return result;
+        }
+        return native_source;
+    }
+    if (value == .generator) {
         return .{ .string = "function () { [native code] }" };
+    }
+    if (value == .array) {
+        var buf = std.ArrayList(u8).initCapacity(env.allocator, 16) catch return error.OutOfMemory;
+        defer buf.deinit(env.allocator);
+        coercion.appendToString(env.allocator, &buf, value) catch return error.OutOfMemory;
+        const owned = try env.allocator.dupe(u8, buf.items);
+        env.owned_strings.append(env.allocator, owned) catch {};
+        return .{ .string = owned };
     }
     if (value != .js_object) return value;
     const obj = value.js_object;
@@ -5085,7 +5294,8 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
         } else if (isAccessorValue(prop)) {
             exotic = .{ .void = {} };
         }
-        if (exotic != .void) {
+        // GetMethod treats both undefined and null as "not present".
+        if (exotic != .void and exotic != .null) {
             if (!isCallableValue(exotic)) {
                 _ = throwError(env, "TypeError", .{ .string = "Symbol.toPrimitive is not a function" });
                 return error.Thrown;
@@ -5093,7 +5303,7 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
             var hint = [_]ast.Value{.{ .string = "default" }};
             const result = try callFunctionValue(exotic, &hint, env, value);
             if (env.throw_hit) return error.Thrown;
-            if (result == .js_object) {
+            if (isObjectValue(result)) {
                 _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
                 return error.Thrown;
             }
@@ -5127,12 +5337,12 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
         &[_][]const u8{ "toString", "valueOf" }
     else
         &[_][]const u8{ "valueOf", "toString" };
-    var attempted = false;
+    var present = false;
     for (order) |name| {
         const method = findPropertyInChain(obj, name) orelse continue;
+        present = true;
         if (isAccessorValue(method)) continue;
         if (!isCallableValue(method)) continue;
-        attempted = true;
         const result = try callFunctionValue(method, &[_]ast.Value{}, env, value);
         if (env.throw_hit) return error.Thrown;
         if (result != .js_object) return result;
@@ -5140,7 +5350,7 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
 
     // Plain objects inherit Object.prototype.toString even when the
     // prototype chain is not materialized; tagged builtins keep throwing.
-    if (!attempted and obj.properties.get("@@type") == null) return .{ .string = "[object Object]" };
+    if (!present and obj.properties.get("@@type") == null) return .{ .string = "[object Object]" };
     _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
     return error.Thrown;
 }
@@ -5708,6 +5918,9 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
                 env.throw_value = func_env.throw_value;
                 return error.Thrown;
             }
+            // A function body falls off the end with `undefined`, not with
+            // the completion value of its last statement.
+            if (func.body.* == .BlockStatement and !func_env.return_hit) return .{ .void = {} };
             return result;
         }
         if (func_node.* == .ArrowFunction) {
@@ -5739,6 +5952,7 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
                 env.throw_value = func_env.throw_value;
                 return error.Thrown;
             }
+            if (func.body.* == .BlockStatement and !func_env.return_hit) return .{ .void = {} };
             return result;
         }
     return error.NotAFunction;
@@ -5753,6 +5967,86 @@ fn isAccessorValue(val: ast.Value) bool {
 fn accessorPart(val: ast.Value, part: []const u8) ?ast.Value {
     if (!isAccessorValue(val)) return null;
     return val.js_object.properties.get(part);
+}
+
+/// CopyDataProperties for object spread / rest: own enumerable string and
+/// symbol properties, with accessors invoked and their result stored.
+fn copyOwnEnumerableProperties(env: *Environment, dest: *ast.ObjectValue, source: *ast.ObjectValue) anyerror!void {
+    const keys = try source.getForInKeys(env.allocator, &env.arrays);
+    for (keys.elements.items) |key_val| {
+        if (key_val != .string) continue;
+        const key = key_val.string;
+        const value = (try getObjectProperty(env, source, key)) orelse ast.Value{ .void = {} };
+        try dest.properties.put(key, value);
+    }
+    for (env.root().symbols.items) |sym| {
+        const key = try ast.symbolPropertyName(env.allocator, sym.property_key);
+        env.owned_strings.append(env.allocator, key) catch {};
+        if (!source.properties.contains(key)) continue;
+        if (!source.descriptorOf(key).enumerable) continue;
+        const value = (try getObjectProperty(env, source, key)) orelse ast.Value{ .void = {} };
+        try dest.properties.put(key, value);
+    }
+}
+
+/// Ordinary [[Get]] on a plain object, following the prototype chain and
+/// invoking accessors with the original receiver.
+fn getObjectProperty(env: *Environment, obj: *ast.ObjectValue, key: []const u8) anyerror!?ast.Value {
+    var cur: ?*ast.ObjectValue = obj;
+    while (cur) |o| {
+        if (o.properties.get(key)) |v| {
+            if (accessorPart(v, "get")) |getter| {
+                return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = obj });
+            }
+            if (isAccessorValue(v)) return null;
+            return v;
+        }
+        cur = o.prototype;
+    }
+    return null;
+}
+
+/// Append the values produced by the iteration protocol for `iterable`.
+fn appendIterableValues(env: *Environment, dest: *ast.ArrayObject, iterable: ast.Value) anyerror!void {
+    if (iterable != .js_object) {
+        _ = throwError(env, "TypeError", .{ .string = "Spread value is not iterable" });
+        return error.Thrown;
+    }
+    const obj = iterable.js_object;
+    const method = (try getObjectProperty(env, obj, "@@iterator")) orelse {
+        _ = throwError(env, "TypeError", .{ .string = "Spread value is not iterable" });
+        return error.Thrown;
+    };
+    if (method == .null or method == .void) {
+        _ = throwError(env, "TypeError", .{ .string = "Iterator method returned null" });
+        return error.Thrown;
+    }
+    const iterator_val = try callFunctionValue(method, &[_]ast.Value{}, env, iterable);
+    if (iterator_val != .js_object) {
+        _ = throwError(env, "TypeError", .{ .string = "Iterator result is not an object" });
+        return error.Thrown;
+    }
+    const iterator = iterator_val.js_object;
+    while (true) {
+        const next_fn = (try getObjectProperty(env, iterator, "next")) orelse {
+            _ = throwError(env, "TypeError", .{ .string = "Iterator has no next method" });
+            return error.Thrown;
+        };
+        const next_res = try callFunctionValue(next_fn, &[_]ast.Value{}, env, iterator_val);
+        if (next_res != .js_object) {
+            _ = throwError(env, "TypeError", .{ .string = "Iterator result is not an object" });
+            return error.Thrown;
+        }
+        const done_val = (try getObjectProperty(env, next_res.js_object, "done")) orelse ast.Value{ .void = {} };
+        const done = switch (done_val) {
+            .boolean => |b| b,
+            .null, .void => false,
+            else => true,
+        };
+        if (done) break;
+        const value = (try getObjectProperty(env, next_res.js_object, "value")) orelse ast.Value{ .void = {} };
+        try dest.elements.append(env.allocator, value);
+    }
 }
 
 fn findAccessorValue(obj: *ast.ObjectValue, key: []const u8) ?ast.Value {
@@ -5830,17 +6124,27 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
     if (std.mem.eql(u8, stub_name, "toString")) return .{ .string = "[object Object]" };
     if (std.mem.eql(u8, stub_name, "valueOf")) return this_val;
     if (std.mem.eql(u8, stub_name, "hasOwnProperty")) {
-        if (this_val != .js_object) return .{ .boolean = false };
-        const key = if (args.len > 0) switch (args[0]) {
-            .string => |s| s,
-            .integer => |i| blk: {
-                var buf: [32]u8 = undefined;
-                const s = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return .{ .boolean = false };
-                break :blk try env.allocator.dupe(u8, s);
-            },
-            else => return .{ .boolean = false },
-        } else return .{ .boolean = false };
-        return .{ .boolean = this_val.js_object.properties.contains(key) };
+        const key = if (args.len > 0) try ocKeyString(args[0], env) else return .{ .boolean = false };
+        if (this_val == .js_object) return .{ .boolean = this_val.js_object.properties.contains(key) };
+        if (this_val == .function or this_val == .closure) {
+            const fn_node: *ast.Node = switch (this_val) {
+                .function => @alignCast(@ptrCast(this_val.function)),
+                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                else => unreachable,
+            };
+            return .{ .boolean = env.getFunctionProperty(fn_node, key) != null };
+        }
+        if (this_val == .array) {
+            if (std.mem.eql(u8, key, "length")) return .{ .boolean = true };
+            if (std.fmt.parseInt(usize, key, 10) catch null) |index| {
+                if (index < this_val.array.elements.items.len) {
+                    return .{ .boolean = this_val.array.elements.items[index] != .hole };
+                }
+                return .{ .boolean = false };
+            }
+            return .{ .boolean = false };
+        }
+        return .{ .boolean = false };
     }
     return .{ .void = {} };
 }
@@ -6065,8 +6369,14 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
                 // The captured scope is not necessarily the caller frame; make
                 // the pending JS throw visible where the call was made.
                 if (scope.throw_hit) {
-                    env.throw_hit = true;
-                    env.throw_value = scope.throw_value;
+                    if (scope != env) {
+                        env.throw_hit = true;
+                        env.throw_value = scope.throw_value;
+                        // Do not leave a stale pending throw on the captured
+                        // scope: the caller owns it now and may catch it.
+                        scope.throw_hit = false;
+                        scope.throw_value = .{ .void = {} };
+                    }
                 }
                 return err;
             };
@@ -6291,6 +6601,16 @@ fn evaluateGeneratorNextSync(gen: *GeneratorObject, caller_env: *Environment) an
         // Reset loop-caught flag before evaluating — loops that catch yield will set it.
         gen_env.yield_caught_by_loop = false;
         result = try evaluate(stmt, gen_env);
+
+        // ThrowStatement reports through the pending-throw protocol; an
+        // uncaught throw inside a generator must abort next().
+        if (gen_env.throw_hit) {
+            caller_env.throw_hit = true;
+            caller_env.throw_value = gen_env.throw_value;
+            gen_env.throw_hit = false;
+            gen_env.throw_value = .{ .void = {} };
+            return error.Thrown;
+        }
 
         // Check if a yield happened. A loop handler may have consumed yield_hit
         // (reset it to false) and set yield_caught_by_loop=true instead, so we
@@ -7653,6 +7973,27 @@ test "custom iterable for-of respects @@iterator" {
 
     const r = try parseAndEvaluate("(() => { const it = {}; it[\"@@iterator\"] = function () { let i = 0; return { next() { if (i < 3) { return { value: i++, done: false }; } return { done: true }; } }; }; let s = 0; for (const x of it) { s += x; } return s; })()", &env_);
     try std.testing.expectEqual(@as(i64, 3), r.integer);
+}
+
+test "array spread follows the iteration protocol" {
+    const allocator = std.testing.allocator;
+    var env_ = try Environment.init(allocator, null);
+    defer env_.deinit();
+
+    const r = try parseAndEvaluate("(() => { const it = {}; it[\"@@iterator\"] = function () { let i = 0; return { next() { if (i < 3) { return { value: i++, done: false }; } return { done: true }; } }; }; const a = [...it]; return a.length + \":\" + a[0] + a[1] + a[2]; })()", &env_);
+    try std.testing.expectEqualStrings("3:012", r.string);
+
+    const hole = try parseAndEvaluate("(() => { const a = [...[1, , 3]]; return a.length + \":\" + (a[1] === undefined); })()", &env_);
+    try std.testing.expectEqualStrings("3:true", hole.string);
+}
+
+test "array ToPrimitive joins elements for + and String" {
+    const allocator = std.testing.allocator;
+    var env_ = try Environment.init(allocator, null);
+    defer env_.deinit();
+
+    const r = try parseAndEvaluate("[1, 2, , 4, 5] + \"\"", &env_);
+    try std.testing.expectEqualStrings("1,2,,4,5", r.string);
 }
 
 test "nested block return aborts the enclosing function" {

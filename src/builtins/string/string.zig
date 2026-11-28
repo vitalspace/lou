@@ -36,6 +36,7 @@ const Slice = @import("slice.zig").Slice;
 const Split = @import("split.zig").Split;
 const StartsWith = @import("startsWith.zig").StartsWith;
 const typedArrayMod = @import("../typedarray.zig");
+const coercion = @import("../../coercion.zig");
 
 pub fn StringConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -97,6 +98,20 @@ fn valueToString(env: *Types.Environment, v: Types.Value) Types.Value {
         },
         .function, .closure => return .{ .string = "function" },
         .generator => return .{ .string = "function" },
+        .array => {
+            var buf = std.ArrayList(u8).initCapacity(env.allocator, 16) catch return .{ .void = {} };
+            defer buf.deinit(env.allocator);
+            coercion.appendToString(env.allocator, &buf, v) catch return .{ .void = {} };
+            const s = env.allocator.dupe(u8, buf.items) catch return .{ .void = {} };
+            env.owned_strings.append(env.allocator, s) catch {};
+            return .{ .string = s };
+        },
+        .js_object => |obj| {
+            if (obj.properties.get("@@primitive")) |prim| {
+                return valueToString(env, prim);
+            }
+            return .{ .string = "[object Object]" };
+        },
         else => return .{ .string = "[object]" },
     }
 }
@@ -112,6 +127,23 @@ test "String constructor coerces primitives" {
     var null_args = [_]Types.Value{.{ .null = {} }};
     const null_res = StringConstructor(&null_args, &env);
     try testing.expectEqualStrings("null", null_res.value.string);
+}
+
+test "String constructor joins arrays with holes as empty" {
+    var env = try Types.Environment.init(testing.allocator, null);
+    defer env.deinit();
+
+    const arr = try Types.ArrayObject.init(testing.allocator);
+    defer arr.deinit();
+    try arr.elements.append(testing.allocator, .{ .integer = 1 });
+    try arr.elements.append(testing.allocator, .{ .integer = 2 });
+    try arr.elements.append(testing.allocator, .{ .hole = {} });
+    try arr.elements.append(testing.allocator, .{ .integer = 4 });
+    try arr.elements.append(testing.allocator, .{ .integer = 5 });
+
+    var args = [_]Types.Value{.{ .array = arr }};
+    const res = StringConstructor(&args, &env);
+    try testing.expectEqualStrings("1,2,,4,5", res.value.string);
 }
 
 test "String constructor renders symbols without throwing" {

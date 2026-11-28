@@ -113,6 +113,10 @@ pub const Environment = struct {
     /// Lazily-created `.prototype` objects for user function declarations.
     /// Keyed by AST node identity so `Foo.prototype` is stable.
     function_prototypes: std.AutoHashMapUnmanaged(*ast.Node, *ast.ObjectValue) = .{},
+    /// Arbitrary own properties assigned to function objects (`f.x = ...`).
+    /// Functions are runtime values, not ObjectValue instances, so their
+    /// property bag lives in a side table keyed by AST node identity.
+    function_properties: std.AutoHashMapUnmanaged(*ast.Node, *ast.ObjectValue) = .{},
     /// The global this object (js_object wrapper for the root environment).
     /// Only set on the root environment. Property reads/writes on this object
     /// are synchronized with the root environment's values map.
@@ -172,6 +176,9 @@ pub const Environment = struct {
     /// This environment exists only as a captured lexical scope (it is not a
     /// call frame and is freed at program exit together with closure_envs).
     is_closure_env: bool = false,
+    /// Strict-mode context for this scope. Scripts are sloppy by default;
+    /// a function or program with a "use strict" directive marks its scope.
+    strict: bool = false,
     /// Set on the persistent environment of a running generator.
     is_generator: bool = false,
     /// Set when the running generator was declared with `async`.
@@ -350,6 +357,38 @@ pub const Environment = struct {
 
     pub fn setFunctionPrototype(self: *Environment, fn_node: *ast.Node, proto: *ast.ObjectValue) !void {
         try self.root().function_prototypes.put(self.allocator, fn_node, proto);
+    }
+
+    /// Return (and lazily create) the property bag for a user function.
+    /// The bag inherits from Function.prototype so inherited methods remain
+    /// available, while own properties such as `f.valueOf = ...` live here.
+    pub fn getFunctionProperties(self: *Environment, fn_node: *ast.Node) !*ast.ObjectValue {
+        const root_env = self.root();
+        if (root_env.function_properties.get(fn_node)) |obj| return obj;
+        const proto = root_env.function_prototype orelse root_env.object_prototype;
+        const obj = try ast.ObjectValue.initWithProto(self.allocator, proto);
+        errdefer obj.deinit();
+        try root_env.objects.append(self.allocator, obj);
+        try root_env.function_properties.put(self.allocator, fn_node, obj);
+        return obj;
+    }
+
+    /// Own-property lookup on a function object. Returns null when absent.
+    pub fn getFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8) ?ast.Value {
+        const root_env = self.root();
+        const obj = root_env.function_properties.get(fn_node) orelse return null;
+        return obj.properties.get(name);
+    }
+
+    pub fn setFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8, value: ast.Value) !void {
+        const obj = try self.getFunctionProperties(fn_node);
+        try obj.properties.put(name, value);
+    }
+
+    pub fn deleteFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8) bool {
+        const root_env = self.root();
+        const obj = root_env.function_properties.get(fn_node) orelse return false;
+        return obj.properties.remove(name);
     }
 
     pub fn retain(self: *Environment) void {
@@ -665,6 +704,7 @@ pub const Environment = struct {
         self.builtin_prototypes.deinit(self.allocator);
         self.builtin_prototypes_by_name.deinit(self.allocator);
         self.function_prototypes.deinit(self.allocator);
+        self.function_properties.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.symbols.items) |sym| {
@@ -799,9 +839,24 @@ pub const Environment = struct {
             }
             try target.values.put(name, value);
             if (target.outer == null) target.syncExistingGlobalProperty(name, value);
+        } else if (!self.isStrict()) {
+            // Sloppy-mode assignment to an unresolvable name creates a
+            // property on the global object (and a matching binding).
+            const rt = self.root();
+            if (!rt.constants.contains(name)) {
+                rt.values.put(name, value) catch return error.OutOfMemory;
+                if (rt.global_this) |g| g.properties.put(name, value) catch {};
+            }
         } else {
             return error.UndefinedVariable;
         }
+    }
+
+    /// True when this scope or any enclosing scope is strict.
+    pub fn isStrict(self: *Environment) bool {
+        if (self.strict) return true;
+        if (self.outer) |outer| return outer.isStrict();
+        return false;
     }
 
     pub fn set(self: *Environment, name: []const u8, value: ast.Value) !void {

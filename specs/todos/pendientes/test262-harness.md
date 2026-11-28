@@ -1,22 +1,24 @@
 # Test262 conformance harness
 
 ## status
-🟡 PARCIAL — runner funcional con smoke test y baseline real; faltan cache, agrupación por feature y soporte module/async.
+🟡 PARCIAL — runner funcional con smoke test, cache, agrupación por feature y baseline real; falta soporte module/async.
 
 ## Problema
 
-Los 118 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
+Los 126 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
 especificación. Sin Test262 no se puede decir cuánto falta ni evitar
 regresiones semánticas. El runner ya existe; falta convertirlo en una señal
 de CI más amplia y estable.
 
 ## Baseline
 
-- `tests/compat/`: 118 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,151 tests.
+- `tests/compat/`: 126 PASS, 0 FAIL, 0 SKIP.
+- `zig test`: 1,160 tests.
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
 - Primer baseline real (`language/expressions`, 50 tests):
-  `PASS=44 FAIL=6 SKIP=0 CRASH=0`.
+  `PASS=50 FAIL=0 SKIP=0 CRASH=0`.
+- Suite `language/expressions/array` completa:
+  `PASS=52 FAIL=0 SKIP=0 CRASH=0`.
 
 ## Quick verify (estado actual)
 

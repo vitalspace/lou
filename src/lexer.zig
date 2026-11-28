@@ -438,6 +438,11 @@ pub const Lexer = struct {
                             }
                             this.readChar();
                         }
+                        if (this.ch == 'n') {
+                            this.readChar();
+                            this.prev_token_type = .BigInt;
+                            return .{ .type = .BigInt, .literal = this.input[start .. this.position - 1], .line = tok_line };
+                        }
                         this.prev_token_type = .Integer;
                         return .{ .type = .Integer, .literal = this.input[start..this.position], .line = tok_line };
                     } else if (prefix == 'o' or prefix == 'O') {
@@ -455,6 +460,11 @@ pub const Lexer = struct {
                             }
                             this.readChar();
                         }
+                        if (this.ch == 'n') {
+                            this.readChar();
+                            this.prev_token_type = .BigInt;
+                            return .{ .type = .BigInt, .literal = this.input[start .. this.position - 1], .line = tok_line };
+                        }
                         this.prev_token_type = .Integer;
                         return .{ .type = .Integer, .literal = this.input[start..this.position], .line = tok_line };
                     } else if (prefix == 'b' or prefix == 'B') {
@@ -471,6 +481,11 @@ pub const Lexer = struct {
                                 this.readChar();
                             }
                             this.readChar();
+                        }
+                        if (this.ch == 'n') {
+                            this.readChar();
+                            this.prev_token_type = .BigInt;
+                            return .{ .type = .BigInt, .literal = this.input[start .. this.position - 1], .line = tok_line };
                         }
                         this.prev_token_type = .Integer;
                         return .{ .type = .Integer, .literal = this.input[start..this.position], .line = tok_line };
@@ -1517,6 +1532,22 @@ test "punctuation" {
         .{ .type = .EOF, .literal = "" },
     };
 
+    for (expected) |exp| {
+        const tok = lexer.nextToken();
+        try std.testing.expectEqual(exp.type, tok.type);
+        try std.testing.expectEqualSlices(u8, exp.literal, tok.literal);
+    }
+}
+
+test "radix BigInt literals" {
+    const input = "0xFEDCBA9876543210n 0o777n 0b101n";
+    var lexer = Lexer.init(input);
+    const expected = [_]struct { type: TokenType, literal: []const u8 }{
+        .{ .type = .BigInt, .literal = "0xFEDCBA9876543210" },
+        .{ .type = .BigInt, .literal = "0o777" },
+        .{ .type = .BigInt, .literal = "0b101" },
+        .{ .type = .EOF, .literal = "" },
+    };
     for (expected) |exp| {
         const tok = lexer.nextToken();
         try std.testing.expectEqual(exp.type, tok.type);

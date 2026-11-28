@@ -84,6 +84,11 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
     obj.properties.put("@@type", .{ .string = "Error" }) catch {};
     obj.properties.put("@@subtype", .{ .string = name_owned }) catch {};
     obj.properties.put("name", .{ .string = name_owned }) catch {};
+    // Error instances expose their constructor so `e.constructor === TypeError`
+    // works without materializing a full Error.prototype chain.
+    if (env.getBuiltinObject(subtype)) |ctor| {
+        obj.properties.put("constructor", .{ .object = @ptrCast(ctor) }) catch {};
+    }
 
     // `message`: coerce first arg to string, fallback to "" on failure.
     const message_owned: []const u8 = blk: {

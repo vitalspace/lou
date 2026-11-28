@@ -300,12 +300,22 @@ pub fn GetOwnPropertyDescriptors(args: []Types.Value, env: *Types.Environment) T
     return .{ .value = .{ .js_object = result } };
 }
 
-/// `Object.getOwnPropertySymbols(obj)` — Lou stores symbol keys as strings,
-/// so there are no own symbol keys to report.
+/// `Object.getOwnPropertySymbols(obj)` — symbol keys are stored as
+/// `@@<property_key>` strings, so map them back through the live symbol
+/// registry instead of exposing internal `@@` tags.
 pub fn GetOwnPropertySymbols(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    _ = args;
-    const empty = newArray(env) orelse return .{ .value = .{ .void = {} } };
-    return .{ .value = .{ .array = empty } };
+    const result = newArray(env) orelse return .{ .value = .{ .void = {} } };
+    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .array = result } };
+    const obj = args[0].js_object;
+    const rt = env.root();
+    for (rt.symbols.items) |sym| {
+        const key = Ast.symbolPropertyName(env.allocator, sym.property_key) catch continue;
+        defer env.allocator.free(key);
+        if (obj.properties.contains(key)) {
+            result.elements.append(env.allocator, .{ .symbol = sym }) catch {};
+        }
+    }
+    return .{ .value = .{ .array = result } };
 }
 
 /// `Object.defineProperty(obj, key, descriptor)`.
@@ -462,4 +472,25 @@ test "Object.defineProperty accepts accessors on new properties" {
     try testing.expect(got.value == .js_object);
     const enumerable = got.value.js_object.properties.get("enumerable").?;
     try testing.expect(enumerable == .boolean and enumerable.boolean);
+}
+test "Object.getOwnPropertySymbols maps @@ keys back to symbols" {
+    const allocator = testing.allocator;
+    var env = try Environment.init(allocator, null);
+    defer env.deinit();
+
+    const obj = try Ast.ObjectValue.init(allocator);
+    try env.objects.append(allocator, obj);
+    const sym = try env.createSymbol("x");
+    const key = try Ast.symbolPropertyName(allocator, sym.property_key);
+    defer allocator.free(key);
+    try obj.properties.put(key, .{ .integer = 1 });
+    try obj.properties.put("@@type", .{ .string = "internal" });
+
+    var args = [_]Types.Value{.{ .js_object = obj }};
+    const result = GetOwnPropertySymbols(&args, &env);
+    try testing.expect(result.value == .array);
+    try testing.expectEqual(@as(usize, 1), result.value.array.elements.items.len);
+    const found = result.value.array.elements.items[0];
+    try testing.expect(found == .symbol);
+    try testing.expect(found.symbol == sym);
 }

@@ -14,6 +14,7 @@ const Compiler = @import("vm.zig").Compiler;
 const Chunk = @import("vm.zig").Chunk;
 const initSymbolObject = @import("builtins/symbol.zig").initSymbolObject;
 const objectPrototypeMod = @import("builtins/object/prototype.zig");
+const typedarrayMod = @import("builtins/typedarray.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
 
 const use_vm = true;
@@ -192,6 +193,24 @@ pub fn main(init: std.process.Init) !void {
         "Float64Array", "BigInt64Array", "BigUint64Array",
     };
     for (extra_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
+    // Typed arrays share one method table (TypedArray.prototype); the
+    // constructors themselves expose no methods, so bootstrap each
+    // concrete prototype from that shared table.
+    const typed_array_names = [_][]const u8{
+        "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
+        "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
+        "Float64Array", "BigInt64Array", "BigUint64Array",
+    };
+    const typed_array_methods = [_][]const u8{
+        "set", "subarray", "slice", "fill", "copyWithin", "map", "filter",
+        "reduce", "reduceRight", "forEach", "find", "findIndex", "some",
+        "every", "includes", "indexOf", "join", "reverse", "sort", "at",
+        "keys", "values", "entries", "toString", "@@iterator",
+    };
+    for (typed_array_names) |name| {
+        const proto = env_.getBuiltinPrototype(name) orelse continue;
+        try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &typed_array_methods);
+    }
     defer env_.deinit();
 
     var dir_buf: []const u8 = ".";

@@ -6,11 +6,11 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-28 15:56:54 |
-| Commit | `60590a2` |
+| Snapshot | 2026-11-28 17:16:17 |
+| Commit | `6ab1552` |
 | Binario | `zig-out/bin/lou` |
-| Fixtures | 118 |
-| PASS | 118 |
+| Fixtures | 126 |
+| PASS | 126 |
 | FAIL | 0 |
 | SKIP | 0 |
 
@@ -18,8 +18,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Estado | Count |
 |---|---|
-| Test files total | 118 |
-| **PASS** | 118 |
+| Test files total | 126 |
+| **PASS** | 126 |
 | **FAIL** | 0 |
 | SKIP (sin .js) | 0 |
 | Specs pendientes | 11 |

@@ -1182,39 +1182,11 @@ pub const Compiler = struct {
                 self.c.op(.dup);
                 self.c.op2w(.set_global, self.c.emitS(a.name));
             },
-            .UpdateExpression => |u| {
-                if (u.operand.* != .Identifier) {
-                    // obj.x++ / arr[i]-- — computed target, resolved by the evaluator.
-                    self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
-                    return;
-                }
-                // For ++x / --x (prefix) leave the new value on the stack;
-                // for x++ / x-- (postfix) leave the original (pre-update) value.
-                //
-                // Bytecode for prefix:
-                //   get_global x; <const 1>; add|sub; dup; set_global x;
-                // Bytecode for postfix:
-                //   get_global x; get_global x; <const 1>; add|sub; dup;
-                //   set_global x; pop;
-                //
-                // The constant 1.0 is a Float; the VM's BigInt-aware add/sub
-                // coerces it to BigInt when the other operand is BigInt.
-                const arith_op: Op = if (u.operator == .Increment) .add else .sub;
-                if (u.prefix) {
-                    self.c.op2w(.get_global, self.c.emitS(u.operand.Identifier.name));
-                    self.c.emitC(.{ .float = 1.0 });
-                    self.c.op(arith_op);
-                    self.c.op(.dup);
-                    self.c.op2w(.set_global, self.c.emitS(u.operand.Identifier.name));
-                } else {
-                    self.c.op2w(.get_global, self.c.emitS(u.operand.Identifier.name));
-                    self.c.op2w(.get_global, self.c.emitS(u.operand.Identifier.name));
-                    self.c.emitC(.{ .float = 1.0 });
-                    self.c.op(arith_op);
-                    self.c.op(.dup);
-                    self.c.op2w(.set_global, self.c.emitS(u.operand.Identifier.name));
-                    self.c.op(.pop);
-                }
+            .UpdateExpression => {
+                // Identifier and computed targets both need type-aware
+                // arithmetic (BigInt uses 1n, not a Number 1). The evaluator
+                // already implements the full UpdateExpression semantics.
+                self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
             },
             .ArrayLiteral => |a| {
                 var has_spread = false;
@@ -1592,7 +1564,7 @@ pub const VM = struct {
     /// (the original receiver obj, not a prototype link). Used by
     /// method_call when chain walk finds a stub created by
     /// createObjectPrototype.
-    fn dispatchObjectProtoMethod(stub_name: []const u8, this_val: Value, args: []Value, _: *Environment) anyerror!Value {
+    fn dispatchObjectProtoMethod(stub_name: []const u8, this_val: Value, args: []Value, env: *Environment) anyerror!Value {
         if (std.mem.eql(u8, stub_name, "toString")) {
             return .{ .string = "[object Object]" };
         }
@@ -1600,17 +1572,42 @@ pub const VM = struct {
             return this_val;
         }
         if (std.mem.eql(u8, stub_name, "hasOwnProperty")) {
-            if (this_val != .js_object) return .{ .boolean = false };
-            const key = if (args.len > 0) switch (args[0]) {
+            if (args.len == 0) return .{ .boolean = false };
+            var owned_key: ?[]const u8 = null;
+            defer if (owned_key) |k| env.allocator.free(k);
+            const key = switch (args[0]) {
                 .string => |s| s,
                 .integer => |i| blk: {
                     var buf: [32]u8 = undefined;
-                    const s = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return .{ .boolean = false };
-                    break :blk s;
+                    break :blk std.fmt.bufPrint(&buf, "{d}", .{i}) catch return .{ .boolean = false };
+                },
+                .symbol => |sym| blk: {
+                    const k = ast.symbolPropertyName(env.allocator, sym.property_key) catch return .{ .boolean = false };
+                    owned_key = k;
+                    break :blk @as([]const u8, k);
                 },
                 else => return .{ .boolean = false },
-            } else return .{ .boolean = false };
-            return .{ .boolean = this_val.js_object.properties.contains(key) };
+            };
+            if (this_val == .js_object) return .{ .boolean = this_val.js_object.properties.contains(key) };
+            if (this_val == .function or this_val == .closure) {
+                const fn_node: *ast.Node = switch (this_val) {
+                    .function => @alignCast(@ptrCast(this_val.function)),
+                    .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                    else => unreachable,
+                };
+                return .{ .boolean = env.getFunctionProperty(fn_node, key) != null };
+            }
+            if (this_val == .array) {
+                if (std.mem.eql(u8, key, "length")) return .{ .boolean = true };
+                if (std.fmt.parseInt(usize, key, 10) catch null) |index| {
+                    if (index < this_val.array.elements.items.len) {
+                        return .{ .boolean = this_val.array.elements.items[index] != .hole };
+                    }
+                    return .{ .boolean = false };
+                }
+                return .{ .boolean = false };
+            }
+            return .{ .boolean = false };
         }
         return .{ .void = {} };
     }
@@ -1827,9 +1824,16 @@ pub const VM = struct {
                         self.env.owned_strings.append(self.env.allocator, s) catch {};
                         self.push(.{ .string = s });
                     } else if (a == .big_int or b == .big_int) {
-                        // BigInt + BigInt / BigInt + Number - handled natively.
-                        const result = vmBigIntArith(self.env.allocator, &self.env.bigints, op, a, b);
-                        self.push(result);
+                        if (a == .big_int and b == .big_int) {
+                            const result = vmBigIntArith(self.env.allocator, &self.env.bigints, op, a, b);
+                            self.push(result);
+                        } else if (op == .sub and a == .integer and a.integer == 0 and b == .big_int) {
+                            self.push(vmNegateBigInt(self.env.allocator, &self.env.bigints, b.big_int));
+                        } else {
+                            _ = throwError(self.env, "TypeError", .{ .string = "Cannot mix BigInt and other types, use explicit conversions" });
+                            if (try self.deliverBuiltinThrow()) continue;
+                            return error.Thrown;
+                        }
                     } else {
                         const av = toNumberWithAlloc(a, self.env.allocator);
                         const bv = toNumberWithAlloc(b, self.env.allocator);
@@ -1870,8 +1874,12 @@ pub const VM = struct {
                     }
                 },
                 .negate => {
-                    const v = toNumberWithAlloc(self.pop(), self.env.allocator);
-                    self.push(.{ .float = -v });
+                    const v = self.pop();
+                    if (v == .big_int) {
+                        self.push(vmNegateBigInt(self.env.allocator, &self.env.bigints, v.big_int));
+                    } else {
+                        self.push(.{ .float = -toNumberWithAlloc(v, self.env.allocator) });
+                    }
                 },
                 .eq => self.push(.{ .boolean = valEq(self.env.allocator, &self.env.bigints, self.pop(), self.pop()) }),
                 .ne => self.push(.{ .boolean = !valEq(self.env.allocator, &self.env.bigints, self.pop(), self.pop()) }),
@@ -2176,6 +2184,12 @@ pub const VM = struct {
                     const obj = self.pop();
                     if (obj == .array and std.mem.eql(u8, p, "length")) {
                         self.push(.{ .integer = @intCast(obj.array.elements.items.len) });
+                    } else if (obj == .array) {
+                        if (self.env.getBuiltinPrototype("Array")) |proto| {
+                            self.push(proto.properties.get(p) orelse .{ .void = {} });
+                        } else {
+                            self.push(.{ .void = {} });
+                        }
                     } else if (obj == .string and std.mem.eql(u8, p, "length")) {
                         self.push(.{ .integer = @intCast(obj.string.len) });
                     } else if (typedArrayMod.isManaged(obj)) {
@@ -2227,9 +2241,15 @@ pub const VM = struct {
                         } else {
                             self.push(.{ .void = {} });
                         }
-                    } else if (obj == .function) {
-                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj.function));
-                        if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration) {
+                    } else if (obj == .function or obj == .closure) {
+                        const fn_node: *ast.Node = switch (obj) {
+                            .function => @alignCast(@ptrCast(obj.function)),
+                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            else => unreachable,
+                        };
+                        if (self.env.getFunctionProperty(fn_node, p)) |own| {
+                            self.push(own);
+                        } else if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration) {
                             const proto = self.env.getFunctionPrototype(fn_node) catch unreachable;
                             self.push(.{ .js_object = proto });
                         } else if (std.mem.eql(u8, p, "name") and fn_node.* == .FunctionDeclaration) {
@@ -2267,10 +2287,16 @@ pub const VM = struct {
                     const p = self.c.consts.items[ci].string;
                     const val = self.pop();
                     const obj = self.pop();
-                    if (obj == .function) {
-                        const fn_node: *ast.Node = @alignCast(@ptrCast(obj.function));
+                    if (obj == .function or obj == .closure) {
+                        const fn_node: *ast.Node = switch (obj) {
+                            .function => @alignCast(@ptrCast(obj.function)),
+                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            else => unreachable,
+                        };
                         if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration and val == .js_object) {
                             self.env.setFunctionPrototype(fn_node, val.js_object) catch return error.OutOfMemory;
+                        } else {
+                            self.env.setFunctionProperty(fn_node, p, val) catch return error.OutOfMemory;
                         }
                         self.push(val);
                     } else if (obj == .regexp) {
@@ -2392,6 +2418,11 @@ pub const VM = struct {
                             args.insert(self.env.allocator, 0, obj) catch {};
                             const bObj = self.env.getBuiltinObject("Array") orelse return error.UndefinedObject;
                             const md = bObj.getMethod(m) orelse {
+                                if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {
+                                    const r = try dispatchObjectProtoMethod(m, obj, args.items[1..], self.env);
+                                    self.push(r);
+                                    continue;
+                                }
                                 // arr.length() etc. — property, not a method
                                 return self.throwTypeError(m);
                             };
@@ -2427,6 +2458,33 @@ pub const VM = struct {
                                     const this_arg: Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
                                     const rest: []Value = if (args.items.len > 1) args.items[1..] else &[_]Value{};
                                     const r = invokeBuiltinMethodStub(stub, rest, this_arg, self.env) catch {
+                                        if (try self.deliverBuiltinThrow()) continue;
+                                        return self.throwTypeError(m);
+                                    };
+                                    self.push(r);
+                                    continue;
+                                }
+                            }
+                            if (objectPrototypeMod.isObjectPrototypeMethodStub(obj) != null) {
+                                if (std.mem.eql(u8, m, "call")) {
+                                    const this_arg: Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
+                                    const rest: []Value = if (args.items.len > 1) args.items[1..] else &[_]Value{};
+                                    const r = callFunctionValue(obj, rest, self.env, this_arg) catch {
+                                        if (try self.deliverBuiltinThrow()) continue;
+                                        return self.throwTypeError(m);
+                                    };
+                                    self.push(r);
+                                    continue;
+                                } else if (std.mem.eql(u8, m, "apply")) {
+                                    const this_arg: Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
+                                    var rest = std.ArrayList(Value).initCapacity(self.env.allocator, 0) catch unreachable;
+                                    defer rest.deinit(self.env.allocator);
+                                    if (args.items.len > 1 and args.items[1] == .array) {
+                                        for (args.items[1].array.elements.items) |item| {
+                                            rest.append(self.env.allocator, if (item == .hole) .{ .void = {} } else item) catch {};
+                                        }
+                                    }
+                                    const r = callFunctionValue(obj, rest.items, self.env, this_arg) catch {
                                         if (try self.deliverBuiltinThrow()) continue;
                                         return self.throwTypeError(m);
                                     };
@@ -2616,6 +2674,22 @@ pub const VM = struct {
                                 .value => |v| self.push(v),
                                 .void => self.push(.{ .void = {} }),
                             }
+                        } else if (obj == .function or obj == .closure) {
+                            const fn_node: *ast.Node = switch (obj) {
+                                .function => @alignCast(@ptrCast(obj.function)),
+                                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                else => unreachable,
+                            };
+                            if (self.env.getFunctionProperty(fn_node, m)) |own| {
+                                if (!runtime.isCallable(own)) return self.throwTypeError(m);
+                                const r = try callFunctionValue(own, args.items, self.env, obj);
+                                self.push(r);
+                            } else if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {
+                                const r = try dispatchObjectProtoMethod(m, obj, args.items, self.env);
+                                self.push(r);
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
                         } else if (obj == .big_int) {
                             args.insert(self.env.allocator, 0, obj) catch {};
                             const bObj = self.env.getBuiltinObject("BigInt") orelse {
@@ -2704,6 +2778,11 @@ pub const VM = struct {
                                 break;
                             };
                             const md = bObj.getMethod(m) orelse {
+                                if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {
+                                    const r = try dispatchObjectProtoMethod(m, obj, &.{}, self.env);
+                                    self.push(r);
+                                    continue;
+                                }
                                 if (std.mem.eql(u8, m, "length")) return self.throwTypeError(m);
                                 self.push(.{ .void = {} });
                                 break;
@@ -2892,6 +2971,22 @@ pub const VM = struct {
                             switch (r) {
                                 .value => |v| self.push(v),
                                 .void => self.push(.{ .void = {} }),
+                            }
+                        } else if (obj == .function or obj == .closure) {
+                            const fn_node: *ast.Node = switch (obj) {
+                                .function => @alignCast(@ptrCast(obj.function)),
+                                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                else => unreachable,
+                            };
+                            if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {
+                                const r = try dispatchObjectProtoMethod(m, obj, &.{}, self.env);
+                                self.push(r);
+                            } else if (self.env.getFunctionProperty(fn_node, m)) |own| {
+                                if (!runtime.isCallable(own)) return self.throwTypeError(m);
+                                const r = try callFunctionValue(own, &.{}, self.env, obj);
+                                self.push(r);
+                            } else {
+                                self.push(.{ .void = {} });
                             }
                         } else if (obj == .big_int) {
                             const bObj = self.env.getBuiltinObject("BigInt") orelse {
@@ -3353,6 +3448,14 @@ fn vmCoerceBigInt(allocator: std.mem.Allocator, bigints_list: *std.ArrayList(*as
 /// BigInt-aware arithmetic for VM. Returns a value to push on the stack.
 /// Only handles cases where at least one operand is big_int; otherwise
 /// would have been caught by the caller.
+fn vmNegateBigInt(allocator: std.mem.Allocator, bigints_list: *std.ArrayList(*ast.BigIntValue), value: *ast.BigIntValue) Value {
+    const result = ast.BigIntValue.init(allocator) catch return .void;
+    bigints_list.append(allocator, result) catch {};
+    result.value.copy(value.value.toConst()) catch return .void;
+    result.value.negate();
+    return .{ .big_int = result };
+}
+
 fn vmBigIntArith(allocator: std.mem.Allocator, bigints_list: *std.ArrayList(*ast.BigIntValue), op: Op, a: Value, b: Value) Value {
     const la = vmCoerceBigInt(allocator, bigints_list, a) catch return .void;
     const ra = vmCoerceBigInt(allocator, bigints_list, b) catch return .void;

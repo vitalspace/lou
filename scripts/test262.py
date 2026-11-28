@@ -14,7 +14,9 @@ tests are reported as SKIP until the module loader and event loop exist.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -38,6 +40,7 @@ function print(value) { console.log(String(value)); }
 """.lstrip()
 
 
+@functools.lru_cache(maxsize=4096)
 def parse_frontmatter(source: str) -> dict:
     """Parse the small YAML-ish block Test262 puts at the top of each test."""
     meta = {"flags": [], "includes": [], "features": [], "negative": None}
@@ -106,7 +109,8 @@ def discover(root: Path, suite: str | None) -> list[Path]:
     return paths
 
 
-def load_harness(root: Path, includes: list[str]) -> tuple[str, list[str]]:
+@functools.lru_cache(maxsize=256)
+def load_harness(root: Path, includes: tuple[str, ...]) -> tuple[str, list[str]]:
     harness_dir = root / "harness"
     chunks = []
     missing = []
@@ -137,7 +141,7 @@ def make_source(root: Path, path: Path, strict: bool) -> tuple[str, list[str]]:
     source = path.read_text(encoding="utf-8", errors="replace")
     meta = parse_frontmatter(source)
     includes = list(dict.fromkeys((*DEFAULT_INCLUDES, *meta["includes"])))
-    harness, missing = load_harness(root, includes)
+    harness, missing = load_harness(root, tuple(includes))
     prefix = '"use strict";\n' if strict else ""
     body = prefix + HOST_PRELUDE + "\n" + harness + "\n" + source
     if meta["negative"] and meta["negative"].get("phase") == "runtime":
@@ -283,12 +287,47 @@ def write_smoke_tree(root: Path) -> None:
     )
 
 
+def print_feature_summary(records: list[dict], stream=sys.stdout) -> None:
+    """Aggregate PASS/FAIL/SKIP/CRASH per Test262 feature tag."""
+    by_feature: dict[str, dict[str, int]] = {}
+    for record in records:
+        for feature in record.get("features", []):
+            counts = by_feature.setdefault(feature, {"PASS": 0, "FAIL": 0, "SKIP": 0, "CRASH": 0})
+            counts[record["status"]] = counts.get(record["status"], 0) + 1
+    if not by_feature:
+        return
+    print("feature summary:", file=stream)
+    for feature in sorted(by_feature):
+        counts = by_feature[feature]
+        print(
+            f'  {feature}: PASS={counts.get("PASS", 0)} FAIL={counts.get("FAIL", 0)} '
+            f'SKIP={counts.get("SKIP", 0)} CRASH={counts.get("CRASH", 0)}',
+            file=stream,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Test262 against Lou")
-    parser.add_argument("--test262-dir", type=Path, default=ROOT / "tests" / "test262")
+    parser.add_argument(
+        "--test262-dir",
+        type=Path,
+        default=None,
+        help="Test262 checkout (default: $TEST262_DIR or tests/test262)",
+    )
     parser.add_argument("--suite", help="subdirectory under test/ (e.g. language/expressions)")
     parser.add_argument("--limit", type=int, default=0, help="max number of files")
     parser.add_argument("--filter", help="only paths containing this substring")
+    parser.add_argument(
+        "--feature",
+        action="append",
+        default=[],
+        help="only run tests carrying this feature tag (repeatable)",
+    )
+    parser.add_argument(
+        "--group-by-feature",
+        action="store_true",
+        help="print PASS/FAIL/SKIP/CRASH counts per feature tag",
+    )
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--json", type=Path, help="write machine-readable results")
@@ -306,7 +345,11 @@ def main(argv: list[str] | None = None) -> int:
             failures = [r for r in records if r["status"] in ("FAIL", "CRASH")]
             return 1 if failures else 0
 
-    root = args.test262_dir if args.test262_dir.is_absolute() else ROOT / args.test262_dir
+    test262_dir = args.test262_dir
+    if test262_dir is None:
+        env_dir = os.environ.get("TEST262_DIR")
+        test262_dir = Path(env_dir) if env_dir else ROOT / "tests" / "test262"
+    root = test262_dir if test262_dir.is_absolute() else ROOT / test262_dir
     binary = args.binary if args.binary.is_absolute() else ROOT / args.binary
     if not root.is_dir():
         raise SystemExit(f"Test262 checkout not found: {root}")
@@ -316,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
     paths = discover(root, args.suite)
     if args.filter:
         paths = [p for p in paths if args.filter in str(p)]
+    if args.feature:
+        wanted = set(args.feature)
+        paths = [
+            p for p in paths
+            if wanted.issubset(set(parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))["features"]))
+        ]
     if args.limit > 0:
         paths = paths[: args.limit]
     if not paths:
@@ -333,6 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"report: {args.json}")
 
     print_summary(records)
+    if args.group_by_feature:
+        print_feature_summary(records)
     failures = sum(1 for record in records if record["status"] in ("FAIL", "CRASH"))
     return 0 if args.allow_failures or failures == 0 else 1
 

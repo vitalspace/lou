@@ -2,6 +2,20 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 
+/// Unwrap a BigInt primitive or a `BigInt(...)` wrapper object.
+fn unwrapBigInt(v: Types.Value) ?*Ast.BigIntValue {
+    return switch (v) {
+        .big_int => |b| b,
+        .js_object => |obj| blk: {
+            const tag = obj.properties.get("@@type") orelse break :blk null;
+            if (tag != .string or !std.mem.eql(u8, tag.string, "BigInt")) break :blk null;
+            const prim = obj.properties.get("@@primitive") orelse break :blk null;
+            break :blk if (prim == .big_int) prim.big_int else null;
+        },
+        else => null,
+    };
+}
+
 pub fn BigIntConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
         return .{ .value = .{ .void = {} } };
@@ -31,8 +45,7 @@ pub fn BigIntConstructor(args: []Types.Value, env: *Types.Environment) Types.Bui
 /// `toString()` retorna los dígitos puros (parseable por `BigInt(string)`).
 pub fn BigIntToString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .void = {} } };
-    if (args[0] != .big_int) return .{ .value = .{ .void = {} } };
-    const big = args[0].big_int;
+    const big = unwrapBigInt(args[0]) orelse return .{ .value = .{ .void = {} } };
     // 0 sentinel = "radix inválido" para no contaminar radix 10 default.
     const radix: u8 = if (args.len >= 2) blk: {
         switch (args[1]) {
@@ -84,8 +97,8 @@ pub fn BigIntToLocaleString(args: []Types.Value, env: *Types.Environment) Types.
 pub fn BigIntValueOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     _ = env;
     if (args.len < 1) return .{ .value = .{ .void = {} } };
-    if (args[0] != .big_int) return .{ .value = .{ .void = {} } };
-    return .{ .value = args[0] };
+    const big = unwrapBigInt(args[0]) orelse return .{ .value = .{ .void = {} } };
+    return .{ .value = .{ .big_int = big } };
 }
 
 /// `BigInt.asUintN(bits, n)` — retorna `n` módulo `2^bits` como BigInt sin signo.
@@ -490,4 +503,26 @@ test "BigInt.asUintN non-bigint second arg returns void" {
     var args = [_]Types.Value{ .{ .integer = 8 }, .{ .string = "255" } };
     const result = BigIntAsUintN(&args, &env);
     try testing.expect(result.value == .void);
+}
+
+test "BigInt.prototype.valueOf unwraps a BigInt object" {
+    const allocator = testing.allocator;
+    var env = try @import("../../evaluator.zig").Environment.init(allocator, null);
+    defer env.deinit();
+
+    const big = try Ast.BigIntValue.fromString(allocator, "2");
+    try env.bigints.append(allocator, big);
+    const wrapper = try Ast.ObjectValue.init(allocator);
+    try env.objects.append(allocator, wrapper);
+    try wrapper.properties.put("@@type", .{ .string = "BigInt" });
+    try wrapper.properties.put("@@primitive", .{ .big_int = big });
+
+    var args = [_]Types.Value{.{ .js_object = wrapper }};
+    const value = BigIntValueOf(&args, &env);
+    try testing.expect(value.value == .big_int);
+    try testing.expect(value.value.big_int == big);
+
+    const text = BigIntToString(&args, &env);
+    try testing.expect(text.value == .string);
+    try testing.expectEqualStrings("2", text.value.string);
 }
