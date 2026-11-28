@@ -73,6 +73,17 @@ fn openFile(filePath: []const u8, allocator: std.mem.Allocator, io: Io) ![]const
     return try Dir.cwd().readFileAlloc(io, filePath, allocator, Io.Limit.limited(10 * 1024 * 1024));
 }
 
+fn bootstrapBuiltinPrototype(allocator: std.mem.Allocator, env_: anytype, name: []const u8) !void {
+    const builtin_obj = env_.getBuiltinObject(name) orelse return;
+    const proto = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, name);
+    try env_.registerBuiltinPrototype(name, proto);
+    var method_names = try allocator.alloc([]const u8, builtin_obj.methods.len);
+    defer allocator.free(method_names);
+    for (builtin_obj.methods, 0..) |method, i| method_names[i] = method.name;
+    try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, name, method_names);
+    try proto.properties.put("constructor", .{ .object = @ptrCast(@alignCast(builtin_obj)) });
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
@@ -142,8 +153,9 @@ pub fn main(init: std.process.Init) !void {
     // Bootstrap Object.prototype singleton so plain object literals
     // created later inherit it via their `.prototype` field.
     env_.object_prototype = try objectPrototypeMod.createObjectPrototype(allocator, &env_.objects);
+    try env_.registerBuiltinPrototype("Object", env_.object_prototype.?);
     env_.array_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Array");
-    try env_.builtin_prototypes.append(allocator, env_.array_prototype.?);
+    try env_.registerBuiltinPrototype("Array", env_.array_prototype.?);
     const array_proto_methods = [_][]const u8{
         "at",         "concat",    "copyWithin", "entries",  "every",
         "fill",       "filter",    "find",       "findIndex", "findLast",
@@ -159,10 +171,27 @@ pub fn main(init: std.process.Init) !void {
         try env_.array_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(array_ctor)) });
     }
     env_.function_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Function");
-    try env_.builtin_prototypes.append(allocator, env_.function_prototype.?);
+    try env_.registerBuiltinPrototype("Function", env_.function_prototype.?);
+    const function_proto_methods = [_][]const u8{"toString"};
+    try objectPrototypeMod.addMethodStubs(allocator, env_.function_prototype.?, &env_.objects, "Function", &function_proto_methods);
+    if (env_.getBuiltinObject("Function")) |function_ctor| {
+        try env_.function_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(function_ctor)) });
+    }
     if (env_.getBuiltinObject("Object")) |object_ctor| {
         try env_.object_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(object_ctor)) });
     }
+    const extra_prototypes = [_][]const u8{
+        "String",       "Number",        "Boolean",      "BigInt",
+        "Date",         "RegExp",        "Map",          "Set",
+        "Promise",      "Error",         "TypeError",    "RangeError",
+        "ReferenceError", "SyntaxError", "EvalError",    "URIError",
+        "WeakMap",      "WeakSet",       "WeakRef",      "FinalizationRegistry",
+        "DisposableStack", "ArrayBuffer", "SharedArrayBuffer", "DataView",
+        "Int8Array",    "Uint8Array",    "Uint8ClampedArray", "Int16Array",
+        "Uint16Array",  "Int32Array",    "Uint32Array",  "Float32Array",
+        "Float64Array", "BigInt64Array", "BigUint64Array",
+    };
+    for (extra_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
     defer env_.deinit();
 
     var dir_buf: []const u8 = ".";
@@ -190,6 +219,9 @@ pub fn main(init: std.process.Init) !void {
     try global_this_obj.properties.put("NaN", .{ .float = std.math.nan(f64) });
     try global_this_obj.properties.put("Infinity", .{ .float = std.math.inf(f64) });
     try global_this_obj.properties.put("undefined", .{ .void = {} });
+    if (env_.getBuiltinObject("Function")) |function_ctor| {
+        try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
+    }
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
 
     // Reserve top-level lexical bindings so reads before their declaration

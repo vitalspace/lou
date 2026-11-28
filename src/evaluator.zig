@@ -782,9 +782,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .object = @ptrCast(obj) };
             } else if (env.globalObject()) |g| {
                 if (g.properties.get(i.name)) |v| return v;
-                return error.UndefinedVariable;
+                return throwReferenceError(env, i.name);
             } else {
-                return error.UndefinedVariable;
+                return throwReferenceError(env, i.name);
             }
         },
         .BinaryExpression => |b| {
@@ -3102,14 +3102,14 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         .TypeOfExpression => |t| {
             // Only a bare identifier reference may be undeclared here; anything else
             // (typeof (x + 1), typeof a.b with a undeclared) must still throw.
-            const val = if (t.operand.* == .Identifier)
-                evaluate(t.operand, env) catch |err| {
-                    if (err == error.UndefinedVariable) {
-                        return .{ .string = "undefined" };
-                    }
-                    return err;
-                }
-            else
+            const val = if (t.operand.* == .Identifier) blk: {
+                const name = t.operand.Identifier.name;
+                if (!env.hasBinding(name)) return .{ .string = "undefined" };
+                // Global builtin functions are represented as `.object`
+                // constructors at runtime; typeof still reports function.
+                if (env.getBuiltin(name) != null) return .{ .string = "function" };
+                break :blk try evaluate(t.operand, env);
+            } else
                 try evaluate(t.operand, env);
             const type_str: []const u8 = switch (val) {
                 .integer => "number",
@@ -3332,6 +3332,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             const scope = try env.captureEnv();
             return .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
         },
+        .NewTargetExpression => return env.get("@@new_target") orelse ast.Value{ .void = {} },
         .NewExpression => |ne| {
             if (ne.callee.* == .MemberAccess) {
                 const member = ne.callee.MemberAccess;
@@ -3481,7 +3482,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             if (has_spread_args) {
                 var expanded = try evaluateArgs(ne.arguments, env);
                 defer expanded.deinit(env.allocator);
-                return checkResult(try invokeFunctionNode(func_node, expanded.items, env, ne_this), ne_this);
+                return checkResult(try invokeFunctionNodeWithTarget(func_node, expanded.items, env, ne_this, .{ .function = @ptrCast(func_node) }), ne_this);
             }
             var ne_stack: [16]ast.Value = undefined;
             const ne_total = ne.arguments.len;
@@ -3489,7 +3490,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 for (ne.arguments, 0..) |arg, idx| {
                     ne_stack[idx] = try evaluate(arg, env);
                 }
-                return checkResult(try invokeFunctionNode(func_node, ne_stack[0..ne_total], env, ne_this), ne_this);
+                return checkResult(try invokeFunctionNodeWithTarget(func_node, ne_stack[0..ne_total], env, ne_this, .{ .function = @ptrCast(func_node) }), ne_this);
             }
             {
                 var ne_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, ne_total);
@@ -3497,7 +3498,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 for (ne.arguments) |arg| {
                     try ne_args.append(env.allocator, try evaluate(arg, env));
                 }
-                return checkResult(try invokeFunctionNode(func_node, ne_args.items, env, ne_this), ne_this);
+                return checkResult(try invokeFunctionNodeWithTarget(func_node, ne_args.items, env, ne_this, .{ .function = @ptrCast(func_node) }), ne_this);
             }
         },
                 .UsingDeclaration => |v| {
@@ -3754,6 +3755,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .void = {} };
             } else if (value == .object) {
                 const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+                if (std.mem.eql(u8, m.property, "prototype")) {
+                    if (env.getBuiltinPrototype(bObjPtr.name)) |proto| return .{ .js_object = proto };
+                }
                 if (bObjPtr.getProperty(m.property)) |prop_val| return prop_val;
                 return .{ .void = {} };
             } else {
@@ -5474,6 +5478,10 @@ pub fn drainPromiseJobs(env: *Environment) void {
     }
 }
 fn invokeFunctionNode(func_node: *ast.Node, args: []ast.Value, env: *Environment, this_val: ?ast.Value) anyerror!ast.Value {
+    return invokeFunctionNodeWithTarget(func_node, args, env, this_val, null);
+}
+
+fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *Environment, this_val: ?ast.Value, new_target: ?ast.Value) anyerror!ast.Value {
         if (func_node.* == .GeneratorDeclaration) {
             const gen_decl = func_node.GeneratorDeclaration;
             const gen_obj = try GeneratorObject.init(env.allocator, @ptrCast(func_node), gen_decl.parameters);
@@ -5518,6 +5526,7 @@ fn invokeFunctionNode(func_node: *ast.Node, args: []ast.Value, env: *Environment
                 func_env.deinit();
                 env.allocator.destroy(func_env);
             };
+            try func_env.set("@@new_target", new_target orelse ast.Value{ .void = {} });
             if (this_val) |tv| {
                 // Sloppy-mode `this` coercion: null/undefined become the global object.
                 const bound_this: ast.Value = switch (tv) {
@@ -5552,9 +5561,11 @@ fn invokeFunctionNode(func_node: *ast.Node, args: []ast.Value, env: *Environment
                 func_env.deinit();
                 env.allocator.destroy(func_env);
             };
-            // Inherit this from outer lexical environment
+            // Inherit this and new.target from the outer lexical environment
             const lexical_this = env.get("this") orelse (ast.Value){ .void = {} };
             try func_env.set("this", lexical_this);
+            const lexical_new_target = if (new_target) |nt| nt else env.get("@@new_target") orelse ast.Value{ .void = {} };
+            try func_env.set("@@new_target", lexical_new_target);
             for (func.parameters, 0..) |param, idx| {
                 try func_env.set(param, try resolveArgumentIn(idx, args, func.param_defaults, func_env));
             }
@@ -5609,7 +5620,8 @@ fn setAccessorProperty(env: *Environment, obj: *ast.ObjectValue, key: []const u8
 }
 
 fn isFunctionProtoMethod(method: []const u8) bool {
-    return std.mem.eql(u8, method, "call") or std.mem.eql(u8, method, "apply") or std.mem.eql(u8, method, "bind");
+    return std.mem.eql(u8, method, "call") or std.mem.eql(u8, method, "apply") or
+        std.mem.eql(u8, method, "bind") or std.mem.eql(u8, method, "toString");
 }
 
 fn functionProtoReceiver(env: *Environment, node: *ast.Node) ?ast.Value {
@@ -5658,6 +5670,25 @@ fn invokeFunctionHelper(helper: []const u8, args: []const ast.Value, target: ?as
     return try callFunctionValue(receiver, call_args.items, env, this_arg);
 }
 
+fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, args: []const ast.Value, env: *Environment) anyerror!ast.Value {
+    if (std.mem.eql(u8, stub_name, "toString")) return .{ .string = "[object Object]" };
+    if (std.mem.eql(u8, stub_name, "valueOf")) return this_val;
+    if (std.mem.eql(u8, stub_name, "hasOwnProperty")) {
+        if (this_val != .js_object) return .{ .boolean = false };
+        const key = if (args.len > 0) switch (args[0]) {
+            .string => |s| s,
+            .integer => |i| blk: {
+                var buf: [32]u8 = undefined;
+                const s = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return .{ .boolean = false };
+                break :blk try env.allocator.dupe(u8, s);
+            },
+            else => return .{ .boolean = false },
+        } else return .{ .boolean = false };
+        return .{ .boolean = this_val.js_object.properties.contains(key) };
+    }
+    return .{ .void = {} };
+}
+
 pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, receiver: ?ast.Value, env: *Environment) anyerror!ast.Value {
     const builtin_name = switch (stub.properties.get("@@builtin") orelse return error.NotAFunction) {
         .string => |s| s,
@@ -5689,6 +5720,9 @@ fn evaluateFunctionPrototypeMethod(method: []const u8, receiver: ast.Value, arg_
     for (arg_nodes) |n| try args.append(env.allocator, try evaluate(n, env));
 
     const this_arg: ast.Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
+    if (std.mem.eql(u8, method, "toString")) {
+        return .{ .string = "function () { [native code] }" };
+    }
     if (std.mem.eql(u8, method, "bind")) {
         const bound_args: []const ast.Value = if (args.items.len > 1) args.items[1..] else &[_]ast.Value{};
         return .{ .js_object = functionMod.makeBoundFunction(env, receiver, this_arg, bound_args) };
@@ -5877,6 +5911,9 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
             return .{ .generator = gen };
         },
         .js_object => |obj| {
+            if (objectPrototypeMod.isObjectPrototypeMethodStub(val)) |stub_name| {
+                return try dispatchObjectPrototypeMethod(stub_name, this_val orelse ast.Value{ .void = {} }, args, env);
+            }
             if (proxyMod.isProxy(.{ .js_object = obj })) {
                 return try proxyApply(env, .{ .js_object = obj }, args, this_val);
             }
@@ -6234,6 +6271,13 @@ pub fn predeclareLexicals(env: *Environment, statements: []*ast.Node) void {
             else => {},
         }
     }
+}
+
+fn throwReferenceError(env: *Environment, name: []const u8) anyerror!ast.Value {
+    const allocated = std.fmt.allocPrint(env.allocator, "{s} is not defined", .{name}) catch null;
+    if (allocated) |msg| env.owned_strings.append(env.allocator, msg) catch {};
+    _ = throwError(env, "ReferenceError", .{ .string = allocated orelse "Identifier is not defined" });
+    return error.Thrown;
 }
 
 fn throwTdzValue(env: *Environment, name: []const u8) ast.Value {

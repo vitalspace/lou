@@ -88,6 +88,7 @@ pub const Op = enum(u8) {
     save_error,
     throw_rethrow,
     typeof_op,
+    new_target,
 };
 
 pub const Chunk = struct {
@@ -1289,12 +1290,14 @@ pub const Compiler = struct {
             .OptionalChain => {
                 self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
             },
+            .NewTargetExpression => self.c.op(.new_target),
             .NewExpression => {
                 self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
             },
             .MethodCall => |mc| {
                 if ((mc.object.* == .Identifier or mc.object.* == .FunctionDeclaration or mc.object.* == .ArrowFunction) and
-                    (std.mem.eql(u8, mc.method, "call") or std.mem.eql(u8, mc.method, "apply") or std.mem.eql(u8, mc.method, "bind")))
+                    (std.mem.eql(u8, mc.method, "call") or std.mem.eql(u8, mc.method, "apply") or
+                        std.mem.eql(u8, mc.method, "bind") or std.mem.eql(u8, mc.method, "toString")))
                 {
                     self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
                     return;
@@ -1483,11 +1486,13 @@ pub const VM = struct {
         self.push(r);
     }
 
-    /// Builtins report JS throws by setting env.throw_hit (the evaluator
-    /// protocol), while the VM executes try/catch with its own handler stack.
-    /// Call right after a builtin invocation: routes the pending throw to the
-    /// nearest handler and returns true (the call's result must be discarded),
-    /// or returns error.Thrown when there is no handler.
+    fn raiseReference(self: *VM, name: []const u8) !bool {
+        const allocated = std.fmt.allocPrint(self.env.allocator, "{s} is not defined", .{name}) catch null;
+        if (allocated) |msg| self.env.owned_strings.append(self.env.allocator, msg) catch {};
+        _ = throwError(self.env, "ReferenceError", .{ .string = allocated orelse "Identifier is not defined" });
+        return try self.deliverBuiltinThrow();
+    }
+
     fn raiseTdz(self: *VM, name: []const u8) !bool {
         const allocated = std.fmt.allocPrint(self.env.allocator, "Cannot access '{s}' before initialization", .{name}) catch null;
         if (allocated) |msg| self.env.owned_strings.append(self.env.allocator, msg) catch {};
@@ -1495,6 +1500,11 @@ pub const VM = struct {
         return try self.deliverBuiltinThrow();
     }
 
+    /// Builtins report JS throws by setting env.throw_hit (the evaluator
+    /// protocol), while the VM executes try/catch with its own handler stack.
+    /// Call right after a builtin invocation: routes the pending throw to the
+    /// nearest handler and returns true (the call's result must be discarded),
+    /// or returns error.Thrown when there is no handler.
     fn deliverBuiltinThrow(self: *VM) !bool {
         if (!self.env.throw_hit) return false;
         const val = self.env.throw_value;
@@ -1980,10 +1990,12 @@ pub const VM = struct {
                         if (g.properties.get(n)) |v| {
                             self.push(v);
                         } else {
-                            return error.UndefinedVariable;
+                            _ = try self.raiseReference(n);
+                            continue;
                         }
                     } else {
-                        return error.UndefinedVariable;
+                        _ = try self.raiseReference(n);
+                        continue;
                     }
                 },
                 .set_global => {
@@ -1993,6 +2005,7 @@ pub const VM = struct {
                     self.sp -= 1;
                     self.env.setInScope(n, v) catch {};
                 },
+                .new_target => self.push(self.env.get("@@new_target") orelse .{ .void = {} }),
                 .try_get_global => {
                     const ci = self.readU16();
                     const n = self.c.consts.items[ci].string;
@@ -2190,16 +2203,8 @@ pub const VM = struct {
                         }
                     } else if (obj == .object) {
                         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
-                        if (std.mem.eql(u8, p, "prototype") and
-                            (std.mem.eql(u8, bObjPtr.name, "Object") or std.mem.eql(u8, bObjPtr.name, "Array") or std.mem.eql(u8, bObjPtr.name, "Function")))
-                        {
-                            const proto = if (std.mem.eql(u8, bObjPtr.name, "Object"))
-                                self.env.object_prototype
-                            else if (std.mem.eql(u8, bObjPtr.name, "Array"))
-                                self.env.array_prototype
-                            else
-                                self.env.function_prototype;
-                            self.push(if (proto) |pval| .{ .js_object = pval } else .{ .void = {} });
+                        if (std.mem.eql(u8, p, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
+                            self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
                         } else if (bObjPtr.getProperty(p)) |prop_val| {
                             self.push(prop_val);
                         } else {

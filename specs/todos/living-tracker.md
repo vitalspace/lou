@@ -6,11 +6,11 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-28 14:30:17 |
-| Commit | `731f4e7` |
+| Snapshot | 2026-11-28 14:57:42 |
+| Commit | `48061d8` |
 | Binario | `zig-out/bin/lou` |
-| Fixtures | 110 |
-| PASS | 110 |
+| Fixtures | 114 |
+| PASS | 114 |
 | FAIL | 0 |
 | SKIP | 0 |
 
@@ -18,8 +18,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Estado | Count |
 |---|---|
-| Test files total | 110 |
-| **PASS** | 110 |
+| Test files total | 114 |
+| **PASS** | 114 |
 | **FAIL** | 0 |
 | SKIP (sin .js) | 0 |
 | Specs pendientes | 11 |
@@ -37,7 +37,7 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | `language-semantics.md` | ❌ PENDIENTE | — | sin test |
 | `modules-and-packages.md` | ❌ PENDIENTE | — | sin test |
 | `node-platform-apis.md` | ❌ PENDIENTE | — | sin test |
-| `object-model-and-functions.md` | 🟡 PARCIAL — prototipos observables, descriptores y `instanceof` de us… | — | sin test |
+| `object-model-and-functions.md` | 🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usu… | — | sin test |
 | `runtime-event-loop.md` | ❌ PENDIENTE | — | sin test |
 | `test262-harness.md` | 🟡 PARCIAL — runner funcional con smoke test y baseline real; faltan c… | — | sin test |
 | `typescript-tooling.md` | ❌ PENDIENTE | — | sin test |

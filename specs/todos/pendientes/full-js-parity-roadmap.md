@@ -12,23 +12,22 @@ mida el progreso.
 
 ## Baseline actual
 
-- **110** fixtures de compatibilidad (`tests/compat/`).
-- **1,146** tests Zig, 0 skipped.
-- Test262 runner operativo; baseline inicial de 50 tests de
-  `language/expressions`: **32 PASS / 18 FAIL / 0 CRASH**.
-- Prototipos observables, descriptores y `instanceof` de usuario implementados;
-  `Function`/`new.target` y el resto de prototipos siguen pendientes.
+- **114** fixtures de compatibilidad (`tests/compat/`).
+- **1,148** tests Zig, 0 skipped.
+- Test262 runner operativo; baseline de 50 tests de
+  `language/expressions`: **35 PASS / 15 FAIL / 0 CRASH**.
+- Prototipos observables, descriptores, `instanceof` de usuario, `Function` y
+  `new.target` implementados; faltan los prototipos del resto de builtins.
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
 - No hay event loop, timers ni APIs de plataforma.
 
 ## Diagnóstico
 
 El cuello de botella no es la cantidad de métodos sueltos: es el modelo de
-objetos. Ya existen `Array.prototype`, `Object.getPrototypeOf`, descriptores y
-cadena de prototipos para objetos/funciones de usuario, pero las builtins aún
-se despachan por `@@type` y faltan `Function`, `new.target` y los prototipos
-del resto de constructores. Sin completar eso, agregar métodos no alcanza
-para correr librerías reales.
+objetos. Ya existen `Array.prototype`, `Object.getPrototypeOf`, descriptores,
+cadena de prototipos, `Function` y `new.target`, pero las builtins aún se
+despachan por `@@type` y faltan los prototipos del resto de constructores.
+Sin completar eso, agregar métodos no alcanza para correr librerías reales.
 
 ## Fases
 
@@ -75,7 +74,7 @@ interno ni de todos los tests de host.
 ## Orden recomendado
 
 1. Test262 harness (medir antes de tocar).
-2. Modelo de objetos + `Function` + `new.target`.
+2. Modelo de objetos + `Function` + `new.target` (hecho); prototipos builtin restantes.
 3. Módulos reales.
 4. Builtins modernos.
 5. Event loop + timers.

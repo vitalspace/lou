@@ -102,6 +102,8 @@ pub const Environment = struct {
     /// The ObjectValue pointers are owned by `objects`; this list only
     /// records identity so `Array.prototype` stays stable.
     builtin_prototypes: std.ArrayList(*ast.ObjectValue) = .empty,
+    /// Root-only: constructor name -> its prototype object.
+    builtin_prototypes_by_name: std.StringHashMapUnmanaged(*ast.ObjectValue) = .{},
     array_prototype: ?*ast.ObjectValue = null,
     function_prototype: ?*ast.ObjectValue = null,
     /// Lazily-created `.prototype` objects for user function declarations.
@@ -400,6 +402,29 @@ pub const Environment = struct {
         return env;
     }
 
+    /// True when a name resolves to a value, function, builtin object or
+    /// global-object property. Used by `typeof` to avoid materialising a
+    /// ReferenceError for undeclared identifiers.
+    pub fn registerBuiltinPrototype(self: *Environment, name: []const u8, proto: *ast.ObjectValue) !void {
+        try self.builtin_prototypes.append(self.allocator, proto);
+        try self.builtin_prototypes_by_name.put(self.allocator, name, proto);
+    }
+
+    pub fn getBuiltinPrototype(self: *Environment, name: []const u8) ?*ast.ObjectValue {
+        if (self.builtin_prototypes_by_name.get(name)) |proto| return proto;
+        if (self.outer) |outer| return outer.getBuiltinPrototype(name);
+        return null;
+    }
+
+    pub fn hasBinding(self: *Environment, name: []const u8) bool {
+        if (self.get(name) != null) return true;
+        if (self.getFunction(name) != null) return true;
+        if (self.getBuiltin(name) != null) return true;
+        if (self.getBuiltinObject(name) != null) return true;
+        if (self.globalObject()) |g| return g.properties.contains(name);
+        return false;
+    }
+
     pub fn getFunction(self: *Environment, name: []const u8) ?*ast.Node {
         if (self.functions.get(name)) |node| {
             return node;
@@ -607,6 +632,7 @@ pub const Environment = struct {
         }
         self.objects.deinit(self.allocator);
         self.builtin_prototypes.deinit(self.allocator);
+        self.builtin_prototypes_by_name.deinit(self.allocator);
         self.function_prototypes.deinit(self.allocator);
 
         if (self.outer) |outer| {

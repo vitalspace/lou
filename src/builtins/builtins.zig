@@ -34,6 +34,7 @@ const RegExpConstructorFn = @import("./regex/regexp_constructor.zig").RegExpCons
 const ProxyConstructorFn = @import("./proxy.zig").ProxyConstructor;
 const typed = @import("./typedarray.zig");
 const structuredCloneFn = @import("./structuredClone.zig").StructuredClone;
+const FunctionConstructorFn = @import("./function.zig").FunctionConstructor;
 
 fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -72,6 +73,7 @@ fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
 }
 
 const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
+    .{ .name = "Function", .func = FunctionConstructorFn },
     .{ .name = "Array", .func = arrayConstructor },
     .{ .name = "Set", .func = SetConstructor },
     .{ .name = "Map", .func = MapConstructor },

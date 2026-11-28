@@ -49,6 +49,8 @@ pub const Parser = struct {
     arena: *std.heap.ArenaAllocator,
     arena_child: std.mem.Allocator,
     dest_tmp_counter: u32 = 0,
+    /// Nesting depth of function bodies; `new.target` is only valid inside.
+    function_depth: u32 = 0,
 
     pub fn init(lexer: *Lexer, allocator: std.mem.Allocator) !Parser {
         const arena = try allocator.create(std.heap.ArenaAllocator);
@@ -969,6 +971,19 @@ pub const Parser = struct {
             },
             .New => {
                 this.nextToken(); // consume 'new'
+                if (this.current_token.type == .Dot) {
+                    if (this.function_depth == 0) return error.UnexpectedToken;
+                    this.nextToken(); // consume '.'
+                    if (this.current_token.type != .Identifier or
+                        !std.mem.eql(u8, this.current_token.literal, "target"))
+                    {
+                        return error.ExpectedIdentifier;
+                    }
+                    this.nextToken(); // consume 'target'
+                    const meta = try this.allocator.create(ast.Node);
+                    meta.* = .{ .NewTargetExpression = {} };
+                    base = meta;
+                } else {
                 // Parse a callee identifier, optionally followed by dotted
                 // member accesses (e.g. `new Temporal.PlainDate(...)`).
                 if (this.current_token.type != .Identifier) {
@@ -1003,6 +1018,7 @@ pub const Parser = struct {
                     .arguments = arguments,
                 } };
                 base = node;
+                }
             },
             .LParen => {
                 // Try arrow function first; if it fails, try destructuring;
@@ -2317,6 +2333,8 @@ pub const Parser = struct {
     // parseExpression (NOT parseStatement — which via
     // parseCommaExpression greedily consumes boundary tokens).
     fn parseFunctionBody(this: *Parser) !*ast.Node {
+        this.function_depth += 1;
+        defer this.function_depth -= 1;
         return if (this.current_token.type == .LBrace) this.parseBlockStatement() else this.parseExpression();
     }
 
@@ -3768,6 +3786,26 @@ test "parse object literal - function expression block followed by arrow propert
 
     try std.testing.expect(parser.current_token.type == .EOF);
 }
+test "new.target parses inside a function" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("function f() { return new.target; }");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const node = try parser.parseStatement();
+    try std.testing.expect(node.* == .FunctionDeclaration);
+    try std.testing.expect(node.FunctionDeclaration.body.* == .BlockStatement);
+    try std.testing.expect(node.FunctionDeclaration.body.BlockStatement.statements[0].* == .ReturnStatement);
+    try std.testing.expect(node.FunctionDeclaration.body.BlockStatement.statements[0].ReturnStatement.value.?.* == .NewTargetExpression);
+}
+
+test "new.target is rejected outside a function" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("new.target");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.UnexpectedToken, parser.parseExpression());
+}
+
 test "regex literal parses to a RegExp constructor call" {
     const allocator = std.testing.allocator;
     const input = "/ab+c/gi";

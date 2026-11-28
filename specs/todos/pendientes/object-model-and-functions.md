@@ -1,7 +1,7 @@
 # Object model, prototypes and Function
 
 ## status
-🟡 PARCIAL — prototipos observables, descriptores y `instanceof` de usuario listos; faltan `Function`, `new.target` y prototipos del resto de builtins.
+🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target` y prototipos de builtins listos; faltan métodos genéricos en esos prototipos y Symbol.
 
 ## Problema
 
@@ -16,7 +16,7 @@ librerías, herencia de builtins, feature detection y gran parte de Test262.
 console.log(typeof Array.prototype);          // Lou: object, Node: object
 console.log(typeof Object.getPrototypeOf);    // Lou: function, Node: function
 console.log(typeof Object.defineProperties);  // Lou: function, Node: function
-console.log(typeof Function);                 // Lou: undefined, Node: function
+console.log(typeof Function);                 // Lou: function, Node: function
 ```
 
 `src/types/runtime.zig` tiene `ObjectValue` con `StringArrayHashMapUnmanaged`
@@ -42,13 +42,21 @@ Implementado en esta etapa:
   cadena para funciones y clases de usuario.
 - Métodos builtin de `Array.prototype` first-class: `typeof` es `function` y
   funcionan `.call`/`.apply`/`.bind` (incluido `const f = Array.prototype.map`).
-- Fixture `tests/compat/object-prototypes.js/.lou` y tests Zig de regresión.
+- Constructor global `Function` y `new Function(...)`; el body se parsea en
+  el scope global y el AST se retiene en el arena raíz.
+- `new.target` dentro de funciones/constructores, heredado por arrow functions;
+  `undefined` en llamadas normales.
+- `Function.prototype.toString`, `Function.prototype.constructor` y helpers
+  `call`/`apply`/`bind` sobre stubs de prototipo.
+- `.prototype` estable para `String`, `Number`, `Boolean`, `BigInt`, `Date`,
+  `RegExp`, `Map`, `Set`, `Promise`, errores, typed arrays, etc.; constructor
+  enlazado y métodos first-class vía `call`.
+- Fixtures `object-prototypes`, `function-constructor`, `new-target`,
+  `builtin-prototypes`, `reference-errors` y tests Zig.
 
 Pendiente:
 
-- Constructor global `Function` y `new Function(...)`.
-- `new.target` y `Function.prototype.toString`.
-- `.prototype` para `String`, `Number`, `Map`, `Set`, `Promise`, etc.
+- `Symbol.prototype` y métodos genéricos sobre prototipos de typed arrays.
 - `Object.setPrototypeOf` sobre arrays/funciones (hoy solo `js_object`).
 - Sustituir el despacho `@@type` restante por métodos en prototypes.
 
@@ -110,8 +118,10 @@ Pendiente:
 
 - `tests/compat/object-prototypes.js` / `.lou`: `getPrototypeOf`, `create`,
   `defineProperty`, herencia, `instanceof`, `Array.prototype.map.call`.
-- `tests/compat/function-constructor.js` / `.lou`: `new Function`, `new.target`,
-  `Function.prototype.toString`.
+- `tests/compat/function-constructor.js` / `.lou`: `new Function`,
+  `Function.prototype.toString` y errores de sintaxis.
+- `tests/compat/new-target.js` / `.lou`: constructor vs llamada normal y herencia
+  lexical en arrow functions.
 - Unit tests en `src/types`, `src/evaluator.zig` y `src/vm.zig`.
 - Agregar casos Test262 de `built-ins/Object` y `language/expressions/function`.
 
@@ -121,7 +131,7 @@ Pendiente:
 - `Object.getPrototypeOf([]) === Array.prototype`.
 - `new Function("a", "return a + 1")(2) === 3`.
 - `instanceof` funciona con prototypes modificados.
-- Sin regresiones en `zig test` ni en los 110 fixtures.
+- Sin regresiones en `zig test` ni en los 114 fixtures.
 
 ## Archivos de referencia
 

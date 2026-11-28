@@ -75,6 +75,7 @@ pub const NodeType = enum {
     SpreadExpression,
     Elision,
     NewExpression,
+    NewTargetExpression,
     DirectCall,
     BreakStatement,
     ContinueStatement,
@@ -284,6 +285,7 @@ pub const Node = union(NodeType) {
         callee: *Node,
         arguments: []*Node,
     },
+    NewTargetExpression: void,
     DirectCall: struct {
         callee: *Node,
         arguments: []*Node,
@@ -790,6 +792,7 @@ pub fn printAst(node: *Node, depth: usize, writer: anytype) !void {
             try writer.print("Value:\n", .{});
             try printAst(s.value, depth + 2, writer);
         },
+        .NewTargetExpression => try writer.print("NewTargetExpression\n", .{}),
         .NewExpression => |ne| {
             try writer.print("NewExpression:\n", .{});
             try printIdent(writer, depth + 1);
@@ -1008,6 +1011,7 @@ pub fn containsClosure(node: *const Node) bool {
         .AwaitExpression => |a| containsClosure(a.value),
         .SpreadExpression => |s| containsClosure(s.value),
         .NewExpression => |ne| containsClosure(ne.callee) or nodesContainClosure(ne.arguments),
+        .NewTargetExpression => false,
         .DirectCall => |dc| containsClosure(dc.callee) or nodesContainClosure(dc.arguments),
         .LabeledStatement => |ls| containsClosure(ls.body),
         .CommaExpression => |c| nodesContainClosure(c.expressions),
@@ -1197,6 +1201,7 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
         .SpreadExpression => |s| {
             freeAst(allocator, s.value);
         },
+        .NewTargetExpression => {},
         .NewExpression => |ne| {
             freeAst(allocator, ne.callee);
             for (ne.arguments) |arg| {
