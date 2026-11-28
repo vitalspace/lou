@@ -1,0 +1,101 @@
+# Full JavaScript/Node parity roadmap
+
+## status
+❌ PENDIENTE
+
+## Objetivo
+
+Llevar Lou desde el subconjunto actual a una paridad práctica con ECMAScript y,
+después, con las APIs de Node que usan los programas reales. "Full parity" no es
+un checkbox único: es un programa por fases con una suite de conformidad que
+mida el progreso.
+
+## Baseline actual
+
+- **108** fixtures de compatibilidad (`tests/compat/`).
+- **1,143** tests Zig, 0 skipped.
+- **0** specs pendientes antes de este roadmap.
+- No hay Test262, WPT ni tests de Node.
+- `Date` y `Temporal` son UTC-only; no hay base IANA.
+- No hay event loop, timers ni APIs de plataforma.
+
+## Diagnóstico
+
+El cuello de botella no es la cantidad de métodos sueltos: es el modelo de
+objetos. Hoy `Array.prototype` es `undefined`, `Object.getPrototypeOf` no
+existe y las builtins se despachan por `@@type`. Sin prototipos, descriptores
+y `Function`, agregar métodos no alcanza para correr librerías reales.
+
+## Fases
+
+### Fase 0 — Medición
+- `test262-harness.md`: runner, reporte y baseline reproducible.
+- Criterio: saber cuántos tests pasan, fallan o crashean por categoría.
+
+### Fase 1 — Fundaciones del lenguaje
+- `object-model-and-functions.md`: prototipos, descriptores, `Object.*`,
+  constructor `Function`, `new.target`.
+- `language-semantics.md`: strict mode, ASI, `eval`, `with`, `debugger`,
+  bordes de sintaxis y regexp.
+- `modules-and-packages.md`: `import()` real, resolución, caché, ciclos,
+  top-level await.
+
+### Fase 2 — Builtins y datos
+- `builtins-completion.md`: Array, Object, Symbol, Set, Promise, String, Number,
+  typed arrays y structuredClone.
+- `intl-and-timezones.md`: Intl completo, Date local, Temporal con IANA.
+
+### Fase 3 — Runtime Node
+- `runtime-event-loop.md`: microtasks, macrotasks, timers, unhandled rejections.
+- `node-platform-apis.md`: `process`, `Buffer`, `require`, `fs`, `path`,
+  `events`, `stream`, `http`.
+
+### Fase 4 — Web platform y tooling
+- `web-platform-apis.md`: URL, TextEncoder, Blob, AbortController, fetch.
+- `typescript-tooling.md`: type checker, source maps y debugger.
+
+## Criterio de salida por fase
+
+| Fase | Criterio medible |
+|---|---|
+| 0 | Runner Test262 reproducible y reporte JSON/HTML |
+| 1 | Test262 `language/` y `built-ins/` seleccionados >= 90%, sin crashes |
+| 2 | Builtins modernos cubiertos por fixtures y unit tests |
+| 3 | Scripts Node comunes (fs, path, process, timers, Buffer) corren sin cambios |
+| 4 | Fetch/URL/TextEncoder y type checking TS con cobertura documentada |
+
+La meta final es **95%+ en el subset Test262 declarado**, **cero crashes** y una
+lista explícita de APIs de plataforma soportadas. No prometemos 100% de Node
+interno ni de todos los tests de host.
+
+## Orden recomendado
+
+1. Test262 harness (medir antes de tocar).
+2. Modelo de objetos + `Function` + `new.target`.
+3. Módulos reales.
+4. Builtins modernos.
+5. Event loop + timers.
+6. Node core APIs.
+7. Intl/timezones y Web APIs.
+8. TypeScript/tooling.
+
+## Specs
+
+- [test262-harness.md](test262-harness.md)
+- [object-model-and-functions.md](object-model-and-functions.md)
+- [language-semantics.md](language-semantics.md)
+- [modules-and-packages.md](modules-and-packages.md)
+- [builtins-completion.md](builtins-completion.md)
+- [intl-and-timezones.md](intl-and-timezones.md)
+- [runtime-event-loop.md](runtime-event-loop.md)
+- [node-platform-apis.md](node-platform-apis.md)
+- [web-platform-apis.md](web-platform-apis.md)
+- [typescript-tooling.md](typescript-tooling.md)
+
+## No objetivos iniciales
+
+- Reimplementar V8, su JIT o su GC generacional.
+- Igualar todos los internals de Node (`async_hooks`, `inspector`, `vm`,
+  `worker_threads`) desde el día uno.
+- Soportar todos los tests de host de Test262 antes de tener prototipos.
+- Compatibilidad binaria con addons nativos de Node.

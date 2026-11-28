@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-28 13:39:53 |
-| Commit | `a56a851` |
+| Snapshot | 2026-11-28 13:54:47 |
+| Commit | `225d646` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 108 |
 | PASS | 108 |
@@ -22,7 +22,7 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | **PASS** | 108 |
 | **FAIL** | 0 |
 | SKIP (sin .js) | 0 |
-| Specs pendientes | 0 |
+| Specs pendientes | 11 |
 | Specs hechos | 61 |
 
 ## Section 2 — Failing Tests (first divergence)
@@ -31,6 +31,17 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Spec | Estado declarado | Test | Resultado |
 |---|---|---|---|
+| `builtins-completion.md` | ❌ PENDIENTE | — | sin test |
+| `full-js-parity-roadmap.md` | ❌ PENDIENTE | — | sin test |
+| `intl-and-timezones.md` | ❌ PENDIENTE | — | sin test |
+| `language-semantics.md` | ❌ PENDIENTE | — | sin test |
+| `modules-and-packages.md` | ❌ PENDIENTE | — | sin test |
+| `node-platform-apis.md` | ❌ PENDIENTE | — | sin test |
+| `object-model-and-functions.md` | ❌ PENDIENTE | — | sin test |
+| `runtime-event-loop.md` | ❌ PENDIENTE | — | sin test |
+| `test262-harness.md` | ❌ PENDIENTE | — | sin test |
+| `typescript-tooling.md` | ❌ PENDIENTE | — | sin test |
+| `web-platform-apis.md` | ❌ PENDIENTE | — | sin test |
 
 ## Section 4 — Drift: specs en `hechos/` cuyo test sigue FAIL
 

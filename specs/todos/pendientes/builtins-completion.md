@@ -1,0 +1,86 @@
+# Builtins completion (modern ECMAScript)
+
+## status
+❌ PENDIENTE
+
+## Problema
+
+Las builtins actuales cubren un subconjunto, pero faltan APIs estándar y
+semántica de borde. No se trata de agregar todo de golpe: hay un primer bloque
+de métodos de alto uso que se puede cerrar con tests concretos.
+
+## Baseline confirmado
+
+| API | Lou | Node |
+|---|---|---|
+| `typeof Function` | `undefined` | `function` |
+| `typeof Array.of` | `undefined` | `function` |
+| `typeof Array.fromAsync` | `undefined` | `function` |
+| `typeof Symbol.for` | `undefined` | `function` |
+| `typeof Symbol.keyFor` | `undefined` | `function` |
+| `Set.prototype.union` | ausente | `function` |
+| `typeof Object.getPrototypeOf` | `undefined` | `function` |
+| `typeof Object.defineProperties` | `undefined` | `function` |
+| `typeof Promise.try` | `undefined` | `function` |
+| `typeof String.raw` | `undefined` | `function` |
+| `Number.prototype.toLocaleString` | ausente | `function` |
+| `Intl.PluralRules` | `undefined` | `function` |
+| `Intl.Segmenter` | `undefined` | `function` |
+
+## Bloques de trabajo
+
+### A. Statics fáciles (sin rediseño)
+- `Array.of`, `Array.fromAsync`.
+- `String.raw`.
+- `Symbol.for`, `Symbol.keyFor` y registro global de símbolos.
+- `Promise.try`.
+- `Number.prototype.toLocaleString` (puede delegar en `Intl.NumberFormat`).
+
+### B. Colecciones
+- `Set.prototype.union`, `intersection`, `difference`, `symmetricDifference`,
+  `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`.
+- `Map.groupBy` ya existe; revisar `Map.prototype.getOrInsert` si se apunta a ES2026.
+- `WeakMap`/`WeakSet`: validar claves, iteración ausente y GC.
+
+### C. Objetos y funciones
+- Depende de `object-model-and-functions.md`: `Object.getPrototypeOf`,
+  `defineProperties`, descriptores, `Function`.
+- `Object.groupBy` ya existe; validar coerción de claves.
+- `Function.prototype.toString`, `name`, `length`.
+
+### D. Arrays y strings
+- Revisar holes/elisión, `thisArg`, species y métodos que mutan vs copian.
+- `String.prototype.toLocaleLowerCase/UpperCase` ya usan ICU; validar locales.
+- `String.prototype.localeCompare` con opciones y sensibilidad.
+
+### E. Typed arrays, ArrayBuffer y structuredClone
+- Métodos faltantes de `%TypedArray%.prototype`.
+- `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, `DataView` completo.
+- `structuredClone`: tipos soportados, transferencia y errores.
+
+## Estrategia
+
+1. Un fixture por bloque, comparado con Node, no un test gigante.
+2. Empezar por A (bajo riesgo), luego B, luego C con el modelo de objetos.
+3. No declarar "soportado" un método si no respeta `length`/`name` y errores.
+4. Medir con Test262 cuando el harness exista.
+
+## Tests
+
+- `tests/compat/builtins-statics.js` / `.lou`.
+- `tests/compat/builtins-collections.js` / `.lou`.
+- `tests/compat/builtins-arrays.js` / `.lou`.
+- `tests/compat/builtins-typedarrays.js` / `.lou`.
+- Unit tests por builtin en `src/builtins/`.
+
+## Criterio de aceptación
+
+- Todos los probes del baseline devuelven `function`/comportamiento Node.
+- Los fixtures nuevos pasan con `PASS=... FAIL=0 SKIP=0`.
+- Sin regresiones en los fixtures existentes.
+
+## Archivos de referencia
+
+- `src/builtins/array/`, `object/`, `set/`, `map/`, `symbol/`, `promise/`.
+- `src/builtins/typedarray.zig`, `src/builtins/structuredClone.zig`.
+- `src/builtins/builtins.zig` — registro de globals.

@@ -1,0 +1,71 @@
+# Web platform APIs
+
+## status
+❌ PENDIENTE
+
+## Problema
+
+Lou no tiene APIs Web básicas: `URL`, `URLSearchParams`, `TextEncoder`,
+`TextDecoder`, `atob`/`btoa`, `AbortController`, `Blob`, `FormData`, `fetch`.
+Esto bloquea scripts modernos y buena parte de Node (que ya las incluye).
+
+## Baseline
+
+```js
+typeof URL;          // undefined
+typeof TextEncoder;  // undefined
+typeof fetch;        // undefined
+```
+
+## Alcance
+
+### P0 — Sin red
+- `URL` y `URLSearchParams` (parseo, `searchParams`, `toString`, `href`).
+- `TextEncoder`/`TextDecoder` (UTF-8; después otros encodings).
+- `atob`/`btoa` (validación de base64).
+- `AbortController`/`AbortSignal` (para fetch y APIs futuras).
+- `Blob`, `File`, `FormData` (representación en memoria).
+- `queueMicrotask` (coordinado con event loop).
+
+### P1 — Red
+- `fetch` con `GET`/`POST`, headers, body, redirects, timeout y abort.
+- `Response.json()`, `text()`, `arrayBuffer()`, `status`, `ok`, `headers`.
+- TLS: decidir entre backend nativo o librería; documentar el trust store.
+- `WebSocket` solo después de estabilizar fetch.
+
+### P2 — Extras
+- `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle` (subset).
+- `structuredClone` ya existe; validar tipos Web.
+- `performance.now` (útil para benchmarks).
+
+## Diseño
+
+- Implementar `URL`/`URLSearchParams` en Zig puro (sin red).
+- `TextEncoder`/`Decoder` sobre UTF-8 y `Buffer` cuando exista.
+- `fetch` como tarea del event loop; no bloquear el hilo.
+- Reutilizar el cliente HTTP de `node-platform-apis.md` si se implementa antes.
+
+## Tests
+
+- `tests/compat/web-url.js` / `.lou`.
+- `tests/compat/web-text.js` / `.lou` (UTF-8, surrogate pairs).
+- `tests/compat/web-fetch.js` / `.lou` con un servidor local efímero.
+- Tests de abort/timeout sin red externa.
+
+## Criterio de aceptación
+
+- `new URL("https://x.test/a?b=1").searchParams.get("b") === "1"`.
+- `new TextDecoder().decode(new TextEncoder().encode("ñ")) === "ñ"`.
+- `fetch` contra servidor local devuelve status/body correctos y respeta abort.
+- Sin tests que dependan de Internet.
+
+## Dependencias
+
+- `runtime-event-loop.md` para async/abort.
+- `node-platform-apis.md` para Buffer/http compartido.
+
+## Gotchas
+
+- `URL` no es `path`: no normalizar rutas de filesystem con URL.
+- `btoa` es Latin-1, no UTF-8; no confundir con base64 de Buffer.
+- No prometer CORS/navegador: Lou no tiene origin ni DOM.
