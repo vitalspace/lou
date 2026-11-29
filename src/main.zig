@@ -7,6 +7,7 @@ const Ast = @import("ast.zig");
 const Environment = @import("evaluator.zig").Environment;
 const evaluate = @import("evaluator.zig").evaluate;
 const drainPromiseJobs = @import("evaluator.zig").drainPromiseJobs;
+const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
 const Lexer = @import("lexer.zig").Lexer;
 const Parser = @import("parser.zig").Parser;
 const VM = @import("vm.zig").VM;
@@ -123,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
     const content = try openFile(filePath, allocator, io);
     defer allocator.free(content);
 
-    var lexer = Lexer.init(content);
+    var lexer = Lexer.initWithAllocator(content, allocator);
     var parser = try Parser.init(&lexer, allocator);
     defer parser.deinit();
     const program = try parser.parseProgram();
@@ -168,12 +169,15 @@ pub fn main(init: std.process.Init) !void {
         "toSpliced",  "toString",
     };
     try objectPrototypeMod.addMethodStubs(allocator, env_.array_prototype.?, &env_.objects, "Array", &array_proto_methods);
+    if (env_.array_prototype.?.properties.get("values")) |array_values_stub| {
+        try env_.array_prototype.?.properties.put("@@iterator", array_values_stub);
+    }
     if (env_.getBuiltinObject("Array")) |array_ctor| {
         try env_.array_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(array_ctor)) });
     }
     env_.function_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Function");
     try env_.registerBuiltinPrototype("Function", env_.function_prototype.?);
-    const function_proto_methods = [_][]const u8{"toString"};
+    const function_proto_methods = [_][]const u8{ "toString", "call", "apply", "bind" };
     try objectPrototypeMod.addMethodStubs(allocator, env_.function_prototype.?, &env_.objects, "Function", &function_proto_methods);
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try env_.function_prototype.?.properties.put("constructor", .{ .object = @ptrCast(@alignCast(function_ctor)) });
@@ -207,8 +211,24 @@ pub fn main(init: std.process.Init) !void {
         "every", "includes", "indexOf", "join", "reverse", "sort", "at",
         "keys", "values", "entries", "toString", "@@iterator",
     };
+    const typed_array_proto = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "TypedArray");
+    {
+        const getter = try Ast.ObjectValue.init(allocator);
+        try env_.objects.append(allocator, getter);
+        try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
+        try getter.properties.put("@@callable", .{ .boolean = true });
+        try getter.properties.put("@@builtin", .{ .string = "TypedArray" });
+        try getter.properties.put("@@method", .{ .string = "byteLength" });
+        const accessor = try Ast.ObjectValue.init(allocator);
+        try env_.objects.append(allocator, accessor);
+        try accessor.properties.put("@@native", .{ .string = "Accessor" });
+        try accessor.properties.put("get", .{ .js_object = getter });
+        try accessor.properties.put("set", .{ .void = {} });
+        try typed_array_proto.properties.put("byteLength", .{ .js_object = accessor });
+    }
     for (typed_array_names) |name| {
         const proto = env_.getBuiltinPrototype(name) orelse continue;
+        proto.prototype = typed_array_proto;
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &typed_array_methods);
     }
     defer env_.deinit();
@@ -246,21 +266,24 @@ pub fn main(init: std.process.Init) !void {
     try global_this_obj.properties.put("NaN", .{ .float = std.math.nan(f64) });
     try global_this_obj.properties.put("Infinity", .{ .float = std.math.inf(f64) });
     try global_this_obj.properties.put("undefined", .{ .void = {} });
+    for ([_][]const u8{ "NaN", "Infinity", "undefined" }) |const_name| {
+        try global_this_obj.setDescriptor(const_name, .{ .writable = false, .enumerable = false, .configurable = false });
+    }
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
     }
     try global_this_obj.properties.put("Symbol", .{ .js_object = symbol_obj });
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
+    try env_.set("this", .{ .js_object = global_this_obj });
 
-    // Reserve top-level lexical bindings so reads before their declaration
-    // hit the temporal dead zone instead of falling through to `undefined`.
-    for (program) |stmt| {
-        switch (stmt.*) {
-            .LetDeclaration => |v| env_.declareLexical(v.name) catch {},
-            .ConstantDeclaration => |c| env_.declareLexical(c.name) catch {},
-            else => {},
-        }
+    // Script-level strict mode directive.
+    if (program.len > 0 and program[0].* == .StringLiteral and std.mem.eql(u8, program[0].StringLiteral.value, "use strict")) {
+        env_.strict = true;
     }
+
+    // Reserve top-level lexical bindings and instantiate `var`/function
+    // declarations before the first statement runs.
+    predeclareLexicals(&env_, program);
 
     // Async/await and Promise need evaluator-level continuations and the
     // promise job queue; run those programs through the evaluator so the VM
@@ -268,7 +291,10 @@ pub fn main(init: std.process.Init) !void {
     const needs_evaluator = std.mem.indexOf(u8, content, "async") != null or
         std.mem.indexOf(u8, content, "await") != null or
         std.mem.indexOf(u8, content, "Promise") != null or
-        std.mem.indexOf(u8, content, "Proxy") != null;
+        std.mem.indexOf(u8, content, "Proxy") != null or
+        // Direct eval needs the evaluator frame environment; the VM cannot
+        // yet carry a first-class reference across the RHS of an assignment.
+        std.mem.indexOf(u8, content, "eval(") != null;
 
     if (use_vm and !needs_evaluator) {
         var chunk = Chunk.init(allocator);

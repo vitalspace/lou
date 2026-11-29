@@ -18,6 +18,7 @@ const ReferenceErrorConstructor = @import("./error.zig").ReferenceErrorConstruct
 const SyntaxErrorConstructor = @import("./error.zig").SyntaxErrorConstructor;
 const EvalErrorConstructor = @import("./error.zig").EvalErrorConstructor;
 const URIErrorConstructor = @import("./error.zig").URIErrorConstructor;
+const DestructureToArray = @import("./destructure.zig").DestructureToArray;
 const FinalizationRegistryConstructor = @import("./finalization-registry.zig").FinalizationRegistryConstructor;
 const WeakRefConstructor = @import("./weakref.zig").WeakRefConstructor;
 const WeakMapConstructor = @import("./weak/weakmap.zig").WeakMapConstructor;
@@ -122,6 +123,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Float64Array", .func = typed.Float64ArrayConstructor },
     .{ .name = "BigInt64Array", .func = typed.BigInt64ArrayConstructor },
     .{ .name = "BigUint64Array", .func = typed.BigUint64ArrayConstructor },
+    .{ .name = "@@destructureToArray", .func = DestructureToArray },
 };
 
 pub fn initBuiltins(allocator: std.mem.Allocator) !std.StringHashMap(Types.BuiltinFn) {

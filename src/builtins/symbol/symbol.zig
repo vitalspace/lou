@@ -26,6 +26,7 @@ const WELL_KNOWN = [_]Types.WellKnownSymbol{
     .dispose,
     .asyncDispose,
     .asyncIterator,
+    .unscopables,
 };
 
 /// Populate `env` with the `Symbol` namespace and its well-known symbols.

@@ -82,6 +82,7 @@ pub const TokenType = enum {
     Else,
     For,
     While,
+    With,
     Do,
     In,
     Of,
@@ -151,6 +152,13 @@ pub const Lexer = struct {
     ch: u8,
     line: u32 = 1,
     prev_token_type: TokenType = .EOF,
+    allocator: ?std.mem.Allocator = null,
+
+    pub fn initWithAllocator(input: []const u8, allocator: std.mem.Allocator) Lexer {
+        var l = init(input);
+        l.allocator = allocator;
+        return l;
+    }
 
     pub fn init(input: []const u8) Lexer {
         var l = Lexer{
@@ -549,15 +557,42 @@ pub const Lexer = struct {
                 }
                 this.prev_token_type = .Integer;
                 return .{ .type = .Integer, .literal = this.input[start..this.position], .line = tok_line };
-            } else if (isIdStartByte(this.ch)) {
+            } else if (isIdStartByte(this.ch) or (this.ch == '\\' and this.peekChar() == 'u')) {
                 const start = this.position;
                 // Stop on LineTerminator lead bytes (0x0A, 0x0D are filtered by
                 // isIdContinueByte, but U+2028/U+2029 use 0xE2 which is >= 0x80
                 // and would otherwise be considered an identifier continuation).
-                while (isIdContinueByte(this.ch) and !isLineSeparator(this)) {
-                    this.readChar();
+                while (!isLineSeparator(this) and !isUnicodeSpace(this)) {
+                    if (isIdContinueByte(this.ch)) {
+                        this.readChar();
+                        continue;
+                    }
+                    // IdentifierName may contain Unicode escape sequences:
+                    // `bre\u0061k` is the identifier name `break`.
+                    if (this.ch == '\\' and this.peekChar() == 'u') {
+                        this.readChar(); // consume backslash
+                        this.readChar(); // consume u
+                        if (this.ch == '{') {
+                            this.readChar(); // consume '{'
+                            while (this.ch != '}' and this.ch != 0) this.readChar();
+                            if (this.ch == '}') this.readChar();
+                        } else {
+                            var digits: usize = 0;
+                            while (digits < 4 and std.ascii.isHex(this.ch)) {
+                                this.readChar();
+                                digits += 1;
+                            }
+                        }
+                        continue;
+                    }
+                    break;
                 }
-                const literal = this.input[start..this.position];
+                var literal = this.input[start..this.position];
+                if (std.mem.indexOfScalar(u8, literal, '\\') != null) {
+                    if (this.allocator) |allocator| {
+                        literal = decodeIdentifierEscapes(allocator, literal) catch literal;
+                    }
+                }
                 const token_type: TokenType = getKeywordType(literal);
                 this.prev_token_type = token_type;
                 return .{ .type = token_type, .literal = literal, .line = tok_line };
@@ -607,7 +642,38 @@ pub const Lexer = struct {
     /// non-ASCII bytes as identifier characters; downstream stages treat
     /// literals as opaque UTF-8 byte slices, so this round-trips mappings,
     /// property access, and `typeof`.
-    fn isIdStartByte(b: u8) bool {
+    fn decodeIdentifierEscapes(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    var out = std.ArrayList(u8).initCapacity(allocator, raw.len) catch return error.OutOfMemory;
+    var i: usize = 0;
+    while (i < raw.len) {
+        if (raw[i] == '\\' and i + 1 < raw.len and raw[i + 1] == 'u') {
+            var cp: u21 = 0;
+            i += 2;
+            if (i < raw.len and raw[i] == '{') {
+                i += 1;
+                while (i < raw.len and raw[i] != '}') : (i += 1) {
+                    cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
+                }
+                if (i < raw.len) i += 1;
+            } else {
+                var n: usize = 0;
+                while (n < 4 and i < raw.len) : (n += 1) {
+                    cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
+                    i += 1;
+                }
+            }
+            var buf: [4]u8 = undefined;
+            const len = std.unicode.utf8Encode(cp, &buf) catch 1;
+            try out.appendSlice(allocator, buf[0..len]);
+        } else {
+            try out.append(allocator, raw[i]);
+            i += 1;
+        }
+    }
+    return try out.toOwnedSlice(allocator);
+}
+
+fn isIdStartByte(b: u8) bool {
         return std.ascii.isAlphabetic(b) or b == '_' or b == '$' or b >= 0x80;
     }
 
@@ -829,6 +895,7 @@ fn getKeywordType(literal: []const u8) TokenType {
         .{ "else", .Else },
         .{ "for", .For },
         .{ "while", .While },
+        .{ "with", .With },
         .{ "do", .Do },
         .{ "in", .In },
         .{ "of", .Of },

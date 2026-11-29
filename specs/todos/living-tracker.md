@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-11-28 17:16:17 |
-| Commit | `6ab1552` |
+| Snapshot | 2026-11-29 16:09:37 |
+| Commit | `bf12216` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 126 |
 | PASS | 126 |
@@ -39,7 +39,7 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | `node-platform-apis.md` | ❌ PENDIENTE | — | sin test |
 | `object-model-and-functions.md` | 🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usu… | — | sin test |
 | `runtime-event-loop.md` | ❌ PENDIENTE | — | sin test |
-| `test262-harness.md` | 🟡 PARCIAL — runner funcional con smoke test y baseline real; faltan c… | — | sin test |
+| `test262-harness.md` | 🟡 PARCIAL — runner funcional con smoke test, cache, agrupación por fe… | — | sin test |
 | `typescript-tooling.md` | ❌ PENDIENTE | — | sin test |
 | `web-platform-apis.md` | ❌ PENDIENTE | — | sin test |
 

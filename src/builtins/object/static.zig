@@ -277,11 +277,108 @@ fn descriptorFor(env: *Types.Environment, obj: *Ast.ObjectValue, key: []const u8
     return desc;
 }
 
+fn functionLengthOf(node: *Ast.Node) Types.Value {
+    var params: []const []const u8 = &.{};
+    var defaults: []const ?*Ast.Node = &.{};
+    switch (node.*) {
+        .FunctionDeclaration => |f| { params = f.parameters; defaults = f.param_defaults; },
+        .ArrowFunction => |f| { params = f.parameters; defaults = f.param_defaults; },
+        .GeneratorDeclaration => |f| { params = f.parameters; defaults = f.param_defaults; },
+        else => {},
+    }
+    var count: usize = 0;
+    while (count < params.len) : (count += 1) {
+        if (count < defaults.len and defaults[count] != null) break;
+    }
+    return .{ .integer = @intCast(count) };
+}
+
+fn functionNodeOf(v: Types.Value) ?*Ast.Node {
+    return switch (v) {
+        .function => @alignCast(@ptrCast(v.function)),
+        .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+        else => null,
+    };
+}
+
 /// `Object.getOwnPropertyDescriptor(obj, key)`.
 pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len < 2 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .void = {} } };
+    if (functionNodeOf(args[0])) |fn_node| {
+        if (env.isFunctionPropertyDeleted(fn_node, key)) return .{ .value = .{ .void = {} } };
+        const bag = env.getFunctionProperties(fn_node) catch null;
+        if (bag) |b| {
+            if (b.properties.get(key)) |value| {
+                // `name` and `length` are non-writable/non-enumerable even
+                // when their value lives in the function property bag
+                // (for example an inferred name).
+                if (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "length")) {
+                    const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+                    desc.properties.put("value", value) catch {};
+                    desc.properties.put("writable", .{ .boolean = false }) catch {};
+                    desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+                    desc.properties.put("configurable", .{ .boolean = true }) catch {};
+                    return .{ .value = .{ .js_object = desc } };
+                }
+                const desc = descriptorFor(env, b, key, value) orelse return .{ .value = .{ .void = {} } };
+                return .{ .value = .{ .js_object = desc } };
+            }
+        }
+        const is_name = std.mem.eql(u8, key, "name");
+        const is_length = std.mem.eql(u8, key, "length");
+        const is_prototype = std.mem.eql(u8, key, "prototype");
+        if (is_name or is_length or is_prototype) {
+            const value: Types.Value = if (is_name) blk: {
+                const name = switch (fn_node.*) {
+                    .FunctionDeclaration => |f| f.name,
+                    .GeneratorDeclaration => |f| f.name,
+                    else => "",
+                };
+                break :blk .{ .string = name };
+            } else if (is_length) functionLengthOf(fn_node) else blk: {
+                if (fn_node.* != .FunctionDeclaration) return .{ .value = .{ .void = {} } };
+                const proto = env.getFunctionPrototype(fn_node) catch return .{ .value = .{ .void = {} } };
+                break :blk .{ .js_object = proto };
+            };
+            const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+            desc.properties.put("value", value) catch {};
+            desc.properties.put("writable", .{ .boolean = is_prototype }) catch {};
+            desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+            desc.properties.put("configurable", .{ .boolean = !is_prototype }) catch {};
+            return .{ .value = .{ .js_object = desc } };
+        }
+        return .{ .value = .{ .void = {} } };
+    }
+    if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
+    if (args[0].js_object.properties.get("@@type")) |tag| {
+        if (tag == .string and std.mem.eql(u8, tag.string, "TypedArray")) {
+            const virtual = std.mem.eql(u8, key, "byteLength") or std.mem.eql(u8, key, "byteOffset") or
+                std.mem.eql(u8, key, "length") or std.mem.eql(u8, key, "buffer");
+            if (virtual) {
+                const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+                const getter = newObject(env) orelse return .{ .value = .{ .void = {} } };
+                getter.properties.put("@@native", .{ .string = "BuiltinMethod" }) catch {};
+                getter.properties.put("@@callable", .{ .boolean = true }) catch {};
+                getter.properties.put("@@builtin", .{ .string = "TypedArray" }) catch {};
+                getter.properties.put("@@method", .{ .string = key }) catch {};
+                desc.properties.put("get", .{ .js_object = getter }) catch {};
+                desc.properties.put("set", .{ .void = {} }) catch {};
+                desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+                desc.properties.put("configurable", .{ .boolean = true }) catch {};
+                return .{ .value = .{ .js_object = desc } };
+            }
+        }
+    }
     const value = args[0].js_object.properties.get(key) orelse return .{ .value = .{ .void = {} } };
+    if (args[0].js_object.properties.get("@@class") != null and std.mem.eql(u8, key, "name")) {
+        const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+        desc.properties.put("value", value) catch {};
+        desc.properties.put("writable", .{ .boolean = false }) catch {};
+        desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+        desc.properties.put("configurable", .{ .boolean = true }) catch {};
+        return .{ .value = .{ .js_object = desc } };
+    }
     const desc = descriptorFor(env, args[0].js_object, key, value) orelse return .{ .value = .{ .void = {} } };
     return .{ .value = .{ .js_object = desc } };
 }

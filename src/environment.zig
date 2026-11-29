@@ -51,7 +51,11 @@ pub const Environment = struct {
     allocator: std.mem.Allocator,
     io: ?std.Io,
     values: std.StringHashMap(ast.Value),
+    /// Names introduced by let/const lexical declarations in this scope.
+    lexical_names: std.StringHashMap(void),
     constants: std.StringHashMap(void),
+    /// Non-strict immutable bindings (a named function expression's own name).
+    sloppy_constants: std.StringHashMap(void),
     functions: std.StringHashMap(*ast.Node),
     builtins: std.StringHashMap(builtinsTypes.BuiltinFn),
     builtin_objects: std.StringHashMap(*const builtinsTypes.BuiltinObjectImpl),
@@ -121,14 +125,30 @@ pub const Environment = struct {
     /// Only set on the root environment. Property reads/writes on this object
     /// are synchronized with the root environment's values map.
     global_this: ?*ast.ObjectValue = null,
+    /// Active `with (obj)` environment object, if this scope is one.
+    with_object: ?*ast.ObjectValue = null,
+    /// Builtin members removed by `delete` (e.g. JSON.stringify). Global
+    /// builtins are represented lazily, so remember the removal on the root.
+    deleted_builtin_properties: std.StringHashMapUnmanaged(void) = .{},
     outer: ?*Environment,
     scope_kind: enum { block, function } = .function,
+    /// True for the parameter environment of a function with non-simple parameters.
+    is_parameter_scope: bool = false,
     return_hit: bool = false,
     break_hit: bool = false,
     break_label: ?[]const u8 = null,
     continue_hit: bool = false,
     continue_label: ?[]const u8 = null,
     pending_loop_label: ?[]const u8 = null,
+    /// Set on a function frame that can service a tail call.
+    tail_func_node: ?*ast.Node = null,
+    tail_hit: bool = false,
+    tail_target: ast.Value = .{ .void = {} },
+    tail_this: ast.Value = .{ .void = {} },
+    tail_args: ?*std.ArrayList(ast.Value) = null,
+    /// Non-zero while evaluating a construct (currently try/finally)
+    /// that must run cleanup before the call can be replaced.
+    tail_forbid: usize = 0,
     throw_hit: bool = false,
     throw_value: ast.Value = .{ .void = {} },
     yield_hit: bool = false,
@@ -213,7 +233,9 @@ pub const Environment = struct {
             .allocator = allocator,
             .io = io,
             .values = std.StringHashMap(ast.Value).init(allocator),
+            .lexical_names = std.StringHashMap(void).init(allocator),
             .constants = std.StringHashMap(void).init(allocator),
+            .sloppy_constants = std.StringHashMap(void).init(allocator),
             .functions = std.StringHashMap(*ast.Node).init(allocator),
             .builtins = try builtins.initBuiltins(allocator),
             .builtin_objects = try builtins.initBuiltinObjects(allocator),
@@ -375,6 +397,7 @@ pub const Environment = struct {
 
     /// Own-property lookup on a function object. Returns null when absent.
     pub fn getFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8) ?ast.Value {
+        if (self.isFunctionPropertyDeleted(fn_node, name)) return null;
         const root_env = self.root();
         const obj = root_env.function_properties.get(fn_node) orelse return null;
         return obj.properties.get(name);
@@ -385,10 +408,32 @@ pub const Environment = struct {
         try obj.properties.put(name, value);
     }
 
+    pub fn isFunctionPropertyDeleted(self: *Environment, fn_node: *ast.Node, name: []const u8) bool {
+        const root_env = self.root();
+        const obj = root_env.function_properties.get(fn_node) orelse return false;
+        const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return false;
+        defer self.allocator.free(key);
+        return obj.properties.contains(key);
+    }
+
     pub fn deleteFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8) bool {
         const root_env = self.root();
         const obj = root_env.function_properties.get(fn_node) orelse return false;
-        return obj.properties.remove(name);
+        if (obj.properties.remove(name)) {
+            // `name`/`length` have virtual fallbacks, so remember that
+            // the own property was deleted instead of resurrecting it.
+            if (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "length")) {
+                const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return true;
+                root_env.owned_strings.append(self.allocator, key) catch return true;
+                obj.properties.put(key, .{ .boolean = true }) catch {};
+            }
+            return true;
+        }
+        if (!std.mem.eql(u8, name, "name") and !std.mem.eql(u8, name, "length")) return false;
+        const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return false;
+        root_env.owned_strings.append(self.allocator, key) catch return false;
+        obj.properties.put(key, .{ .boolean = true }) catch return false;
+        return true;
     }
 
     pub fn retain(self: *Environment) void {
@@ -413,7 +458,9 @@ pub const Environment = struct {
             .allocator = allocator,
             .io = outer.io,
             .values = std.StringHashMap(ast.Value).init(allocator),
+            .lexical_names = std.StringHashMap(void).init(allocator),
             .constants = std.StringHashMap(void).init(allocator),
+            .sloppy_constants = std.StringHashMap(void).init(allocator),
             .functions = std.StringHashMap(*ast.Node).init(allocator),
             .builtins = std.StringHashMap(builtinsTypes.BuiltinFn).init(allocator),
             .builtin_objects = std.StringHashMap(*const builtinsTypes.BuiltinObjectImpl).init(allocator),
@@ -570,6 +617,27 @@ pub const Environment = struct {
         try env.timers.put(name, value);
     }
 
+    /// Reset per-call state so a tail-call loop can reuse one function
+    /// frame without allocating a fresh set of hash maps for every
+    /// iteration. Outer scope, global bindings and metadata stay intact.
+    pub fn resetCall(self: *Environment) void {
+        self.values.clearRetainingCapacity();
+        self.lexical_names.clearRetainingCapacity();
+        self.functions.clearRetainingCapacity();
+        self.constants.clearRetainingCapacity();
+        self.sloppy_constants.clearRetainingCapacity();
+        self.return_hit = false;
+        self.break_hit = false;
+        self.break_label = null;
+        self.continue_hit = false;
+        self.continue_label = null;
+        self.throw_hit = false;
+        self.throw_value = .{ .void = {} };
+        self.tail_hit = false;
+        self.tail_args = null;
+        self.tail_forbid = 0;
+    }
+
     pub fn setVar(self: *Environment, name: []const u8, value: ast.Value) !void {
         var env = self;
         while (env.scope_kind == .block) {
@@ -583,7 +651,15 @@ pub const Environment = struct {
             return error.ConstantReassignment;
         }
         try env.values.put(name, value);
-        if (env.outer == null) env.syncExistingGlobalProperty(name, value);
+        if (env.outer == null) {
+            // Script-level `var` bindings become non-configurable global
+            // object properties, unlike implicit globals created by
+            // assignment.
+            if (env.global_this) |g| {
+                g.properties.put(name, value) catch {};
+                g.setDescriptor(name, .{ .writable = true, .enumerable = true, .configurable = false }) catch {};
+            }
+        }
     }
 
     pub fn setLet(self: *Environment, name: []const u8, value: ast.Value) !void {
@@ -599,6 +675,7 @@ pub const Environment = struct {
     /// Reserve a lexical binding at scope entry. It reads as a TDZ sentinel
     /// until its declaration statement initializes it.
     pub fn declareLexical(self: *Environment, name: []const u8) !void {
+        self.lexical_names.put(name, {}) catch {};
         if (!self.values.contains(name)) {
             try self.values.put(name, .{ .hole = {} });
         }
@@ -705,6 +782,7 @@ pub const Environment = struct {
         self.builtin_prototypes_by_name.deinit(self.allocator);
         self.function_prototypes.deinit(self.allocator);
         self.function_properties.deinit(self.allocator);
+        self.deleted_builtin_properties.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.symbols.items) |sym| {
@@ -747,7 +825,9 @@ pub const Environment = struct {
 
         self.exports.deinit();
         self.values.deinit();
+        self.lexical_names.deinit();
         self.constants.deinit();
+        self.sloppy_constants.deinit();
         self.functions.deinit();
         self.builtins.deinit();
         self.builtin_objects.deinit();
@@ -778,6 +858,20 @@ pub const Environment = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.module_cache.deinit();
+    }
+
+    pub fn markBuiltinPropertyDeleted(self: *Environment, builtin_name: []const u8, property: []const u8) !void {
+        const root_env = self.root();
+        const key = try std.fmt.allocPrint(root_env.allocator, "{s}.{s}", .{ builtin_name, property });
+        try root_env.owned_strings.append(root_env.allocator, key);
+        try root_env.deleted_builtin_properties.put(root_env.allocator, key, {});
+    }
+
+    pub fn isBuiltinPropertyDeleted(self: *Environment, builtin_name: []const u8, property: []const u8) bool {
+        const root_env = self.root();
+        var buf: [512]u8 = undefined;
+        const key = std.fmt.bufPrint(&buf, "{s}.{s}", .{ builtin_name, property }) catch return false;
+        return root_env.deleted_builtin_properties.contains(key);
     }
 
     pub fn root(self: *Environment) *Environment {
@@ -813,6 +907,11 @@ pub const Environment = struct {
     }
 
     pub fn get(self: *Environment, name: []const u8) ?ast.Value {
+        if (self.with_object) |obj| {
+            if (obj.properties.get(name)) |value| {
+                if (!withUnscopablesBlock(obj, name)) return value;
+            }
+        }
         if (self.values.get(name)) |value| {
             return value;
         }
@@ -820,6 +919,28 @@ pub const Environment = struct {
             return outer.get(name);
         }
         return null;
+    }
+
+    /// Return the nearest `with` base object that owns `name`.
+    pub fn withBase(self: *Environment, name: []const u8) ?*ast.ObjectValue {
+        if (self.with_object) |obj| {
+            if (obj.properties.contains(name) and !withUnscopablesBlock(obj, name)) return obj;
+        }
+        if (self.outer) |outer| return outer.withBase(name);
+        return null;
+    }
+
+    fn withUnscopablesBlock(obj: *ast.ObjectValue, name: []const u8) bool {
+        const unscopables = obj.properties.get("@@unscopables") orelse return false;
+        if (unscopables != .js_object) return false;
+        const entry = unscopables.js_object.properties.get(name) orelse return false;
+        return switch (entry) {
+            .boolean => |b| b,
+            .void, .null => false,
+            .integer => |i| i != 0,
+            .float => |f| f != 0.0,
+            else => true,
+        };
     }
 
     pub fn findEnv(self: *Environment, name: []const u8) ?*Environment {
@@ -832,10 +953,35 @@ pub const Environment = struct {
         return null;
     }
 
+    /// Write through a binding resolved before an expression with side
+    /// effects (the assignment reference must not be re-resolved).
+    pub fn setResolved(self: *Environment, name: []const u8, value: ast.Value) !void {
+        if (self.constants.contains(name)) return error.ConstantReassignment;
+        try self.values.put(name, value);
+        if (self.outer == null) self.syncExistingGlobalProperty(name, value);
+    }
+
+    /// PutValue for a reference that had no binding when it was created.
+    pub fn setUndeclared(self: *Environment, name: []const u8, value: ast.Value) !void {
+        if (self.isStrict()) return error.UndefinedVariable;
+        const rt = self.root();
+        if (rt.constants.contains(name)) return error.ConstantReassignment;
+        try rt.values.put(name, value);
+        if (rt.global_this) |g| g.properties.put(name, value) catch {};
+    }
+
     pub fn setInScope(self: *Environment, name: []const u8, value: ast.Value) !void {
+        if (self.withBase(name)) |obj| {
+            try obj.properties.put(name, value);
+            return;
+        }
         if (self.findEnv(name)) |target| {
             if (target.constants.contains(name)) {
+                if (target.sloppy_constants.contains(name) and !self.isStrict()) return;
                 return error.ConstantReassignment;
+            }
+            if (target.values.get(name)) |existing| {
+                if (existing == .hole) return error.UninitializedVariable;
             }
             try target.values.put(name, value);
             if (target.outer == null) target.syncExistingGlobalProperty(name, value);

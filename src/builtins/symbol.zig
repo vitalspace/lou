@@ -22,6 +22,7 @@ const WELL_KNOWN = [_]Types.WellKnownSymbol{
     .dispose,
     .asyncDispose,
     .asyncIterator,
+    .unscopables,
 };
 
 pub fn isSymbolNamespace(obj: *Types.ObjectValue) bool {

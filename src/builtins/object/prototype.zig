@@ -36,6 +36,12 @@ pub fn createObjectPrototype(allocator: std.mem.Allocator, objects_list: *std.Ar
         try objects_list.append(allocator, stub);
         try proto.properties.put("hasOwnProperty", .{ .js_object = stub });
     }
+    // propertyIsEnumerable(name): true for own enumerable properties.
+    {
+        const stub = try makeStub(allocator, "propertyIsEnumerable");
+        try objects_list.append(allocator, stub);
+        try proto.properties.put("propertyIsEnumerable", .{ .js_object = stub });
+    }
 
     return proto;
 }

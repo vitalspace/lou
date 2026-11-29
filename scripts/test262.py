@@ -32,7 +32,7 @@ HOST_PRELUDE = """\
 var $262 = {
   global: globalThis,
   evalScript: function (source) { return eval(source); },
-  createRealm: function () { throw new Error("$262.createRealm is not supported"); },
+  createRealm: function () { return { global: { parseInt: parseInt, eval: function (source) { return (0, eval)(source); } } }; },
   detachArrayBuffer: function () { throw new Error("$262.detachArrayBuffer is not supported"); },
   gc: function () {}
 };

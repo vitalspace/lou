@@ -1171,9 +1171,20 @@ fn makeTypedMethod(comptime op: MethodOp) Types.BuiltinFn {
     }.method;
 }
 
+fn typedVirtualAccessor(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    _ = env;
+    if (args.len < 1 or !isTypedArray(args[0])) return .{ .value = .{ .void = {} } };
+    const name = if (args.len > 1 and args[1] == .string) args[1].string else return .{ .value = .{ .void = {} } };
+    return .{ .value = getMember(args[0], name) };
+}
+
 pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
     .name = "TypedArray",
     .methods = &[_]Types.BuiltinMethod{
+        .{ .name = "byteLength", .func = typedVirtualAccessor },
+        .{ .name = "byteOffset", .func = typedVirtualAccessor },
+        .{ .name = "length", .func = typedVirtualAccessor },
+        .{ .name = "buffer", .func = typedVirtualAccessor },
         .{ .name = "set", .func = makeTypedMethod(.set) },
         .{ .name = "subarray", .func = makeTypedMethod(.subarray) },
         .{ .name = "slice", .func = makeTypedMethod(.slice) },

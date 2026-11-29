@@ -356,6 +356,7 @@ pub const WellKnownSymbol = enum(u64) {
     dispose = 9,
     asyncDispose = 10,
     asyncIterator = 11,
+    unscopables = 12,
 };
 
 pub fn symbolPropertyName(allocator: std.mem.Allocator, description: []const u8) ![]const u8 {

@@ -45,7 +45,7 @@ pub fn FunctionConstructor(args: []Types.Value, env: *Types.Environment) Types.B
         return .{ .value = .{ .void = {} } };
     };
 
-    var lexer = Lexer.init(owned);
+    var lexer = Lexer.initWithAllocator(owned, env.allocator);
     var parser = Parser.init(&lexer, env.allocator) catch return .{ .value = .{ .void = {} } };
     const program = parser.parseProgram() catch {
         parser.deinit();

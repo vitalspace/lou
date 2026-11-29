@@ -44,6 +44,8 @@ pub const NodeType = enum {
     ArrayLiteral, // Nuevo: Para literales de array como [1, 2, 3]
     ArrayIndex,
     ObjectLiteral,
+    DestructureRest,
+    DestructureDefault,
     PropertySet,
     Identifier,
     BinaryExpression,
@@ -58,6 +60,7 @@ pub const NodeType = enum {
     ForOfLoop,
     ForInLoop,
     WhileLoop,
+    WithStatement,
     DoWhileLoop,
     IfStatement,
     ReturnStatement,
@@ -139,6 +142,18 @@ pub const Node = union(NodeType) {
     ObjectLiteral: struct {
         properties: []Property,
     },
+    DestructureRest: struct {
+        source: *Node,
+        exclude: [][]const u8 = &.{},
+        computed_exclude: []*Node = &.{},
+    },
+    DestructureDefault: struct {
+        value: *Node,
+        default: *Node,
+        /// Binding name used for inferred function names when the
+        /// default expression is selected.
+        name: []const u8 = "",
+    },
     PropertySet: struct {
         object: *Node,
         key: []const u8,
@@ -151,6 +166,10 @@ pub const Node = union(NodeType) {
         left: *Node,
         operator: TokenType,
         right: *Node,
+        /// The left-hand side was a parenthesized cover expression,
+        /// so assignment-name inference must not treat it as an
+        /// IdentifierRef.
+        parenthesized_lhs: bool = false,
     },
     Assignment: struct {
         name: []const u8,
@@ -204,6 +223,10 @@ pub const Node = union(NodeType) {
         condition: *Node,
         body: *Node,
     },
+    WithStatement: struct {
+        object: *Node,
+        body: *Node,
+    },
     DoWhileLoop: struct {
         body: *Node,
         condition: *Node,
@@ -224,6 +247,7 @@ pub const Node = union(NodeType) {
         rest_param: ?[]const u8 = null,
         param_defaults: []?*Node = &[_]?*Node{},
         is_async: bool = false,
+        is_expression: bool = false,
     },
     FunctionCall: struct {
         name: []const u8,
@@ -269,6 +293,7 @@ pub const Node = union(NodeType) {
         rest_param: ?[]const u8 = null,
         param_defaults: []?*Node = &[_]?*Node{},
         is_async: bool = false,
+        is_expression: bool = false,
     },
     YieldExpression: struct {
         value: ?*Node, // null for bare yield
@@ -454,6 +479,19 @@ pub fn printAst(node: *Node, depth: usize, writer: anytype) !void {
                 try printAst(prop.value, depth + 2, writer);
             }
         },
+        .DestructureRest => |r| {
+            try writer.print("DestructureRest:\n", .{});
+            try printAst(r.source, depth + 1, writer);
+        },
+        .DestructureDefault => |d| {
+            try writer.print("DestructureDefault:\n", .{});
+            try printIdent(writer, depth + 1);
+            try writer.print("Value:\n", .{});
+            try printAst(d.value, depth + 2, writer);
+            try printIdent(writer, depth + 1);
+            try writer.print("Default:\n", .{});
+            try printAst(d.default, depth + 2, writer);
+        },
         .PropertySet => |p| {
             try writer.print("PropertySet:\n", .{});
             try printIdent(writer, depth + 1);
@@ -606,6 +644,15 @@ pub fn printAst(node: *Node, depth: usize, writer: anytype) !void {
             try printIdent(writer, depth + 1);
             try writer.print("Condition:\n", .{});
             try printAst(w.condition, depth + 2, writer);
+            try printIdent(writer, depth + 1);
+            try writer.print("Body:\n", .{});
+            try printAst(w.body, depth + 2, writer);
+        },
+        .WithStatement => |w| {
+            try writer.print("WithStatement:\n", .{});
+            try printIdent(writer, depth + 1);
+            try writer.print("Object:\n", .{});
+            try printAst(w.object, depth + 2, writer);
             try printIdent(writer, depth + 1);
             try writer.print("Body:\n", .{});
             try printAst(w.body, depth + 2, writer);
@@ -999,6 +1046,7 @@ pub fn containsClosure(node: *const Node) bool {
         .ForOfLoop => |f| containsClosure(f.iterable) or containsClosure(f.body),
         .ForInLoop => |f| containsClosure(f.object) or containsClosure(f.body),
         .WhileLoop => |w| containsClosure(w.condition) or containsClosure(w.body),
+        .WithStatement => |w| containsClosure(w.object) or containsClosure(w.body),
         .DoWhileLoop => |d| containsClosure(d.body) or containsClosure(d.condition),
         .IfStatement => |i| containsClosure(i.condition) or containsClosure(i.consequence) or
             (if (i.alternative) |alt| containsClosure(alt) else false),
@@ -1074,6 +1122,14 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
             }
             allocator.free(o.properties);
         },
+        .DestructureRest => |r| {
+            freeAst(allocator, r.source);
+            if (r.exclude.len > 0) allocator.free(r.exclude);
+        },
+        .DestructureDefault => |d| {
+            freeAst(allocator, d.value);
+            freeAst(allocator, d.default);
+        },
         .PropertySet => |p| {
             freeAst(allocator, p.object);
             freeAst(allocator, p.value);
@@ -1129,6 +1185,10 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
         },
         .WhileLoop => |w| {
             freeAst(allocator, w.condition);
+            freeAst(allocator, w.body);
+        },
+        .WithStatement => |w| {
+            freeAst(allocator, w.object);
             freeAst(allocator, w.body);
         },
         .DoWhileLoop => |d| {
