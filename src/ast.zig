@@ -298,6 +298,9 @@ pub const Node = union(NodeType) {
     YieldExpression: struct {
         value: ?*Node, // null for bare yield
         is_star: bool, // true for yield*
+        /// Yield appears inside a destructuring pattern. These must suspend
+        /// mid-statement so the pattern can resume with the sent value.
+        in_pattern: bool = false,
     },
     AwaitExpression: struct {
         value: *Node,

@@ -19,6 +19,11 @@ const SyntaxErrorConstructor = @import("./error.zig").SyntaxErrorConstructor;
 const EvalErrorConstructor = @import("./error.zig").EvalErrorConstructor;
 const URIErrorConstructor = @import("./error.zig").URIErrorConstructor;
 const DestructureToArray = @import("./destructure.zig").DestructureToArray;
+const DestructureOpen = @import("./destructure_runtime.zig").DestructureOpen;
+const DestructureNext = @import("./destructure_runtime.zig").DestructureNext;
+const DestructureRest = @import("./destructure_runtime.zig").DestructureRest;
+const DestructureClose = @import("./destructure_runtime.zig").DestructureClose;
+const DestructureToPropertyKey = @import("./destructure_runtime.zig").DestructureToPropertyKey;
 const FinalizationRegistryConstructor = @import("./finalization-registry.zig").FinalizationRegistryConstructor;
 const WeakRefConstructor = @import("./weakref.zig").WeakRefConstructor;
 const WeakMapConstructor = @import("./weak/weakmap.zig").WeakMapConstructor;
@@ -124,6 +129,11 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "BigInt64Array", .func = typed.BigInt64ArrayConstructor },
     .{ .name = "BigUint64Array", .func = typed.BigUint64ArrayConstructor },
     .{ .name = "@@destructureToArray", .func = DestructureToArray },
+    .{ .name = "@@destructureOpen", .func = DestructureOpen },
+    .{ .name = "@@destructureNext", .func = DestructureNext },
+    .{ .name = "@@destructureRest", .func = DestructureRest },
+    .{ .name = "@@destructureClose", .func = DestructureClose },
+    .{ .name = "@@toPropertyKey", .func = DestructureToPropertyKey },
 };
 
 pub fn initBuiltins(allocator: std.mem.Allocator) !std.StringHashMap(Types.BuiltinFn) {

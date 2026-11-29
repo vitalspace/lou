@@ -63,6 +63,7 @@ pub const Parser = struct {
     strict_mode: bool = false,
     /// True when the primary just parsed was a grouped expression.
     last_primary_parenthesized: bool = false,
+    destructure_depth: usize = 0,
 
     pub fn init(lexer: *Lexer, allocator: std.mem.Allocator) !Parser {
         const arena = try allocator.create(std.heap.ArenaAllocator);
@@ -251,7 +252,7 @@ pub const Parser = struct {
 
     fn genDestTempName(this: *Parser) ![]const u8 {
         var buf: [32]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "_dest{d}", .{this.dest_tmp_counter});
+        const name = try std.fmt.bufPrint(&buf, "@@dest{d}", .{this.dest_tmp_counter});
         this.dest_tmp_counter += 1;
         return try this.allocator.dupe(u8, name);
     }
@@ -322,6 +323,225 @@ pub const Parser = struct {
         return node;
     }
 
+    fn makeIntNode(this: *Parser, value: i64) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .IntegerLiteral = .{ .value = value } };
+        return n;
+    }
+
+    fn makeVarDeclNode(this: *Parser, name: []const u8, value: *ast.Node) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .VariableDeclaration = .{ .name = name, .value = value } };
+        return n;
+    }
+
+    fn makeCallNode(this: *Parser, name: []const u8, args: []*ast.Node) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .FunctionCall = .{ .name = name, .arguments = args } };
+        return n;
+    }
+
+    fn makeIndexNode(this: *Parser, array: *ast.Node, index: *ast.Node) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .ArrayIndex = .{ .array = array, .index = index } };
+        return n;
+    }
+
+    fn makeIfNode(this: *Parser, condition: *ast.Node, consequence: *ast.Node) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .IfStatement = .{ .condition = condition, .consequence = consequence, .alternative = null } };
+        return n;
+    }
+
+    fn makeNotNode(this: *Parser, operand: *ast.Node) !*ast.Node {
+        const left = try this.allocator.create(ast.Node);
+        left.* = .{ .BooleanLiteral = .{ .value = false } };
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .BinaryExpression = .{ .left = left, .operator = .Not, .right = operand } };
+        return n;
+    }
+
+    fn makeBlockNode(this: *Parser, statements: []*ast.Node) !*ast.Node {
+        const n = try this.allocator.create(ast.Node);
+        n.* = .{ .BlockStatement = .{ .statements = statements } };
+        return n;
+    }
+    const ArrayStep = struct { done: *ast.Node, value: *ast.Node };
+
+    fn appendArrayStep(this: *Parser, record: *ast.Node, stmts: *std.ArrayList(*ast.Node), index: usize) !ArrayStep {
+        const step_name = try this.genDestTempName();
+        const step_ident = try this.makeIdentNode(step_name);
+        const next_args = try this.allocator.alloc(*ast.Node, 2);
+        next_args[0] = record;
+        next_args[1] = try this.makeIntNode(@intCast(index));
+        const next_call = try this.makeCallNode("@@destructureNext", next_args);
+        try stmts.append(this.allocator, try this.makeVarDeclNode(step_name, next_call));
+        const zero = try this.makeIntNode(0);
+        const one = try this.makeIntNode(1);
+        const done_name = try this.genDestTempName();
+        const done_ident = try this.makeIdentNode(done_name);
+        try stmts.append(this.allocator, try this.makeVarDeclNode(done_name, try this.makeIndexNode(step_ident, zero)));
+        const value_name = try this.genDestTempName();
+        const value_ident = try this.makeIdentNode(value_name);
+        try stmts.append(this.allocator, try this.makeVarDeclNode(value_name, try this.makeIndexNode(step_ident, one)));
+        return .{ .done = done_ident, .value = value_ident };
+    }
+
+    fn prepareArrayTarget(this: *Parser, target: *ast.Node, stmts: *std.ArrayList(*ast.Node)) !void {
+        switch (target.*) {
+            .Identifier => {},
+            .MemberAccess => {
+                const base_name = try this.genDestTempName();
+                const base_ident = try this.makeIdentNode(base_name);
+                const base_expr = target.MemberAccess.object;
+                try stmts.append(this.allocator, try this.makeVarDeclNode(base_name, base_expr));
+                target.MemberAccess.object = base_ident;
+            },
+            .ArrayIndex => {
+                const base_name = try this.genDestTempName();
+                const base_ident = try this.makeIdentNode(base_name);
+                const base_expr = target.ArrayIndex.array;
+                try stmts.append(this.allocator, try this.makeVarDeclNode(base_name, base_expr));
+                const key_name = try this.genDestTempName();
+                const key_ident = try this.makeIdentNode(key_name);
+                const key_expr = target.ArrayIndex.index;
+                try stmts.append(this.allocator, try this.makeVarDeclNode(key_name, key_expr));
+                target.ArrayIndex.array = base_ident;
+                target.ArrayIndex.index = key_ident;
+            },
+            else => {},
+        }
+    }
+
+    fn parseArrayPatternBody(this: *Parser, source: *ast.Node, stmts: *std.ArrayList(*ast.Node), decl_mode: bool) anyerror!void {
+        var body = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 8);
+        defer body.deinit(this.allocator);
+
+        const record_name = try this.genDestTempName();
+        const record_ident = try this.makeIdentNode(record_name);
+        const open_args = try this.allocator.alloc(*ast.Node, 2);
+        open_args[0] = source;
+        open_args[1] = try this.allocator.create(ast.Node);
+        open_args[1].* = .{ .StringLiteral = .{ .value = record_name } };
+        try stmts.append(this.allocator, try this.makeVarDeclNode(record_name, try this.makeCallNode("@@destructureOpen", open_args)));
+        var step_index: usize = 0;
+
+        while (this.current_token.type != .RBracket) {
+            if (this.current_token.type == .Comma) {
+                // An elision still advances the iterator once.
+                _ = try this.appendArrayStep(record_ident, &body, step_index);
+                step_index += 1;
+                this.nextToken();
+                continue;
+            }
+            if (this.current_token.type == .DotDotDot) {
+                this.nextToken();
+                if (this.current_token.type == .LBracket or
+                    (this.current_token.type == .LBrace and !this.isEmptyObjectMemberTarget()))
+                {
+                    const rest_name = try this.genDestTempName();
+                    const rest_ident = try this.makeIdentNode(rest_name);
+                    const rest_args = try this.allocator.alloc(*ast.Node, 2);
+                    rest_args[0] = record_ident;
+                    rest_args[1] = try this.makeIntNode(@intCast(step_index));
+                    try body.append(this.allocator, try this.makeVarDeclNode(rest_name, try this.makeCallNode("@@destructureRest", rest_args)));
+                    try this.parseDestructuredPattern(rest_ident, &body, decl_mode);
+                    while (this.current_token.type == .Comma) this.nextToken();
+                    break;
+                }
+                var rest_target: ?*ast.Node = null;
+                var rest_bind: []const u8 = "";
+                if (decl_mode) {
+                    rest_bind = this.current_token.literal;
+                    this.nextToken();
+                } else {
+                    rest_target = try this.parsePrimary();
+                    while (this.current_token.type == .Dot) rest_target = try this.parseMemberAccessOrCall(rest_target.?);
+                    while (this.current_token.type == .LBracket) rest_target = try this.parseArrayIndex(rest_target.?);
+                    try this.prepareArrayTarget(rest_target.?, &body);
+                }
+                const rest_args = try this.allocator.alloc(*ast.Node, 2);
+                rest_args[0] = record_ident;
+                rest_args[1] = try this.makeIntNode(@intCast(step_index));
+                const rest_call = try this.makeCallNode("@@destructureRest", rest_args);
+                if (rest_target) |t| {
+                    try body.append(this.allocator, try this.makeDestTargetAssign(t, rest_call));
+                } else {
+                    try body.append(this.allocator, try this.makeBindNode(rest_bind, rest_call, decl_mode));
+                }
+                while (this.current_token.type == .Comma) this.nextToken();
+                break;
+            }
+
+            const empty_object_member = this.isEmptyObjectMemberTarget();
+            if ((this.current_token.type == .LBracket or this.current_token.type == .LBrace) and !empty_object_member) {
+                var nested = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 4);
+                defer nested.deinit(this.allocator);
+                const inner_name = try this.genDestTempName();
+                const inner_ident = try this.makeIdentNode(inner_name);
+                try this.parseDestructuredPattern(inner_ident, &nested, decl_mode);
+                var nested_default: ?*ast.Node = null;
+                if (this.current_token.type == .Assign) {
+                    this.nextToken();
+                    nested_default = try this.parseExpression();
+                }
+                const step = try this.appendArrayStep(record_ident, &body, step_index);
+                step_index += 1;
+                const inner_value: *ast.Node = if (nested_default) |def| try this.makeDefaultNode(step.value, def) else step.value;
+                try body.append(this.allocator, try this.makeVarDeclNode(inner_name, inner_value));
+                for (nested.items) |s| try body.append(this.allocator, s);
+            } else {
+                var target: ?*ast.Node = null;
+                var bind_name: []const u8 = "";
+                if (decl_mode) {
+                    bind_name = this.current_token.literal;
+                    this.nextToken();
+                } else {
+                    target = try this.parsePrimary();
+                    while (this.current_token.type == .Dot) target = try this.parseMemberAccessOrCall(target.?);
+                    while (this.current_token.type == .LBracket) target = try this.parseArrayIndex(target.?);
+                }
+                var default_val: ?*ast.Node = null;
+                if (this.current_token.type == .Assign) {
+                    this.nextToken();
+                    default_val = try this.parseExpression();
+                }
+                if (target) |t| try this.prepareArrayTarget(t, &body);
+                const step = try this.appendArrayStep(record_ident, &body, step_index);
+                step_index += 1;
+                const inferred = if (decl_mode) bind_name else if (target) |t| switch (t.*) {
+                    .Identifier => |id| id.name,
+                    else => "",
+                } else "";
+                const value = if (default_val) |dv| blk: {
+                    const d = try this.makeDefaultNode(step.value, dv);
+                    d.DestructureDefault.name = inferred;
+                    break :blk d;
+                } else step.value;
+                const assignment = if (target) |t| try this.makeDestTargetAssign(t, value) else try this.makeBindNode(bind_name, value, decl_mode);
+                try body.append(this.allocator, assignment);
+            }
+
+            if (this.current_token.type == .Comma) {
+                this.nextToken();
+            } else if (this.current_token.type != .RBracket) {
+                return error.ExpectedCommaOrRBracket;
+            }
+        }
+        this.nextToken(); // consume ']'
+
+        const close_args = try this.allocator.alloc(*ast.Node, 1);
+        close_args[0] = record_ident;
+        try body.append(this.allocator, try this.makeCallNode("@@destructureClose", close_args));
+        const try_node = try this.allocator.create(ast.Node);
+        try_node.* = .{ .TryCatchFinally = .{
+            .body = try this.makeBlockNode(try body.toOwnedSlice(this.allocator)),
+            .catch_param = null,
+            .catch_body = null,
+            .finally_body = try this.makeBlockNode(try this.allocator.dupe(*ast.Node, &[_]*ast.Node{try this.makeCallNode("@@destructureClose", close_args)})),
+        } };
+        try stmts.append(this.allocator, try_node);
+    }
     /// Parse a destructuring pattern (array or object) recursively.
     /// `source` is an expression node that evaluates to the value being destructured.
     /// When `decl_mode` is true, appends VariableDeclaration nodes to `stmts`
@@ -329,192 +549,13 @@ pub const Parser = struct {
     /// (for destructuring assignments like [a, b] = expr).
     fn parseDestructuredPattern(this: *Parser, source: *ast.Node, stmts: *std.ArrayList(*ast.Node), decl_mode: bool) anyerror!void {
         const is_array = this.current_token.type == .LBracket;
-        var pattern_source = source;
+        this.destructure_depth += 1;
+        defer this.destructure_depth -= 1;
         this.nextToken(); // consume '[' or '{'
 
         if (is_array) {
-            const iter_start = stmts.items.len;
-            const iter_name = try this.genDestTempName();
-            pattern_source = try this.makeIdentNode(iter_name);
-            var has_rest = false;
-            var idx: usize = 0;
-            while (this.current_token.type != .RBracket) {
-                // Elision: skip empty slots
-                if (this.current_token.type == .Comma) {
-                    this.nextToken(); // consume ','
-                    idx += 1;
-                    continue;
-                }
-
-                // Rest element: ...restName or ...nestedPattern
-                if (this.current_token.type == .DotDotDot) {
-                    this.nextToken(); // consume '...'
-                    has_rest = true;
-
-                    // Nested destructuring rest: ...[pat] or ...{pat}
-                    if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
-                        // Create a temp for the sliced rest: _destN = source.slice(idx)
-                        const rest_temp_name = try this.genDestTempName();
-                        const rest_temp_ident = try this.makeIdentNode(rest_temp_name);
-
-                        // Build source.slice(idx) call
-                        const idx_node = try this.allocator.create(ast.Node);
-                        idx_node.* = .{ .IntegerLiteral = .{ .value = @intCast(idx) } };
-                        const slice_args = try this.allocator.alloc(*ast.Node, 1);
-                        slice_args[0] = idx_node;
-                        const slice_call = try this.allocator.create(ast.Node);
-                        slice_call.* = .{ .MethodCall = .{
-                            .object = pattern_source,
-                            .method = "slice",
-                            .arguments = slice_args,
-                        } };
-
-                        // Declare: var _destN = source.slice(idx)
-                        const rest_temp_decl = try this.allocator.create(ast.Node);
-                        rest_temp_decl.* = .{ .VariableDeclaration = .{ .name = rest_temp_name, .value = slice_call } };
-                        try stmts.append(this.allocator, rest_temp_decl);
-
-                        // Parse the nested destructuring pattern on the sliced rest
-                        try this.parseDestructuredPattern(rest_temp_ident, stmts, decl_mode);
-
-                        while (this.current_token.type == .Comma) this.nextToken();
-                        break;
-                    }
-
-                    const bind_name = this.current_token.literal;
-                    this.nextToken(); // consume name
-
-                    // Build source.slice(idx) so rest gets only remaining elements
-                    const idx_node = try this.allocator.create(ast.Node);
-                    idx_node.* = .{ .IntegerLiteral = .{ .value = @intCast(idx) } };
-                    const slice_args = try this.allocator.alloc(*ast.Node, 1);
-                    slice_args[0] = idx_node;
-                    const slice_call = try this.allocator.create(ast.Node);
-                    slice_call.* = .{ .MethodCall = .{
-                        .object = pattern_source,
-                        .method = "slice",
-                        .arguments = slice_args,
-                    } };
-
-                    const decl = try this.makeBindNode(bind_name, slice_call, decl_mode);
-                    try stmts.append(this.allocator, decl);
-
-                    while (this.current_token.type == .Comma) this.nextToken();
-                    break;
-                }
-
-                // Nested pattern: [ or { at element position
-                if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
-                    const idx_node = try this.allocator.create(ast.Node);
-                    idx_node.* = .{ .IntegerLiteral = .{ .value = @intCast(idx) } };
-
-                    // Build access: source[idx]
-                    const sub_source = try this.allocator.create(ast.Node);
-                    sub_source.* = .{ .ArrayIndex = .{ .array = pattern_source, .index = idx_node } };
-
-                    // Create a temp to hold the sub-source so we can apply
-                    // a whole-pattern default after the nested pattern is parsed.
-                    const inner_temp_name = try this.genDestTempName();
-                    const inner_temp_ident = try this.makeIdentNode(inner_temp_name);
-                    const saved_stmts_len = stmts.items.len;
-                    try this.parseDestructuredPattern(inner_temp_ident, stmts, decl_mode);
-
-                    // Handle nested whole-pattern default: [a, [b, c] = defaultArr]
-                    var nested_default: ?*ast.Node = null;
-                    if (this.current_token.type == .Assign) {
-                        this.nextToken(); // consume '='
-                        nested_default = try this.parseExpression();
-                    }
-
-                    // Build: var _destN = sub_source ?? defaultValue  (or just sub_source)
-                    const inner_value: *ast.Node = if (nested_default) |def| try this.makeDefaultNode(sub_source, def) else sub_source;
-                    const inner_decl = try this.allocator.create(ast.Node);
-                    inner_decl.* = .{ .VariableDeclaration = .{ .name = inner_temp_name, .value = inner_value } };
-                    try stmts.insert(this.allocator, saved_stmts_len, inner_decl);
-
-                    idx += 1;
-
-                    if (this.current_token.type == .Comma) {
-                        this.nextToken();
-                    } else if (this.current_token.type != .RBracket) {
-                        return error.ExpectedCommaOrRBracket;
-                    }
-                    continue;
-                }
-
-                // Regular binding or assignment target: name / obj.x / obj[k],
-                // optionally followed by a default.
-                var target: ?*ast.Node = null;
-                var bind_name: []const u8 = "";
-                if (decl_mode) {
-                    bind_name = this.current_token.literal;
-                    this.nextToken(); // consume name
-                } else {
-                    target = try this.parsePrimary();
-                    while (this.current_token.type == .Dot) {
-                        target = try this.parseMemberAccessOrCall(target.?);
-                    }
-                    while (this.current_token.type == .LBracket) {
-                        target = try this.parseArrayIndex(target.?);
-                    }
-                }
-
-                // Check for default value: name = expr
-                var default_val: ?*ast.Node = null;
-                if (this.current_token.type == .Assign) {
-                    this.nextToken();
-                    default_val = try this.parseExpression();
-                }
-
-                // Build index literal
-                const idx_node = try this.allocator.create(ast.Node);
-                idx_node.* = .{ .IntegerLiteral = .{ .value = @intCast(idx) } };
-
-                // Build access: source[idx]
-                const access = try this.allocator.create(ast.Node);
-                access.* = .{ .ArrayIndex = .{ .array = pattern_source, .index = idx_node } };
-
-                // Apply default with ??
-                const inferred_name = if (decl_mode)
-                    bind_name
-                else if (target) |t| switch (t.*) {
-                    .Identifier => |id| id.name,
-                    else => "",
-                } else "";
-                const value = if (default_val) |dv| blk: {
-                    const d = try this.makeDefaultNode(access, dv);
-                    d.DestructureDefault.name = inferred_name;
-                    break :blk d;
-                } else access;
-
-                const decl = if (target) |t|
-                    try this.makeDestTargetAssign(t, value)
-                else
-                    try this.makeBindNode(bind_name, value, decl_mode);
-                try stmts.append(this.allocator, decl);
-
-                idx += 1;
-
-                if (this.current_token.type == .Comma) {
-                    this.nextToken();
-                } else if (this.current_token.type != .RBracket) {
-                    return error.ExpectedCommaOrRBracket;
-                }
-            }
-            const count_node = try this.allocator.create(ast.Node);
-            count_node.* = .{ .IntegerLiteral = .{ .value = @intCast(idx) } };
-            const all_node = try this.allocator.create(ast.Node);
-            all_node.* = .{ .BooleanLiteral = .{ .value = has_rest } };
-            const helper_args = try this.allocator.alloc(*ast.Node, 3);
-            helper_args[0] = source;
-            helper_args[1] = count_node;
-            helper_args[2] = all_node;
-            const iter_call = try this.allocator.create(ast.Node);
-            iter_call.* = .{ .FunctionCall = .{ .name = "@@destructureToArray", .arguments = helper_args } };
-            const iter_decl = try this.allocator.create(ast.Node);
-            iter_decl.* = .{ .VariableDeclaration = .{ .name = iter_name, .value = iter_call } };
-            try stmts.insert(this.allocator, iter_start, iter_decl);
-            this.nextToken(); // consume ']'
+            try this.parseArrayPatternBody(source, stmts, decl_mode);
+            return;
         } else {
             // Object pattern: { x, y: renamed, z = 10, ...rest }
             const object_stmts_start = stmts.items.len;
@@ -616,10 +657,18 @@ pub const Parser = struct {
                         continue;
                     }
 
-                    // Rename: propName : bindName
+                    // Rename: propName : bindingName | assignmentTarget
                     if (computed_key) |key_expr| try excluded_exprs.append(this.allocator, key_expr) else try excluded.append(this.allocator, prop_name);
-                    const bind_name = this.current_token.literal;
-                    this.nextToken(); // consume binding name
+                    var target: ?*ast.Node = null;
+                    var bind_name: []const u8 = "";
+                    if (decl_mode) {
+                        bind_name = this.current_token.literal;
+                        this.nextToken(); // consume binding name
+                    } else {
+                        target = try this.parsePrimary();
+                        while (this.current_token.type == .Dot) target = try this.parseMemberAccessOrCall(target.?);
+                        while (this.current_token.type == .LBracket) target = try this.parseArrayIndex(target.?);
+                    }
 
                     var default_val: ?*ast.Node = null;
                     if (this.current_token.type == .Assign) {
@@ -627,8 +676,24 @@ pub const Parser = struct {
                         default_val = try this.parseExpression();
                     }
 
-                    const access = try this.allocator.create(ast.Node);
+                    // ToPropertyKey for the source key happens before the
+                    // target reference and before GetV.
+                    var access_key: ?*ast.Node = null;
                     if (computed_key) |key_expr| {
+                        const key_name = try this.genDestTempName();
+                        const key_ident = try this.makeIdentNode(key_name);
+                        const key_args = try this.allocator.alloc(*ast.Node, 1);
+                        key_args[0] = key_expr;
+                        try stmts.append(this.allocator, try this.makeVarDeclNode(key_name, try this.makeCallNode("@@toPropertyKey", key_args)));
+                        access_key = key_ident;
+                    }
+
+                    if (target) |t| try this.prepareArrayTarget(t, stmts);
+
+                    const access = try this.allocator.create(ast.Node);
+                    if (access_key) |key_expr| {
+                        access.* = .{ .ArrayIndex = .{ .array = source, .index = key_expr } };
+                    } else if (computed_key) |key_expr| {
                         access.* = .{ .ArrayIndex = .{ .array = source, .index = key_expr } };
                     } else if (numeric_key) |key_expr| {
                         access.* = .{ .ArrayIndex = .{ .array = source, .index = key_expr } };
@@ -636,13 +701,17 @@ pub const Parser = struct {
                         access.* = .{ .MemberAccess = .{ .object = source, .property = prop_name } };
                     }
 
+                    const inferred = if (decl_mode) bind_name else if (target) |t| switch (t.*) {
+                        .Identifier => |id| id.name,
+                        else => "",
+                    } else "";
                     const value = if (default_val) |dv| blk: {
                         const d = try this.makeDefaultNode(access, dv);
-                        d.DestructureDefault.name = bind_name;
+                        d.DestructureDefault.name = inferred;
                         break :blk d;
                     } else access;
 
-                    const decl = try this.makeBindNode(bind_name, value, decl_mode);
+                    const decl = if (target) |t| try this.makeDestTargetAssign(t, value) else try this.makeBindNode(bind_name, value, decl_mode);
                     try stmts.append(this.allocator, decl);
 
                     if (this.current_token.type == .Comma) {
@@ -820,8 +889,7 @@ pub const Parser = struct {
             return this.parseDestructuredDecl(kind);
         }
         switch (this.current_token.type) {
-            .Identifier, .Async, .From, .As, .Get, .Set, .Of, .Static,
-            .Yield, .Await => {},
+            .Identifier, .Async, .From, .As, .Get, .Set, .Of, .Static, .Yield, .Await => {},
             else => return error.ExpectedIdentifier,
         }
         const name = this.current_token.literal;
@@ -1065,48 +1133,48 @@ pub const Parser = struct {
                     meta.* = .{ .NewTargetExpression = {} };
                     base = meta;
                 } else {
-                // Parse a callee: an identifier with dotted members, or a
-                // primary expression such as `new function () {}`.
-                var callee: *ast.Node = undefined;
-                if (this.current_token.type == .Fn) {
-                    this.pending_function_expression = true;
-                    callee = try this.parseFunctionDeclaration();
-                } else if (this.current_token.type != .Identifier) {
-                    callee = try this.parsePrimary();
-                } else {
-                    if (this.current_token.type != .Identifier) {
-                        return error.ExpectedIdentifier;
-                    }
-                    const callee_name = this.current_token.literal;
-                    this.nextToken(); // consume identifier
-                    callee = try this.allocator.create(ast.Node);
-                    callee.* = .{ .Identifier = .{ .name = callee_name } };
-                    while (this.current_token.type == .Dot) {
-                        this.nextToken(); // consume '.'
+                    // Parse a callee: an identifier with dotted members, or a
+                    // primary expression such as `new function () {}`.
+                    var callee: *ast.Node = undefined;
+                    if (this.current_token.type == .Fn) {
+                        this.pending_function_expression = true;
+                        callee = try this.parseFunctionDeclaration();
+                    } else if (this.current_token.type != .Identifier) {
+                        callee = try this.parsePrimary();
+                    } else {
                         if (this.current_token.type != .Identifier) {
                             return error.ExpectedIdentifier;
                         }
-                        const property = this.current_token.literal;
-                        this.nextToken(); // consume property
-                        const member = try this.allocator.create(ast.Node);
-                        member.* = .{ .MemberAccess = .{ .object = callee, .property = property } };
-                        callee = member;
+                        const callee_name = this.current_token.literal;
+                        this.nextToken(); // consume identifier
+                        callee = try this.allocator.create(ast.Node);
+                        callee.* = .{ .Identifier = .{ .name = callee_name } };
+                        while (this.current_token.type == .Dot) {
+                            this.nextToken(); // consume '.'
+                            if (this.current_token.type != .Identifier) {
+                                return error.ExpectedIdentifier;
+                            }
+                            const property = this.current_token.literal;
+                            this.nextToken(); // consume property
+                            const member = try this.allocator.create(ast.Node);
+                            member.* = .{ .MemberAccess = .{ .object = callee, .property = property } };
+                            callee = member;
+                        }
                     }
-                }
-                var arguments: []*ast.Node = &.{};
-                if (this.current_token.type == .LParen) {
-                    this.nextToken(); // consume '('
-                    var args = try this.parseCallArguments();
-                    defer args.deinit(this.allocator);
-                    arguments = try args.toOwnedSlice(this.allocator);
-                    this.nextToken(); // consume ')'
-                }
-                const node = try this.allocator.create(ast.Node);
-                node.* = .{ .NewExpression = .{
-                    .callee = callee,
-                    .arguments = arguments,
-                } };
-                base = node;
+                    var arguments: []*ast.Node = &.{};
+                    if (this.current_token.type == .LParen) {
+                        this.nextToken(); // consume '('
+                        var args = try this.parseCallArguments();
+                        defer args.deinit(this.allocator);
+                        arguments = try args.toOwnedSlice(this.allocator);
+                        this.nextToken(); // consume ')'
+                    }
+                    const node = try this.allocator.create(ast.Node);
+                    node.* = .{ .NewExpression = .{
+                        .callee = callee,
+                        .arguments = arguments,
+                    } };
+                    base = node;
                 }
             },
             .LParen => {
@@ -2544,7 +2612,8 @@ pub const Parser = struct {
             // Plain identifier parameter
             else if (this.current_token.type == .Identifier or this.current_token.type == .Fn or
                 this.current_token.type == .Yield or this.current_token.type == .Await or
-                this.current_token.type == .Async) {
+                this.current_token.type == .Async)
+            {
                 try parameters.append(this.allocator, this.current_token.literal);
                 this.nextToken(); // consume parameter name
                 if (this.current_token.type == .Assign) {
@@ -3113,6 +3182,7 @@ pub const Parser = struct {
         node.* = .{ .YieldExpression = .{
             .value = value,
             .is_star = is_star,
+            .in_pattern = this.destructure_depth > 0,
         } };
         return node;
     }
@@ -3413,6 +3483,19 @@ pub const Parser = struct {
     fn nextToken(this: *Parser) void {
         this.current_token = this.peek_token;
         this.peek_token = this.lexer.nextToken();
+    }
+
+    fn peekAfterPeek(this: *Parser) Token {
+        var copy = this.lexer.*;
+        return copy.nextToken();
+    }
+
+    /// `{}[key]` and `{}.key` are member targets, not an empty object
+    /// destructuring pattern followed by invalid syntax.
+    fn isEmptyObjectMemberTarget(this: *Parser) bool {
+        if (this.current_token.type != .LBrace or this.peek_token.type != .RBrace) return false;
+        const after = this.peekAfterPeek();
+        return after.type == .LBracket or after.type == .Dot;
     }
 };
 

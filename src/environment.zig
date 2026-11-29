@@ -2,6 +2,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const builtins = @import("./builtins/builtins.zig");
 const builtinsTypes = @import("./types/types.zig");
+const proxyMod = @import("./builtins/proxy.zig");
 
 pub const Io = std.Io;
 pub const DEBUG_OPTIMIZATION = false;
@@ -127,6 +128,8 @@ pub const Environment = struct {
     global_this: ?*ast.ObjectValue = null,
     /// Active `with (obj)` environment object, if this scope is one.
     with_object: ?*ast.ObjectValue = null,
+    /// Evaluator hook used to run Proxy `has` traps during `with` lookup.
+    with_has: ?*const fn (*Environment, *ast.ObjectValue, []const u8) bool = null,
     /// Builtin members removed by `delete` (e.g. JSON.stringify). Global
     /// builtins are represented lazily, so remember the removal on the root.
     deleted_builtin_properties: std.StringHashMapUnmanaged(void) = .{},
@@ -154,6 +157,15 @@ pub const Environment = struct {
     yield_hit: bool = false,
     yield_value: ast.Value = .{ .void = {} },
     yield_caught_by_loop: bool = false,
+    /// Suspended destructuring state for generators. Kept inline so the
+    /// generator environment needs no extra allocation or teardown.
+    pattern_yield_sent: [8]ast.Value = undefined,
+    pattern_yield_sent_len: usize = 0,
+    pattern_yield_ordinal: usize = 0,
+    pattern_yield_suspended: bool = false,
+    pattern_records: [16]?*ast.ObjectValue = undefined,
+    pattern_record_keys: [16]?[]const u8 = undefined,
+    pattern_record_count: usize = 0,
     yield_star_gen: ?*ast.GeneratorObject = null,
     yield_star_array: ?*ast.ArrayObject = null,
     yield_star_index: usize = 0,
@@ -278,7 +290,7 @@ pub const Environment = struct {
     /// other callable falls back to the caller environment.
     pub fn callableScope(fn_val: ast.Value, fallback: *Environment) *Environment {
         return switch (fn_val) {
-            .closure => |cl| @alignCast(@ptrCast(cl.env)),
+            .closure => |cl| @ptrCast(@alignCast(cl.env)),
             else => fallback,
         };
     }
@@ -506,6 +518,15 @@ pub const Environment = struct {
         return null;
     }
 
+    /// Nearest environment that owns generator execution state.
+    pub fn generatorEnv(self: *Environment) *Environment {
+        var e = self;
+        while (true) {
+            if (e.is_generator) return e;
+            e = e.outer orelse return self;
+        }
+    }
+
     pub fn hasBinding(self: *Environment, name: []const u8) bool {
         if (self.get(name) != null) return true;
         if (self.getFunction(name) != null) return true;
@@ -725,7 +746,7 @@ pub const Environment = struct {
             while (self.generators.pop()) |gen| {
                 if (@hasField(@TypeOf(gen.*), "gen_env")) {
                     if (gen.gen_env) |env_ptr| {
-                        const env: *Environment = @alignCast(@ptrCast(env_ptr));
+                        const env: *Environment = @ptrCast(@alignCast(env_ptr));
                         env.deinit();
                         gen.allocator.destroy(env);
                     }
@@ -908,8 +929,22 @@ pub const Environment = struct {
 
     pub fn get(self: *Environment, name: []const u8) ?ast.Value {
         if (self.with_object) |obj| {
-            if (obj.properties.get(name)) |value| {
-                if (!withUnscopablesBlock(obj, name)) return value;
+            // Compiler-generated destructuring temporaries are not visible to
+            // user code and must not trigger Proxy `has` traps.
+            const internal = std.mem.startsWith(u8, name, "@@");
+            const has = if (internal) false else if (self.with_has) |hook| hook(self, obj, name) else obj.properties.contains(name);
+            if (has and !withUnscopablesBlock(obj, name)) {
+                if (obj.properties.get(name)) |value| return value;
+                // A Proxy wrapper stores no own properties; its target does.
+                if (proxyMod.getTarget(.{ .js_object = obj })) |target| {
+                    if (target == .js_object) {
+                        var cur: ?*ast.ObjectValue = target.js_object;
+                        while (cur) |o| {
+                            if (o.properties.get(name)) |value| return value;
+                            cur = o.prototype;
+                        }
+                    }
+                }
             }
         }
         if (self.values.get(name)) |value| {
@@ -945,6 +980,12 @@ pub const Environment = struct {
 
     pub fn findEnv(self: *Environment, name: []const u8) ?*Environment {
         if (self.values.contains(name)) {
+            return self;
+        }
+        // Function declarations are stored in the function table rather than
+        // the value table. Their name is still a mutable binding, so resolve
+        // it here before falling back to the enclosing scope.
+        if (self.functions.contains(name)) {
             return self;
         }
         if (self.outer) |outer| {

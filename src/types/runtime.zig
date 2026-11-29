@@ -43,59 +43,59 @@ pub const ArrayObject = struct {
 };
 
 pub const ObjectValue = struct {
-     allocator: std.mem.Allocator,
-     properties: StringHashMap,
+    allocator: std.mem.Allocator,
+    properties: StringHashMap,
 
-     /// Back-pointer to this object's prototype (the next link in the
-     /// chain). Used by getPropChain / lookupInChain to follow the
-     /// prototype chain during property lookup and method dispatch.
-     /// `null` means this object has no prototype (e.g. Object.create(null),
-     /// or the chain terminal at Object.prototype).
-     prototype: ?*ObjectValue = null,
+    /// Back-pointer to this object's prototype (the next link in the
+    /// chain). Used by getPropChain / lookupInChain to follow the
+    /// prototype chain during property lookup and method dispatch.
+    /// `null` means this object has no prototype (e.g. Object.create(null),
+    /// or the chain terminal at Object.prototype).
+    prototype: ?*ObjectValue = null,
 
-     /// Object integrity state used by Object.freeze/seal/preventExtensions.
-     /// Lou does not yet block writes to frozen objects; the flags power the
-     /// introspection helpers (isFrozen/isSealed/isExtensible).
-     extensible: bool = true,
-     sealed: bool = false,
-     frozen: bool = false,
+    /// Object integrity state used by Object.freeze/seal/preventExtensions.
+    /// Lou does not yet block writes to frozen objects; the flags power the
+    /// introspection helpers (isFrozen/isSealed/isExtensible).
+    extensible: bool = true,
+    sealed: bool = false,
+    frozen: bool = false,
 
-     /// Per-property attributes set by Object.defineProperty. Properties
-     /// inserted through normal assignment do not need an entry: callers
-     /// treat a missing entry as the ES default (all attributes true).
-     descriptors: std.StringArrayHashMapUnmanaged(PropertyDescriptor) = .{},
+    /// Per-property attributes set by Object.defineProperty. Properties
+    /// inserted through normal assignment do not need an entry: callers
+    /// treat a missing entry as the ES default (all attributes true).
+    descriptors: std.StringArrayHashMapUnmanaged(PropertyDescriptor) = .{},
 
-     pub const PropertyDescriptor = struct {
-         writable: bool = true,
-         enumerable: bool = true,
-         configurable: bool = true,
+    pub const PropertyDescriptor = struct {
+        writable: bool = true,
+        enumerable: bool = true,
+        configurable: bool = true,
 
-         pub const default: PropertyDescriptor = .{};
-     };
+        pub const default: PropertyDescriptor = .{};
+    };
 
-     pub const StringHashMap = struct {
-         map: std.StringArrayHashMapUnmanaged(Value),
-         allocator: std.mem.Allocator,
+    pub const StringHashMap = struct {
+        map: std.StringArrayHashMapUnmanaged(Value),
+        allocator: std.mem.Allocator,
 
-         pub fn init(allocator: std.mem.Allocator) StringHashMap {
-             return .{ .map = .{}, .allocator = allocator };
-         }
+        pub fn init(allocator: std.mem.Allocator) StringHashMap {
+            return .{ .map = .{}, .allocator = allocator };
+        }
 
-         pub fn deinit(self: *StringHashMap) void {
-             self.map.deinit(self.allocator);
-         }
+        pub fn deinit(self: *StringHashMap) void {
+            self.map.deinit(self.allocator);
+        }
 
-         pub fn get(self: *const StringHashMap, key: []const u8) ?Value {
-             return self.map.get(key);
-         }
+        pub fn get(self: *const StringHashMap, key: []const u8) ?Value {
+            return self.map.get(key);
+        }
 
-         pub fn put(self: *StringHashMap, key: []const u8, value: Value) !void {
-             try self.map.put(self.allocator, key, value);
-         }
+        pub fn put(self: *StringHashMap, key: []const u8, value: Value) !void {
+            try self.map.put(self.allocator, key, value);
+        }
 
-         pub fn contains(self: *const StringHashMap, key: []const u8) bool {
-             return self.map.contains(key);
-         }
+        pub fn contains(self: *const StringHashMap, key: []const u8) bool {
+            return self.map.contains(key);
+        }
 
         pub fn remove(self: *StringHashMap, key: []const u8) bool {
             const had = self.map.contains(key);
@@ -103,119 +103,119 @@ pub const ObjectValue = struct {
             return had;
         }
 
-         pub fn iterator(self: *const StringHashMap) std.StringArrayHashMapUnmanaged(Value).Iterator {
-             return self.map.iterator();
-         }
-     };
+        pub fn iterator(self: *const StringHashMap) std.StringArrayHashMapUnmanaged(Value).Iterator {
+            return self.map.iterator();
+        }
+    };
 
-     pub fn init(allocator: std.mem.Allocator) !*ObjectValue {
-         return initWithProto(allocator, null);
-     }
+    pub fn init(allocator: std.mem.Allocator) !*ObjectValue {
+        return initWithProto(allocator, null);
+    }
 
-     /// Init an ObjectValue with an optional prototype link. Pass null
-     /// for an object with no prototype (e.g. Object.create(null)).
-     pub fn initWithProto(allocator: std.mem.Allocator, proto: ?*ObjectValue) !*ObjectValue {
-         const obj = try allocator.create(ObjectValue);
-         obj.* = .{ .allocator = allocator, .properties = StringHashMap.init(allocator), .prototype = proto };
-         return obj;
-     }
+    /// Init an ObjectValue with an optional prototype link. Pass null
+    /// for an object with no prototype (e.g. Object.create(null)).
+    pub fn initWithProto(allocator: std.mem.Allocator, proto: ?*ObjectValue) !*ObjectValue {
+        const obj = try allocator.create(ObjectValue);
+        obj.* = .{ .allocator = allocator, .properties = StringHashMap.init(allocator), .prototype = proto };
+        return obj;
+    }
 
-     pub fn deinit(this: *ObjectValue) void {
-         this.properties.deinit();
-         this.descriptors.deinit(this.allocator);
-         this.allocator.destroy(this);
-     }
+    pub fn deinit(this: *ObjectValue) void {
+        this.properties.deinit();
+        this.descriptors.deinit(this.allocator);
+        this.allocator.destroy(this);
+    }
 
-     /// Attributes for an own property. A missing entry means the
-     /// property was created by assignment and still has the ES defaults.
-     pub fn descriptorOf(this: *const ObjectValue, key: []const u8) PropertyDescriptor {
-         if (this.descriptors.get(key)) |desc| return desc;
-         if (this.frozen) return .{ .writable = false, .enumerable = true, .configurable = false };
-         if (this.sealed) return .{ .writable = true, .enumerable = true, .configurable = false };
-         return .{};
-     }
+    /// Attributes for an own property. A missing entry means the
+    /// property was created by assignment and still has the ES defaults.
+    pub fn descriptorOf(this: *const ObjectValue, key: []const u8) PropertyDescriptor {
+        if (this.descriptors.get(key)) |desc| return desc;
+        if (this.frozen) return .{ .writable = false, .enumerable = true, .configurable = false };
+        if (this.sealed) return .{ .writable = true, .enumerable = true, .configurable = false };
+        return .{};
+    }
 
-     pub fn setDescriptor(this: *ObjectValue, key: []const u8, desc: PropertyDescriptor) !void {
-         try this.descriptors.put(this.allocator, key, desc);
-     }
+    pub fn setDescriptor(this: *ObjectValue, key: []const u8, desc: PropertyDescriptor) !void {
+        try this.descriptors.put(this.allocator, key, desc);
+    }
 
-     pub fn removeDescriptor(this: *ObjectValue, key: []const u8) void {
-         _ = this.descriptors.swapRemove(key);
-     }
+    pub fn removeDescriptor(this: *ObjectValue, key: []const u8) void {
+        _ = this.descriptors.swapRemove(key);
+    }
 
-     /// Returns keys in ES for-in enumeration order:
-     /// 1. Integer indices (parseable as non-negative integer) in ascending numeric order
-     /// 2. String keys in insertion order (skipping @@-prefixed internal keys)
-     /// The result is an ArrayObject whose elements are .string Values (the key names).
-     pub fn getForInKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
-         return this.collectKeys(env_allocator, arrays, true);
-     }
+    /// Returns keys in ES for-in enumeration order:
+    /// 1. Integer indices (parseable as non-negative integer) in ascending numeric order
+    /// 2. String keys in insertion order (skipping @@-prefixed internal keys)
+    /// The result is an ArrayObject whose elements are .string Values (the key names).
+    pub fn getForInKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
+        return this.collectKeys(env_allocator, arrays, true);
+    }
 
-     /// Own keys including non-enumerable properties, used by
-     /// `Object.getOwnPropertyNames` and `Reflect.ownKeys`.
-     pub fn getOwnKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
-         return this.collectKeys(env_allocator, arrays, false);
-     }
+    /// Own keys including non-enumerable properties, used by
+    /// `Object.getOwnPropertyNames` and `Reflect.ownKeys`.
+    pub fn getOwnKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject)) !*ArrayObject {
+        return this.collectKeys(env_allocator, arrays, false);
+    }
 
-     fn collectKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject), only_enumerable: bool) !*ArrayObject {
-         const keys_arr = try ArrayObject.init(env_allocator);
-         errdefer keys_arr.deinit();
+    fn collectKeys(this: *ObjectValue, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject), only_enumerable: bool) !*ArrayObject {
+        const keys_arr = try ArrayObject.init(env_allocator);
+        errdefer keys_arr.deinit();
 
-         var int_keys = try std.ArrayList(struct { key: []const u8, num: usize }).initCapacity(env_allocator, 0);
-         defer int_keys.deinit(env_allocator);
-         var str_keys = try std.ArrayList([]const u8).initCapacity(env_allocator, 0);
-         defer str_keys.deinit(env_allocator);
+        var int_keys = try std.ArrayList(struct { key: []const u8, num: usize }).initCapacity(env_allocator, 0);
+        defer int_keys.deinit(env_allocator);
+        var str_keys = try std.ArrayList([]const u8).initCapacity(env_allocator, 0);
+        defer str_keys.deinit(env_allocator);
 
-         var it = this.properties.iterator();
-         while (it.next()) |entry| {
-             const key = entry.key_ptr.*;
-             // Skip internal @@-prefixed keys
-             if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
-             if (only_enumerable and !this.descriptorOf(key).enumerable) continue;
-             // Try parse as non-negative integer index.
-             // Must be canonical (no leading zeros except "0" itself)
-             // per ES 7.3.23 - only canonical numeric strings are array indices.
-             if (std.fmt.parseInt(usize, key, 10)) |num| {
-                 var buf: [32]u8 = undefined;
-                 const canonical = std.fmt.bufPrint(&buf, "{d}", .{num}) catch "_";
-                 // ECMAScript array indices are < 2^32 - 1, so 4294967295
-                  // and larger are plain string keys, not integer keys.
-                  if (num < 4294967295 and std.mem.eql(u8, key, canonical)) {
-                     try int_keys.append(env_allocator, .{ .key = key, .num = num });
-                 } else {
-                     try str_keys.append(env_allocator, key);
-                 }
-             } else |_| {
-                 try str_keys.append(env_allocator, key);
-             }
-         }
+        var it = this.properties.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            // Skip internal @@-prefixed keys
+            if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+            if (only_enumerable and !this.descriptorOf(key).enumerable) continue;
+            // Try parse as non-negative integer index.
+            // Must be canonical (no leading zeros except "0" itself)
+            // per ES 7.3.23 - only canonical numeric strings are array indices.
+            if (std.fmt.parseInt(usize, key, 10)) |num| {
+                var buf: [32]u8 = undefined;
+                const canonical = std.fmt.bufPrint(&buf, "{d}", .{num}) catch "_";
+                // ECMAScript array indices are < 2^32 - 1, so 4294967295
+                // and larger are plain string keys, not integer keys.
+                if (num < 4294967295 and std.mem.eql(u8, key, canonical)) {
+                    try int_keys.append(env_allocator, .{ .key = key, .num = num });
+                } else {
+                    try str_keys.append(env_allocator, key);
+                }
+            } else |_| {
+                try str_keys.append(env_allocator, key);
+            }
+        }
 
-         // Sort integer keys by numeric value ascending
-         std.mem.sort(
-             @TypeOf(int_keys.items[0]),
-             int_keys.items,
-             {},
-             struct {
-                 fn lt(_: void, a: @TypeOf(int_keys.items[0]), b: @TypeOf(int_keys.items[0])) bool {
-                     return a.num < b.num;
-                 }
-             }.lt,
-         );
+        // Sort integer keys by numeric value ascending
+        std.mem.sort(
+            @TypeOf(int_keys.items[0]),
+            int_keys.items,
+            {},
+            struct {
+                fn lt(_: void, a: @TypeOf(int_keys.items[0]), b: @TypeOf(int_keys.items[0])) bool {
+                    return a.num < b.num;
+                }
+            }.lt,
+        );
 
-         // Append integer keys first (already sorted ascending)
-         for (int_keys.items) |ik| {
-             try keys_arr.elements.append(env_allocator, .{ .string = ik.key });
-         }
+        // Append integer keys first (already sorted ascending)
+        for (int_keys.items) |ik| {
+            try keys_arr.elements.append(env_allocator, .{ .string = ik.key });
+        }
 
-         // Append string keys in insertion order
-         for (str_keys.items) |sk| {
-             try keys_arr.elements.append(env_allocator, .{ .string = sk });
-         }
+        // Append string keys in insertion order
+        for (str_keys.items) |sk| {
+            try keys_arr.elements.append(env_allocator, .{ .string = sk });
+        }
 
-         try arrays.append(env_allocator, keys_arr);
-         return keys_arr;
-     }
- };
+        try arrays.append(env_allocator, keys_arr);
+        return keys_arr;
+    }
+};
 
 /// A closure: a function (AST node) coupled with the environment it was
 /// defined in (its lexical scope). Used when a function is defined inside
@@ -233,7 +233,7 @@ pub const ClosureValue = struct {
         const obj = try allocator.create(ClosureValue);
         obj.* = .{ .func_node = func_node, .env = env, .allocator = allocator };
         // Take shared ownership of the captured environment.
-        const e: *@import("../environment.zig").Environment = @alignCast(@ptrCast(env));
+        const e: *@import("../environment.zig").Environment = @ptrCast(@alignCast(env));
         e.retain();
         // Track in the root environment's global closures list so the
         // closure is freed at program exit even if never stored in a
@@ -243,7 +243,7 @@ pub const ClosureValue = struct {
     }
 
     pub fn deinit(this: *ClosureValue) void {
-        const e: *@import("../environment.zig").Environment = @alignCast(@ptrCast(this.env));
+        const e: *@import("../environment.zig").Environment = @ptrCast(@alignCast(this.env));
         e.release();
         this.allocator.destroy(this);
     }
@@ -285,25 +285,48 @@ pub const ArrayIterator = struct {
         if (this.index >= this.source.elements.items.len) {
             result.properties.put("value", .{ .void = {} }) catch {};
             result.properties.put("done", .{ .boolean = true }) catch {};
-            objects.append(allocator, result) catch { result.deinit(); return .{ .void = {} }; };
+            objects.append(allocator, result) catch {
+                result.deinit();
+                return .{ .void = {} };
+            };
             return .{ .js_object = result };
         }
 
         const element: Value = if (this.source.elements.items[this.index] == .hole) Value{ .void = {} } else this.source.elements.items[this.index];
 
         if (this.value_mode) {
-            result.properties.put("value", element) catch { return .{ .void = {} }; };
+            result.properties.put("value", element) catch {
+                return .{ .void = {} };
+            };
         } else if (this.key_mode) {
-            result.properties.put("value", .{ .integer = @intCast(this.index) }) catch { return .{ .void = {} }; };
+            result.properties.put("value", .{ .integer = @intCast(this.index) }) catch {
+                return .{ .void = {} };
+            };
         } else {
             var pair = ArrayObject.init(allocator) catch return .{ .void = {} };
-            pair.elements.append(allocator, .{ .integer = @intCast(this.index) }) catch { pair.deinit(); return .{ .void = {} }; };
-            pair.elements.append(allocator, element) catch { pair.deinit(); return .{ .void = {} }; };
-            arrays.append(allocator, pair) catch { pair.deinit(); return .{ .void = {} }; };
-            result.properties.put("value", .{ .array = pair }) catch { return .{ .void = {} }; };
+            pair.elements.append(allocator, .{ .integer = @intCast(this.index) }) catch {
+                pair.deinit();
+                return .{ .void = {} };
+            };
+            pair.elements.append(allocator, element) catch {
+                pair.deinit();
+                return .{ .void = {} };
+            };
+            arrays.append(allocator, pair) catch {
+                pair.deinit();
+                return .{ .void = {} };
+            };
+            result.properties.put("value", .{ .array = pair }) catch {
+                return .{ .void = {} };
+            };
         }
-        result.properties.put("done", .{ .boolean = false }) catch { return .{ .void = {} }; };
-        objects.append(allocator, result) catch { result.deinit(); return .{ .void = {} }; };
+        result.properties.put("done", .{ .boolean = false }) catch {
+            return .{ .void = {} };
+        };
+        objects.append(allocator, result) catch {
+            result.deinit();
+            return .{ .void = {} };
+        };
 
         this.index += 1;
         return .{ .js_object = result };
@@ -533,6 +556,8 @@ pub const GeneratorObject = struct {
     ip: usize, // Instruction pointer (index into body statements)
     done: bool,
     is_async: bool = false,
+    /// Value supplied to the pending `.next(value)` call, if any.
+    sent: ?Value = null,
 
     pub fn init(allocator: std.mem.Allocator, func_node: *AstNode, params: []const []const u8) !*GeneratorObject {
         const obj = try allocator.create(GeneratorObject);
@@ -762,4 +787,3 @@ test "getOwnKeys includes non-enumerable properties, getForInKeys skips them" {
     try std.testing.expectEqualStrings("visible", own.elements.items[0].string);
     try std.testing.expectEqualStrings("hidden", own.elements.items[1].string);
 }
-

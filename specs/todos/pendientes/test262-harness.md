@@ -13,7 +13,7 @@ de CI más amplia y estable.
 ## Baseline
 
 - `tests/compat/`: 126 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,169 tests.
+- `zig test`: 1,174 tests.
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
 - Primer baseline real (`language/expressions`, 50 tests):
   `PASS=50 FAIL=0 SKIP=0 CRASH=0`.
@@ -22,8 +22,9 @@ de CI más amplia y estable.
 - Suite `language/expressions/function` completa:
   `PASS=264 FAIL=0 SKIP=0 CRASH=0`.
 - Suite `language/expressions/assignment`:
-  `PASS=445 FAIL=40 SKIP=0 CRASH=0`; pendiente IteratorClose y `yield`
-  dentro de patrones de destructuring.
+  `PASS=485 FAIL=0 SKIP=0 CRASH=0`; IteratorClose y `yield` dentro de
+  patrones de destructuring cubiertos (incluye reanudación y cierre de
+  generadores).
 
 ## Quick verify (estado actual)
 

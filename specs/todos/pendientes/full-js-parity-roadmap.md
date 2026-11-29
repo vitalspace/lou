@@ -13,13 +13,13 @@ mida el progreso.
 ## Baseline actual
 
 - **126** fixtures de compatibilidad (`tests/compat/`).
-- **1,169** tests Zig, 0 skipped.
+- **1,174** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **50 PASS / 0 FAIL / 0 CRASH**.
 - Suite completa `language/expressions/array`: **52 PASS / 0 FAIL**.
 - Suite completa `language/expressions/function`: **264 PASS / 0 FAIL**.
-- Suite `language/expressions/assignment` (485 tests): **445 PASS / 40 FAIL**.
-  Los fallos restantes son cierres de iteradores y `yield` dentro de patrones.
+- Suite `language/expressions/assignment` (485 tests): **485 PASS / 0 FAIL**.
+  IteratorClose y `yield` dentro de patrones de destructuring están cubiertos.
 - Prototipos observables, descriptores, `instanceof` de usuario, `Function`,
   `new.target`, `Symbol` y `arguments` implementados; faltan los métodos
   genéricos de los prototipos de typed arrays.
