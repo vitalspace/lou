@@ -1078,8 +1078,7 @@ pub const Compiler = struct {
                     } else {
                         if (b.left.* == .Identifier and !b.parenthesized_lhs) {
                             switch (b.right.*) {
-                                .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration, .ClassExpression =>
-                                    self.inferFnName(b.right, b.left.Identifier.name),
+                                .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration, .ClassExpression => self.inferFnName(b.right, b.left.Identifier.name),
                                 else => {},
                             }
                         }
@@ -1267,8 +1266,7 @@ pub const Compiler = struct {
                         self.c.op(.dup);
                         if (prop.kind == .init and prop.key_expr == null) {
                             switch (prop.value.*) {
-                                .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration, .ClassExpression =>
-                                    self.inferFnName(prop.value, prop.key),
+                                .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration, .ClassExpression => self.inferFnName(prop.value, prop.key),
                                 else => {},
                             }
                         }
@@ -1508,6 +1506,7 @@ pub const VM = struct {
         try stub.properties.put("@@callable", .{ .boolean = true });
         try stub.properties.put("@@builtin", .{ .string = builtin_name });
         try stub.properties.put("@@method", .{ .string = method_name });
+        try stub.properties.put("@@static", .{ .boolean = true });
         return .{ .js_object = stub };
     }
 
@@ -1722,12 +1721,12 @@ pub const VM = struct {
             if (this_val == .js_object) return .{ .boolean = this_val.js_object.properties.contains(key) };
             if (this_val == .function or this_val == .closure) {
                 const fn_node: *ast.Node = switch (this_val) {
-                    .function => @alignCast(@ptrCast(this_val.function)),
-                    .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                    .function => @ptrCast(@alignCast(this_val.function)),
+                    .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                     else => unreachable,
                 };
                 if (env.isFunctionPropertyDeleted(fn_node, key)) return .{ .boolean = false };
-            if (env.getFunctionProperty(fn_node, key) != null) return .{ .boolean = true };
+                if (env.getFunctionProperty(fn_node, key) != null) return .{ .boolean = true };
                 if (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "length")) return .{ .boolean = true };
                 if (std.mem.eql(u8, key, "prototype") and fn_node.* == .FunctionDeclaration) return .{ .boolean = true };
                 return .{ .boolean = false };
@@ -2312,8 +2311,8 @@ pub const VM = struct {
                         }
                     } else if (arr == .function or arr == .closure) {
                         const fn_node: *ast.Node = switch (arr) {
-                            .function => @alignCast(@ptrCast(arr.function)),
-                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            .function => @ptrCast(@alignCast(arr.function)),
+                            .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                             else => unreachable,
                         };
                         var owned_key: ?[]const u8 = null;
@@ -2357,8 +2356,7 @@ pub const VM = struct {
                         } else {
                             self.push(.{ .void = {} });
                         }
-                    } else {
-                    }
+                    } else {}
                 },
                 .get_prop => {
                     const ci = self.readU16();
@@ -2429,8 +2427,8 @@ pub const VM = struct {
                         }
                     } else if (obj == .function or obj == .closure) {
                         const fn_node: *ast.Node = switch (obj) {
-                            .function => @alignCast(@ptrCast(obj.function)),
-                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            .function => @ptrCast(@alignCast(obj.function)),
+                            .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                             else => unreachable,
                         };
                         if (self.env.getFunctionProperty(fn_node, p)) |own| {
@@ -2457,7 +2455,7 @@ pub const VM = struct {
                             self.push(.{ .string = bObjPtr.name });
                         } else if (std.mem.eql(u8, p, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
                             self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
-                        } else if (bObjPtr.getMethod(p) != null) {
+                        } else if (bObjPtr.getStaticMethod(p) != null) {
                             const stub = try self.createBuiltinMethodStub(bObjPtr.name, p);
                             self.push(stub);
                         } else if (bObjPtr.getProperty(p)) |prop_val| {
@@ -2488,8 +2486,8 @@ pub const VM = struct {
                     const obj = self.pop();
                     if (obj == .function or obj == .closure) {
                         const fn_node: *ast.Node = switch (obj) {
-                            .function => @alignCast(@ptrCast(obj.function)),
-                            .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                            .function => @ptrCast(@alignCast(obj.function)),
+                            .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                             else => unreachable,
                         };
                         if (!std.mem.eql(u8, p, "name") and !std.mem.eql(u8, p, "length")) {
@@ -2681,7 +2679,7 @@ pub const VM = struct {
                             }
                         } else if (obj == .object) {
                             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
-                            const md = bObjPtr.getMethod(m) orelse {
+                            const md = bObjPtr.getStaticMethod(m) orelse {
                                 if (bObjPtr.getProperty(m)) |prop_val| {
                                     if (!runtime.isCallable(prop_val)) {
                                         try self.throwTypeError(m);
@@ -2950,8 +2948,8 @@ pub const VM = struct {
                             }
                         } else if (obj == .function or obj == .closure) {
                             const fn_node: *ast.Node = switch (obj) {
-                                .function => @alignCast(@ptrCast(obj.function)),
-                                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                .function => @ptrCast(@alignCast(obj.function)),
+                                .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                                 else => unreachable,
                             };
                             if (self.env.getFunctionProperty(fn_node, m)) |own| {
@@ -3291,8 +3289,8 @@ pub const VM = struct {
                             }
                         } else if (obj == .function or obj == .closure) {
                             const fn_node: *ast.Node = switch (obj) {
-                                .function => @alignCast(@ptrCast(obj.function)),
-                                .closure => |cl| @alignCast(@ptrCast(cl.func_node)),
+                                .function => @ptrCast(@alignCast(obj.function)),
+                                .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                                 else => unreachable,
                             };
                             if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {

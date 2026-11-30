@@ -33,6 +33,10 @@ pub const BuiltinObjectImpl = struct {
     name: []const u8,
     methods: []const BuiltinMethod,
     properties: []const BuiltinProperty = &.{},
+    /// Static constructor methods (`Array.of`, `String.raw`, `Promise.try`).
+    /// These are reachable through the constructor object only; unlike
+    /// `methods`, they are not installed on the prototype.
+    statics: []const BuiltinMethod = &.{},
 
     pub fn getMethod(self: *const BuiltinObjectImpl, method_name: []const u8) ?BuiltinFn {
         for (self.methods) |method| {
@@ -41,6 +45,17 @@ pub const BuiltinObjectImpl = struct {
             }
         }
         return null;
+    }
+
+    /// Resolve a property on the constructor object. Static slots win over
+    /// legacy instance slots so migrated methods behave as statics first.
+    pub fn getStaticMethod(self: *const BuiltinObjectImpl, method_name: []const u8) ?BuiltinFn {
+        for (self.statics) |method| {
+            if (std.mem.eql(u8, method.name, method_name)) {
+                return method.func;
+            }
+        }
+        return self.getMethod(method_name);
     }
 
     pub fn getProperty(self: *const BuiltinObjectImpl, prop_name: []const u8) ?Value {
@@ -52,5 +67,3 @@ pub const BuiltinObjectImpl = struct {
         return null;
     }
 };
-
-

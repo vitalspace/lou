@@ -2,6 +2,7 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const Operations = @import("operations.zig");
 
 fn getSet(args: []Types.Value) ?Types.Value {
     if (args.len == 0) return null;
@@ -19,30 +20,10 @@ fn getValues(obj: Types.Value) ?*Ast.ArrayObject {
     return null;
 }
 
+const set_utils = @import("set_utils.zig");
+
 fn valuesEqual(a: Types.Value, b: Types.Value) bool {
-    return switch (a) {
-        .integer => |ai| switch (b) {
-            .integer => |bi| ai == bi,
-            .float => |bf| @as(f64, @floatFromInt(ai)) == bf,
-            else => false,
-        },
-        .float => |af| switch (b) {
-            .float => |bf| af == bf,
-            .integer => |bi| af == @as(f64, @floatFromInt(bi)),
-            else => false,
-        },
-        .string => |as_| switch (b) {
-            .string => |bs| std.mem.eql(u8, as_, bs),
-            else => false,
-        },
-        .boolean => |ab| switch (b) {
-            .boolean => |bb| ab == bb,
-            else => false,
-        },
-        .void => b == .void,
-        .null => b == .null,
-        else => false,
-    };
+    return set_utils.valuesEqual(a, b);
 }
 
 pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -81,7 +62,16 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
                 }
             }
         } else if (source == .js_object) {
-            if (source.js_object.properties.get("length")) |len_val| {
+            const source_type = source.js_object.properties.get("@@type");
+            if (source_type != null and source_type.? == .string and std.mem.eql(u8, source_type.?.string, "Set")) {
+                if (source.js_object.properties.get("values")) |vals| {
+                    if (vals == .array) {
+                        for (vals.array.elements.items) |elem| {
+                            if (!set_utils.hasValue(values_arr, elem)) values_arr.elements.append(env.allocator, elem) catch {};
+                        }
+                    }
+                }
+            } else if (source.js_object.properties.get("length")) |len_val| {
                 const len: usize = switch (len_val) {
                     .integer => |n| @intCast(@max(0, n)),
                     .float => |n| @intCast(@max(0, @as(i64, @intFromFloat(n)))),
@@ -105,15 +95,16 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
                 }
             }
         } else if (source == .string) {
-            var found = false;
-            for (values_arr.elements.items) |existing| {
-                if (valuesEqual(existing, source)) {
-                    found = true;
-                    break;
+            var index: usize = 0;
+            while (index < source.string.len) {
+                const len = std.unicode.utf8ByteSequenceLength(source.string[index]) catch 1;
+                const end = @min(source.string.len, index + len);
+                const ch = env.allocator.dupe(u8, source.string[index..end]) catch break;
+                env.owned_strings.append(env.allocator, ch) catch {};
+                if (!set_utils.hasValue(values_arr, .{ .string = ch })) {
+                    values_arr.elements.append(env.allocator, .{ .string = ch }) catch {};
                 }
-            }
-            if (!found) {
-                values_arr.elements.append(env.allocator, source) catch {};
+                index = end;
             }
         }
     }
@@ -330,6 +321,13 @@ const SET_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "forEach", .func = SetForEach },
     .{ .name = "@@iterator", .func = SetIterator },
     .{ .name = "toString", .func = SetToString },
+    .{ .name = "union", .func = Operations.Union },
+    .{ .name = "intersection", .func = Operations.Intersection },
+    .{ .name = "difference", .func = Operations.Difference },
+    .{ .name = "symmetricDifference", .func = Operations.SymmetricDifference },
+    .{ .name = "isSubsetOf", .func = Operations.IsSubsetOf },
+    .{ .name = "isSupersetOf", .func = Operations.IsSupersetOf },
+    .{ .name = "isDisjointFrom", .func = Operations.IsDisjointFrom },
 };
 
 pub const SET_OBJECT = Types.BuiltinObjectImpl{

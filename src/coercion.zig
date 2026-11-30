@@ -35,7 +35,6 @@ pub fn stringToNumber(s: []const u8) f64 {
     return std.fmt.parseFloat(f64, trimmed) catch std.math.nan(f64);
 }
 
-
 /// Numeric value of a `Date` object (`valueOf`), used by ToNumber coercion.
 /// Returns null for anything that is not a js_object tagged `@@type=Date`.
 pub fn dateTimestamp(value: Value) ?f64 {
@@ -121,6 +120,18 @@ fn appendNumber(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), f: f64) !
         }
     }
     try buf.appendSlice(allocator, tmp[0..end]);
+}
+
+/// Owned ECMAScript `ToString` representation of a value. The caller owns
+/// the returned slice.
+pub fn toStringValue(allocator: std.mem.Allocator, v: Value) ?[]u8 {
+    var buf = std.ArrayList(u8).initCapacity(allocator, 16) catch return null;
+    errdefer buf.deinit(allocator);
+    appendToString(allocator, &buf, v) catch {
+        buf.deinit(allocator);
+        return null;
+    };
+    return buf.toOwnedSlice(allocator) catch null;
 }
 
 /// Whether the value is an Object for `==` purposes (needs ToPrimitive).

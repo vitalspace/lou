@@ -279,6 +279,45 @@ pub fn PromiseAny(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     return .{ .value = aggregateStart(env, values, "any") };
 }
 
+fn isCallableValue(value: Types.Value) bool {
+    return switch (value) {
+        .function, .closure, .generator => true,
+        .js_object => |obj| obj.properties.get("@@callable") != null,
+        else => false,
+    };
+}
+
+/// `Promise.try(callback, ...args)` runs the callback synchronously and wraps
+/// its completion in a promise.
+pub fn PromiseTry(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const promise = createPending(env);
+    if (args.len == 0 or !isCallableValue(args[0])) {
+        if (promise == .js_object) rejectPromise(promise.js_object, .{ .string = "TypeError: Promise.try requires a function" });
+        return .{ .value = promise };
+    }
+
+    var empty_args = [_]Types.Value{};
+    const call_args: []Types.Value = if (args.len > 1) args[1..] else empty_args[0..];
+    env.throw_hit = false;
+    env.throw_value = .{ .void = {} };
+    const result = @import("../../evaluator.zig").callFunctionValue(args[0], call_args, env, .{ .void = {} }) catch {
+        const reason = if (env.throw_hit) env.throw_value else Types.Value{ .string = "Error" };
+        env.throw_hit = false;
+        env.throw_value = .{ .void = {} };
+        if (promise == .js_object) rejectPromise(promise.js_object, reason);
+        return .{ .value = promise };
+    };
+    if (env.throw_hit) {
+        const reason = env.throw_value;
+        env.throw_hit = false;
+        env.throw_value = .{ .void = {} };
+        if (promise == .js_object) rejectPromise(promise.js_object, reason);
+        return .{ .value = promise };
+    }
+    if (promise == .js_object) resolvePromise(env, promise.js_object, result);
+    return .{ .value = promise };
+}
+
 pub const PROMISE_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "then", .func = PromiseThen },
     .{ .name = "catch", .func = PromiseCatch },
@@ -297,5 +336,8 @@ pub const PROMISE_OBJECT = Types.BuiltinObjectImpl{
     .methods = &PROMISE_METHODS,
     .properties = &.{
         .{ .name = "name", .value = Types.Value{ .string = "Promise" } },
+    },
+    .statics = &.{
+        .{ .name = "try", .func = PromiseTry },
     },
 };

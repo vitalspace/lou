@@ -35,6 +35,7 @@ const Search = @import("search.zig").Search;
 const Slice = @import("slice.zig").Slice;
 const Split = @import("split.zig").Split;
 const StartsWith = @import("startsWith.zig").StartsWith;
+const Raw = @import("raw.zig").Raw;
 const typedArrayMod = @import("../typedarray.zig");
 const coercion = @import("../../coercion.zig");
 
@@ -199,4 +200,7 @@ const testing = std.testing;
 pub const STRING_OBJECT = Types.BuiltinObjectImpl{
     .name = "String",
     .methods = &STRING_METHODS,
+    .statics = &.{
+        .{ .name = "raw", .func = Raw },
+    },
 };

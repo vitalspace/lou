@@ -16,6 +16,7 @@ const Flat = @import("flat.zig").Flat;
 const FlatMap = @import("flatMap.zig").FlatMap;
 const ForEach = @import("forEach.zig").ForEach;
 const From = @import("from.zig").From;
+const Of = @import("of.zig").Of;
 const Includes = @import("includes.zig").Includes;
 const IndexOf = @import("indexOf.zig").IndexOf;
 const IsArray = @import("isArray.zig").IsArray;
@@ -84,4 +85,7 @@ pub const ARRAY_METHODS = [_]Types.BuiltinMethod{
 pub const ARRAY_OBJECT = Types.BuiltinObjectImpl{
     .name = "Array",
     .methods = &ARRAY_METHODS,
+    .statics = &.{
+        .{ .name = "of", .func = Of },
+    },
 };

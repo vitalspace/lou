@@ -16,6 +16,7 @@ const proxyMod = @import("./builtins/proxy.zig");
 const dateMethods = @import("./builtins/date/methods.zig");
 const symbolMod = @import("./builtins/symbol.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
+const builtinProperties = @import("./builtins/properties.zig");
 
 pub const Environment = env_mod.Environment;
 
@@ -1045,15 +1046,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 };
                 const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(array_val.object));
                 if (impl.getProperty(key)) |v| return v;
-                if (impl.getMethod(key)) |method| {
-                    var no_args = [_]ast.Value{};
-                    const res = method(no_args[0..], env);
-                    if (env.throw_hit) return error.Thrown;
-                    return switch (res) {
-                        .value => |v| v,
-                        .void => .{ .void = {} },
-                    };
-                }
+                if (impl.getStaticMethod(key) != null) return try createBuiltinMethodStub(env, impl.name, key);
                 return .{ .void = {} };
             }
             if (array_val != .array) {
@@ -4190,7 +4183,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(owner.object));
                     ctor_value = impl.getProperty(member.property);
                     if (ctor_value == null) {
-                        if (impl.getMethod(member.property)) |method| {
+                        if (impl.getStaticMethod(member.property)) |method| {
                             var method_args = try evaluateArgs(ne.arguments, env);
                             defer method_args.deinit(env.allocator);
                             const result = method(method_args.items, env);
@@ -4248,6 +4241,46 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 };
             }
 
+            if (ne.callee.* == .DirectCall or ne.callee.* == .MethodCall) {
+                const ctor_val = try evaluate(ne.callee, env);
+                var ctor_args = try evaluateArgs(ne.arguments, env);
+                defer ctor_args.deinit(env.allocator);
+                if (proxyMod.isProxy(ctor_val)) return try proxyConstruct(env, ctor_val, ctor_args.items);
+                if (ctor_val == .js_object and ctor_val.js_object.properties.get("@@class") != null) {
+                    return try constructClass(env, ctor_val, ctor_args.items);
+                }
+                if (ctor_val == .object) {
+                    const ctor_impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(ctor_val.object));
+                    const ctor = ctor_impl.getMethod("constructor") orelse {
+                        _ = throwError(env, "TypeError", .{ .string = "not a constructor" });
+                        return error.Thrown;
+                    };
+                    const result = ctor(ctor_args.items, env);
+                    if (env.throw_hit) return error.Thrown;
+                    return switch (result) {
+                        .value => |val| val,
+                        .void => .{ .void = {} },
+                    };
+                }
+                if (ctor_val == .function or ctor_val == .closure) {
+                    const fn_node: *ast.Node = switch (ctor_val) {
+                        .function => @ptrCast(@alignCast(ctor_val.function)),
+                        .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
+                        else => unreachable,
+                    };
+                    const new_proto: ?*ast.ObjectValue = try env.getFunctionPrototype(fn_node);
+                    const new_obj = try ast.ObjectValue.initWithProto(env.allocator, new_proto);
+                    try env.objects.append(env.allocator, new_obj);
+                    const ne_this = ast.Value{ .js_object = new_obj };
+                    const result = try invokeFunctionNodeWithTarget(fn_node, ctor_args.items, env, ne_this, ctor_val);
+                    return switch (result) {
+                        .void, .null, .boolean, .integer, .float, .string => ne_this,
+                        else => result,
+                    };
+                }
+                _ = throwError(env, "TypeError", .{ .string = "not a constructor" });
+                return error.Thrown;
+            }
             if (ne.callee.* != .Identifier and ne.callee.* != .MemberAccess) {
                 var bad_args = try evaluateArgs(ne.arguments, env);
                 defer bad_args.deinit(env.allocator);
@@ -4644,6 +4677,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     cur = o.prototype;
                 }
+                if (builtinProperties.tryResolveJsObjectProperty(m.property, value.js_object)) |resolved| return resolved;
                 return .{ .void = {} };
             } else if (value == .function or value == .closure) {
                 const fn_node: *ast.Node = switch (value) {
@@ -4680,7 +4714,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (env.getBuiltinPrototype(bObjPtr.name)) |proto| return .{ .js_object = proto };
                 }
                 if (std.mem.eql(u8, m.property, "name")) return .{ .string = bObjPtr.name };
-                if (bObjPtr.getMethod(m.property) != null) {
+                if (bObjPtr.getStaticMethod(m.property) != null) {
                     return try createBuiltinMethodStub(env, bObjPtr.name, m.property);
                 }
                 if (bObjPtr.getProperty(m.property)) |prop_val| return prop_val;
@@ -4764,6 +4798,30 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
 
                 if (env.get(obj_name)) |value| {
+                    if (value == .object) {
+                        const builtin_obj: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+                        const method_fn = builtin_obj.getStaticMethod(m.method) orelse {
+                            const msg = std.fmt.allocPrint(env.allocator, "{s} is not a function", .{m.method}) catch {
+                                _ = throwError(env, "TypeError", .{ .string = "is not a function" });
+                                return error.Thrown;
+                            };
+                            defer env.allocator.free(msg);
+                            _ = throwError(env, "TypeError", .{ .string = msg });
+                            return error.Thrown;
+                        };
+                        var static_args = if (expanded_method_args) |ema| blk: {
+                            var list = try std.ArrayList(ast.Value).initCapacity(env.allocator, ema.items.len);
+                            try list.appendSlice(env.allocator, ema.items);
+                            break :blk list;
+                        } else try evaluateArgs(m.arguments, env);
+                        defer static_args.deinit(env.allocator);
+                        const result = method_fn(static_args.items, env);
+                        if (env.throw_hit) return error.Thrown;
+                        return switch (result) {
+                            .value => |val| val,
+                            .void => .{ .void = {} },
+                        };
+                    }
                     if (value == .array) {
                         if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
                             var op_args = try evaluateArgs(m.arguments, env);
@@ -5172,7 +5230,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 const builtin_obj = env.getBuiltinObject(obj_name) orelse {
                     return error.UndefinedObject;
                 };
-                const method = builtin_obj.getMethod(m.method) orelse {
+                const method = builtin_obj.getStaticMethod(m.method) orelse {
                     const _msg = std.fmt.allocPrint(env.allocator, "{s} is not a function", .{m.method}) catch {
                         _ = throwError(env, "TypeError", .{ .string = "is not a function" });
                         return error.Thrown;
@@ -5419,7 +5477,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .void = {} };
             } else if (value == .object) {
                 const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
-                const method = bObjPtr.getMethod(m.method) orelse {
+                const method = bObjPtr.getStaticMethod(m.method) orelse {
                     const _msg = std.fmt.allocPrint(env.allocator, "{s} is not a function", .{m.method}) catch {
                         _ = throwError(env, "TypeError", .{ .string = "is not a function" });
                         return error.Thrown;
@@ -6907,9 +6965,10 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             if (func.rest_param) |rest_name| try func_env.set(rest_name, .{ .hole = {} });
             try bindArgumentsObject(func_env, func.parameters, func.rest_param, call_args);
             if (call_this) |tv| {
-                // Sloppy-mode `this` coercion: null/undefined become the global object.
+                // Sloppy-mode `this` coercion: null/undefined become the global
+                // object. Strict functions keep the original null/undefined.
                 const bound_this: ast.Value = switch (tv) {
-                    .null, .void => if (env.globalObject()) |g| ast.Value{ .js_object = g } else tv,
+                    .null, .void => if (func_env.isStrict()) tv else if (env.globalObject()) |g| ast.Value{ .js_object = g } else tv,
                     else => tv,
                 };
                 try func_env.set("this", bound_this);
@@ -7310,6 +7369,7 @@ fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, method_n
     try stub.properties.put("@@callable", .{ .boolean = true });
     try stub.properties.put("@@builtin", .{ .string = builtin_name });
     try stub.properties.put("@@method", .{ .string = method_name });
+    try stub.properties.put("@@static", .{ .boolean = true });
     return .{ .js_object = stub };
 }
 
@@ -7348,11 +7408,17 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
         }
     }
     const builtin = env.getBuiltinObject(builtin_name) orelse return error.NotAFunction;
-    const method = builtin.getMethod(method_name) orelse return error.NotAFunction;
+    const is_static = if (stub.properties.get("@@static")) |flag| flag == .boolean and flag.boolean else false;
+    const method = if (is_static)
+        builtin.getStaticMethod(method_name) orelse return error.NotAFunction
+    else
+        builtin.getMethod(method_name) orelse return error.NotAFunction;
 
-    var call_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, args.len + 1);
+    // Static stubs never receive `this`; prototype method stubs take an
+    // explicit receiver from Function.prototype.call/apply/bind.
+    var call_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, args.len + @intFromBool(!is_static and receiver != null));
     defer call_args.deinit(env.allocator);
-    if (receiver) |recv| try call_args.append(env.allocator, recv);
+    if (!is_static) if (receiver) |recv| try call_args.append(env.allocator, recv);
     try call_args.appendSlice(env.allocator, args);
     env.throw_hit = false;
     const result = method(call_args.items, env);

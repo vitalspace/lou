@@ -1161,6 +1161,9 @@ pub const Parser = struct {
                             callee = member;
                         }
                     }
+                    if (this.current_token.type == .TemplateString) {
+                        callee = try this.parseTaggedTemplate(callee);
+                    }
                     var arguments: []*ast.Node = &.{};
                     if (this.current_token.type == .LParen) {
                         this.nextToken(); // consume '('
@@ -1357,6 +1360,8 @@ pub const Parser = struct {
                 base = try this.parseChainCallPostfix(base);
             } else if (this.current_token.type == .LParen) {
                 base = try this.parseFunctionCallFromBase(base);
+            } else if (this.current_token.type == .TemplateString) {
+                base = try this.parseTaggedTemplate(base);
             } else {
                 break;
             }
@@ -1480,7 +1485,7 @@ pub const Parser = struct {
         if (std.mem.indexOf(u8, raw, "${") == null) {
             const node = try this.allocator.create(ast.Node);
             node.* = if (std.mem.indexOfScalar(u8, raw, '\\')) |_|
-                .{ .StringLiteral = .{ .value = try this.processStringEscapes(raw) } }
+                .{ .StringLiteral = .{ .value = try this.templateCooked(raw) } }
             else
                 .{ .StringLiteral = .{ .value = raw } };
             this.nextToken();
@@ -1511,6 +1516,101 @@ pub const Parser = struct {
         return chain.?;
     }
 
+    /// Tagged templates are desugared into a direct call whose first argument
+    /// is a template object. This keeps the tree-walk evaluator and the VM
+    /// unchanged while enabling `String.raw` and user-defined tags.
+    fn parseTaggedTemplate(this: *Parser, tag: *ast.Node) !*ast.Node {
+        const raw = this.current_token.literal;
+        var segments = std.ArrayList([]const u8).empty;
+        defer segments.deinit(this.allocator);
+        var expressions = std.ArrayList(*ast.Node).empty;
+        defer expressions.deinit(this.allocator);
+        var lit_start: usize = 0;
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == '\\') {
+                i += if (i + 1 < raw.len) 2 else 1;
+                continue;
+            }
+            if (raw[i] == '$' and i + 1 < raw.len and raw[i + 1] == '{') {
+                try segments.append(this.allocator, raw[lit_start..i]);
+                const expr_start = i + 2;
+                const close = findTemplateExprEnd(raw, expr_start) orelse return error.UnterminatedTemplate;
+                const source = raw[expr_start..close];
+                var sub_lexer = Lexer.init(source);
+                var sub = Parser{
+                    .lexer = &sub_lexer,
+                    .current_token = undefined,
+                    .peek_token = undefined,
+                    .allocator = this.allocator,
+                    .arena = this.arena,
+                    .arena_child = this.arena_child,
+                };
+                sub.nextToken();
+                sub.nextToken();
+                const expr = sub.parseCommaExpression() catch return error.InvalidTemplateExpression;
+                if (sub.current_token.type != .EOF) return error.InvalidTemplateExpression;
+                try expressions.append(this.allocator, expr);
+                i = close + 1;
+                lit_start = i;
+                continue;
+            }
+            i += 1;
+        }
+        try segments.append(this.allocator, raw[lit_start..]);
+
+        var raw_elements = std.ArrayList(*ast.Node).empty;
+        defer raw_elements.deinit(this.allocator);
+        var props = std.ArrayList(ast.Property).empty;
+        defer props.deinit(this.allocator);
+        for (segments.items, 0..) |segment, index| {
+            const raw_node = try this.allocator.create(ast.Node);
+            raw_node.* = .{ .StringLiteral = .{ .value = segment } };
+            try raw_elements.append(this.allocator, raw_node);
+
+            const cooked_node = try this.allocator.create(ast.Node);
+            if (hasInvalidTemplateEscape(segment)) {
+                cooked_node.* = .{ .VoidLiteral = .{} };
+            } else if (std.mem.indexOfScalar(u8, segment, '\\')) |_| {
+                cooked_node.* = .{ .StringLiteral = .{ .value = try this.processStringEscapes(segment) } };
+            } else {
+                cooked_node.* = .{ .StringLiteral = .{ .value = segment } };
+            }
+            const key = try std.fmt.allocPrint(this.allocator, "{d}", .{index});
+            try props.append(this.allocator, .{ .key = key, .value = cooked_node });
+        }
+
+        const raw_array = try this.allocator.create(ast.Node);
+        raw_array.* = .{ .ArrayLiteral = .{ .elements = try raw_elements.toOwnedSlice(this.allocator) } };
+        try props.append(this.allocator, .{ .key = "raw", .value = raw_array });
+        const length_node = try this.allocator.create(ast.Node);
+        length_node.* = .{ .IntegerLiteral = .{ .value = @intCast(segments.items.len) } };
+        try props.append(this.allocator, .{ .key = "length", .value = length_node });
+
+        const template_obj = try this.allocator.create(ast.Node);
+        template_obj.* = .{ .ObjectLiteral = .{ .properties = try props.toOwnedSlice(this.allocator) } };
+
+        var args = std.ArrayList(*ast.Node).empty;
+        defer args.deinit(this.allocator);
+        try args.append(this.allocator, template_obj);
+        try args.appendSlice(this.allocator, expressions.items);
+
+        const call_args = try args.toOwnedSlice(this.allocator);
+        const call = try this.allocator.create(ast.Node);
+        if (tag.* == .MemberAccess) {
+            // Preserve the receiver for `obj.method` tags.
+            call.* = .{ .MethodCall = .{
+                .object = tag.MemberAccess.object,
+                .method = tag.MemberAccess.property,
+                .arguments = call_args,
+            } };
+        } else {
+            call.* = .{ .DirectCall = .{ .callee = tag, .arguments = call_args } };
+        }
+        this.nextToken();
+        return call;
+    }
+
     fn templatePlus(this: *Parser, left: *ast.Node, right: *ast.Node) !*ast.Node {
         const node = try this.allocator.create(ast.Node);
         node.* = .{ .BinaryExpression = .{ .left = left, .operator = .Plus, .right = right } };
@@ -1520,7 +1620,7 @@ pub const Parser = struct {
     fn templateAppendString(this: *Parser, chain: ?*ast.Node, text: []const u8) !*ast.Node {
         const node = try this.allocator.create(ast.Node);
         node.* = if (std.mem.indexOfScalar(u8, text, '\\')) |_|
-            .{ .StringLiteral = .{ .value = try this.processStringEscapes(text) } }
+            .{ .StringLiteral = .{ .value = try this.templateCooked(text) } }
         else
             .{ .StringLiteral = .{ .value = text } };
         if (chain) |left| return try this.templatePlus(left, node);
@@ -1547,6 +1647,60 @@ pub const Parser = struct {
         return try this.templatePlus(empty, expr);
     }
 
+    /// Whether a template segment contains a NotEscapeSequence. Tagged
+    /// templates keep the raw text and set the cooked element to undefined;
+    /// untagged templates are a syntax error.
+    fn hasInvalidTemplateEscape(raw: []const u8) bool {
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] != '\\') {
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if (i >= raw.len) return true;
+            switch (raw[i]) {
+                'x' => {
+                    if (i + 2 >= raw.len or !isHexDigit(raw[i + 1]) or !isHexDigit(raw[i + 2])) return true;
+                    i += 3;
+                },
+                'u' => {
+                    if (i + 1 < raw.len and raw[i + 1] == '{') {
+                        const close = std.mem.indexOfScalar(u8, raw[i + 2 ..], '}') orelse return true;
+                        const digits = raw[i + 2 .. i + 2 + close];
+                        if (digits.len == 0 or !isHexDigits(digits)) return true;
+                        const cp = std.fmt.parseInt(u32, digits, 16) catch return true;
+                        if (cp > 0x10FFFF) return true;
+                        i = i + 2 + close + 1;
+                    } else {
+                        if (i + 4 >= raw.len) return true;
+                        var j: usize = 1;
+                        while (j <= 4) : (j += 1) {
+                            if (!isHexDigit(raw[i + j])) return true;
+                        }
+                        i += 5;
+                    }
+                },
+                '0' => {
+                    if (i + 1 < raw.len and raw[i + 1] >= '0' and raw[i + 1] <= '9') return true;
+                    i += 1;
+                },
+                '1'...'9' => return true,
+                '\n' => i += 1,
+                '\r' => {
+                    i += 1;
+                    if (i < raw.len and raw[i] == '\n') i += 1;
+                },
+                else => i += 1,
+            }
+        }
+        return false;
+    }
+
+    fn templateCooked(this: *Parser, text: []const u8) ![]const u8 {
+        if (hasInvalidTemplateEscape(text)) return error.InvalidEscapeSequence;
+        return this.processStringEscapes(text);
+    }
     fn processStringEscapes(this: *Parser, raw: []const u8) ![]const u8 {
         var buf = std.ArrayList(u8).initCapacity(this.allocator, raw.len) catch {
             return raw;
@@ -1559,6 +1713,15 @@ pub const Parser = struct {
                     'n' => try buf.append(this.allocator, '\n'),
                     't' => try buf.append(this.allocator, '\t'),
                     'r' => try buf.append(this.allocator, '\r'),
+                    '\n' => {
+                        i += 2;
+                        continue;
+                    },
+                    '\r' => {
+                        i += 2;
+                        if (i < raw.len and raw[i] == '\n') i += 1;
+                        continue;
+                    },
                     '\\' => try buf.append(this.allocator, '\\'),
                     '\'' => try buf.append(this.allocator, '\''),
                     '"' => try buf.append(this.allocator, '"'),
@@ -1586,16 +1749,33 @@ pub const Parser = struct {
                                 continue;
                             };
                             if (close > 0 and isHexDigits(raw[i + 3 .. i + 3 + close])) {
-                                const cp = std.fmt.parseInt(u21, raw[i + 3 .. i + 3 + close], 16) catch unreachable;
-                                var encoded: [4]u8 = undefined;
-                                const len = std.unicode.utf8Encode(cp, &encoded) catch {
+                                const cp = std.fmt.parseInt(u32, raw[i + 3 .. i + 3 + close], 16) catch {
                                     try buf.append(this.allocator, '\\');
                                     try buf.append(this.allocator, 'u');
                                     try buf.append(this.allocator, '{');
                                     i += 3;
                                     continue;
                                 };
-                                try buf.appendSlice(this.allocator, encoded[0..len]);
+                                if (cp > 0x10FFFF) {
+                                    try buf.append(this.allocator, '\\');
+                                    try buf.append(this.allocator, 'u');
+                                    try buf.append(this.allocator, '{');
+                                    i += 3;
+                                    continue;
+                                }
+                                if (cp >= 0xD800 and cp <= 0xDFFF) {
+                                    try buf.appendSlice(this.allocator, &encodeSurrogate(@intCast(cp)));
+                                } else {
+                                    var encoded: [4]u8 = undefined;
+                                    const len = std.unicode.utf8Encode(@intCast(cp), &encoded) catch {
+                                        try buf.append(this.allocator, '\\');
+                                        try buf.append(this.allocator, 'u');
+                                        try buf.append(this.allocator, '{');
+                                        i += 3;
+                                        continue;
+                                    };
+                                    try buf.appendSlice(this.allocator, encoded[0..len]);
+                                }
                                 i += 3 + close + 1;
                                 continue;
                             }
@@ -1644,6 +1824,10 @@ pub const Parser = struct {
                         continue;
                     },
                     else => {
+                        if (i + 3 < raw.len and raw[i + 1] == 0xE2 and raw[i + 2] == 0x80 and (raw[i + 3] == 0xA8 or raw[i + 3] == 0xA9)) {
+                            i += 4;
+                            continue;
+                        }
                         try buf.append(this.allocator, raw[i + 1]);
                         i += 2;
                         continue;
@@ -4241,6 +4425,38 @@ test "for await rejects the c-style form" {
     var parser = try Parser.init(&lexer, allocator);
     defer parser.deinit();
     try std.testing.expectError(error.UnexpectedToken, parser.parseStatement());
+}
+
+test "tagged template desugars with receiver and template object" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("obj.tag`a${1}b`");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const node = try parser.parseExpression();
+    try std.testing.expect(node.* == .MethodCall);
+    try std.testing.expectEqualStrings("tag", node.MethodCall.method);
+    try std.testing.expect(node.MethodCall.object.* == .Identifier);
+    try std.testing.expectEqualStrings("obj", node.MethodCall.object.Identifier.name);
+    try std.testing.expectEqual(@as(usize, 2), node.MethodCall.arguments.len);
+    const template = node.MethodCall.arguments[0];
+    try std.testing.expect(template.* == .ObjectLiteral);
+    var found_raw = false;
+    for (template.ObjectLiteral.properties) |property| {
+        if (std.mem.eql(u8, property.key, "raw")) {
+            found_raw = true;
+            try std.testing.expect(property.value.* == .ArrayLiteral);
+            try std.testing.expectEqual(@as(usize, 2), property.value.ArrayLiteral.elements.len);
+        }
+    }
+    try std.testing.expect(found_raw);
+}
+
+test "untagged template rejects invalid escapes" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("`\\u{10FFFFF}`");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.InvalidEscapeSequence, parser.parseExpression());
 }
 
 test "plain for-of loops are not marked await" {

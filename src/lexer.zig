@@ -643,37 +643,37 @@ pub const Lexer = struct {
     /// literals as opaque UTF-8 byte slices, so this round-trips mappings,
     /// property access, and `typeof`.
     fn decodeIdentifierEscapes(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
-    var out = std.ArrayList(u8).initCapacity(allocator, raw.len) catch return error.OutOfMemory;
-    var i: usize = 0;
-    while (i < raw.len) {
-        if (raw[i] == '\\' and i + 1 < raw.len and raw[i + 1] == 'u') {
-            var cp: u21 = 0;
-            i += 2;
-            if (i < raw.len and raw[i] == '{') {
-                i += 1;
-                while (i < raw.len and raw[i] != '}') : (i += 1) {
-                    cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
-                }
-                if (i < raw.len) i += 1;
-            } else {
-                var n: usize = 0;
-                while (n < 4 and i < raw.len) : (n += 1) {
-                    cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
+        var out = std.ArrayList(u8).initCapacity(allocator, raw.len) catch return error.OutOfMemory;
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == '\\' and i + 1 < raw.len and raw[i + 1] == 'u') {
+                var cp: u21 = 0;
+                i += 2;
+                if (i < raw.len and raw[i] == '{') {
                     i += 1;
+                    while (i < raw.len and raw[i] != '}') : (i += 1) {
+                        cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
+                    }
+                    if (i < raw.len) i += 1;
+                } else {
+                    var n: usize = 0;
+                    while (n < 4 and i < raw.len) : (n += 1) {
+                        cp = cp * 16 + (std.fmt.charToDigit(raw[i], 16) catch 0);
+                        i += 1;
+                    }
                 }
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(cp, &buf) catch 1;
+                try out.appendSlice(allocator, buf[0..len]);
+            } else {
+                try out.append(allocator, raw[i]);
+                i += 1;
             }
-            var buf: [4]u8 = undefined;
-            const len = std.unicode.utf8Encode(cp, &buf) catch 1;
-            try out.appendSlice(allocator, buf[0..len]);
-        } else {
-            try out.append(allocator, raw[i]);
-            i += 1;
         }
+        return try out.toOwnedSlice(allocator);
     }
-    return try out.toOwnedSlice(allocator);
-}
 
-fn isIdStartByte(b: u8) bool {
+    fn isIdStartByte(b: u8) bool {
         return std.ascii.isAlphabetic(b) or b == '_' or b == '$' or b >= 0x80;
     }
 
@@ -758,10 +758,12 @@ fn isIdStartByte(b: u8) bool {
     fn readString(this: *Lexer, delimiter: u8) Token {
         const start = this.position + 1; // skip opening quote
         this.readChar(); // consume opening quote
-        while (this.ch != delimiter and this.ch != 0) {
+        // `ch == 0` is a valid embedded NUL in JS source, not EOF; only the
+        // input length marks an unterminated string.
+        while (this.ch != delimiter and this.position < this.input.len) {
             if (this.ch == '\\') {
                 this.readChar(); // consume backslash
-                if (this.ch == 0) {
+                if (this.position >= this.input.len) {
                     return .{ .type = .EOF, .literal = "" }; // unterminated escape at EOF
                 }
                 // Consume the escaped character (keeps \X in the literal;
@@ -771,7 +773,7 @@ fn isIdStartByte(b: u8) bool {
                 this.readChar();
             }
         }
-        if (this.ch == 0) {
+        if (this.position >= this.input.len) {
             return .{ .type = .EOF, .literal = "" }; // unterminated string
         }
         const literal = this.input[start..this.position];
@@ -780,22 +782,89 @@ fn isIdStartByte(b: u8) bool {
         return .{ .type = .String, .literal = literal };
     }
 
-    fn readTemplateString(this: *Lexer) Token {
-        const start = this.position + 1; // skip opening backtick
-        this.readChar(); // consume opening backtick
-        while (this.ch != '`' and this.ch != 0) {
-            // Skip escaped backticks
-            if (this.ch == '\\' and this.peekChar() == '`') {
-                this.readChar();
-                this.readChar();
-            } else {
-                this.readChar();
+    /// Scan a template literal starting immediately after its opening backtick.
+    /// Returns the index of the matching closing backtick. Nested template
+    /// literals inside `${...}` are skipped recursively so the outer token is
+    /// not truncated at a nested backtick.
+    fn scanTemplateEnd(input: []const u8, start: usize) ?usize {
+        var i = start;
+        while (i < input.len) {
+            const c = input[i];
+            if (c == '\\') {
+                i += if (i + 1 < input.len) 2 else 1;
+                continue;
+            }
+            if (c == '`') return i;
+            if (c == '$' and i + 1 < input.len and input[i + 1] == '{') {
+                i = scanTemplateExpressionEnd(input, i + 2) orelse return null;
+                continue;
+            }
+            i += 1;
+        }
+        return null;
+    }
+
+    /// Scan the expression inside `${...}`, returning the index just past the
+    /// matching `}`. Braces, strings, comments and nested templates are
+    /// balanced so object literals and nested substitutions work.
+    fn scanTemplateExpressionEnd(input: []const u8, start: usize) ?usize {
+        var depth: usize = 1;
+        var i = start;
+        while (i < input.len) {
+            const c = input[i];
+            switch (c) {
+                '\\' => i += if (i + 1 < input.len) 2 else 1,
+                '\'', '"' => {
+                    const quote = c;
+                    i += 1;
+                    while (i < input.len) {
+                        if (input[i] == '\\') {
+                            i += if (i + 1 < input.len) 2 else 1;
+                        } else if (input[i] == quote) {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                },
+                '`' => {
+                    const end = scanTemplateEnd(input, i + 1) orelse return null;
+                    i = end + 1;
+                },
+                '/' => {
+                    if (i + 1 < input.len and input[i + 1] == '/') {
+                        i += 2;
+                        while (i < input.len and input[i] != '\n' and input[i] != '\r') i += 1;
+                    } else if (i + 1 < input.len and input[i + 1] == '*') {
+                        i += 2;
+                        while (i + 1 < input.len and !(input[i] == '*' and input[i + 1] == '/')) i += 1;
+                        i = if (i + 1 < input.len) i + 2 else input.len;
+                    } else {
+                        i += 1;
+                    }
+                },
+                '{' => {
+                    depth += 1;
+                    i += 1;
+                },
+                '}' => {
+                    depth -= 1;
+                    if (depth == 0) return i + 1;
+                    i += 1;
+                },
+                else => i += 1,
             }
         }
-        if (this.ch == 0) {
-            return .{ .type = .EOF, .literal = "" }; // unterminated template string
-        }
-        const literal = this.input[start..this.position];
+        return null;
+    }
+
+    fn readTemplateString(this: *Lexer) Token {
+        const start = this.position + 1; // skip opening backtick
+        const end = scanTemplateEnd(this.input, start) orelse return .{ .type = .EOF, .literal = "" };
+        const literal = this.input[start..end];
+        this.position = end;
+        this.read_position = end + 1;
         this.readChar(); // consume closing backtick
         this.prev_token_type = .TemplateString;
         return .{ .type = .TemplateString, .literal = literal };
@@ -1008,6 +1077,22 @@ test "template strings" {
         try std.testing.expectEqual(exp.type, tok.type);
         try std.testing.expectEqualSlices(u8, exp.literal, tok.literal);
     }
+}
+
+test "nested template literals are one token" {
+    const input = "`foo ${`bar ${5} baz`} qux`";
+    var lexer = Lexer.init(input);
+    const tok = lexer.nextToken();
+    try std.testing.expectEqual(TokenType.TemplateString, tok.type);
+    try std.testing.expectEqualSlices(u8, "foo ${`bar ${5} baz`} qux", tok.literal);
+}
+
+test "embedded NUL is valid string content" {
+    const input = "'a\x00b'";
+    var lexer = Lexer.init(input);
+    const tok = lexer.nextToken();
+    try std.testing.expectEqual(TokenType.String, tok.type);
+    try std.testing.expectEqualSlices(u8, "a\x00b", tok.literal);
 }
 
 test "dollar identifiers" {
