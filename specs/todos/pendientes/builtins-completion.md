@@ -1,7 +1,7 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL — Symbol completo; faltan statics, colecciones ES2025 y métodos genéricos de typed arrays.
+🟡 PARCIAL — statics básicos y composición de `Set` completos; faltan `Array.fromAsync`, métodos genéricos de typed arrays y APIs Intl.
 
 ## Problema
 
@@ -13,16 +13,16 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 
 | API | Lou | Node |
 |---|---|---|
-| `typeof Function` | `undefined` | `function` |
-| `typeof Array.of` | `undefined` | `function` |
+| `typeof Function` | `function` | `function` |
+| `typeof Array.of` | `function` | `function` |
 | `typeof Array.fromAsync` | `undefined` | `function` |
 | `typeof Symbol.for` | `function` | `function` |
 | `typeof Symbol.keyFor` | `function` | `function` |
-| `Set.prototype.union` | ausente | `function` |
-| `typeof Object.getPrototypeOf` | `undefined` | `function` |
-| `typeof Object.defineProperties` | `undefined` | `function` |
-| `typeof Promise.try` | `undefined` | `function` |
-| `typeof String.raw` | `undefined` | `function` |
+| `Set.prototype.union` | `function` | `function` |
+| `typeof Object.getPrototypeOf` | `function` | `function` |
+| `typeof Object.defineProperties` | `function` | `function` |
+| `typeof Promise.try` | `function` | `function` |
+| `typeof String.raw` | `function` | `function` |
 | `Number.prototype.toLocaleString` | ausente | `function` |
 | `Intl.PluralRules` | `undefined` | `function` |
 | `Intl.Segmenter` | `undefined` | `function` |
@@ -30,16 +30,17 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 ## Bloques de trabajo
 
 ### A. Statics fáciles (sin rediseño)
-- `Array.of`, `Array.fromAsync`.
-- `String.raw`.
+- ✅ `Array.of`; falta `Array.fromAsync`.
+- ✅ `String.raw` con template objects de tagged templates y `.raw`.
 - ✅ `Symbol.for`, `Symbol.keyFor`, registro global, símbolos well-known y
   `Symbol.prototype.toString/valueOf` (fixture `symbols`).
-- `Promise.try`.
+- ✅ `Promise.try`.
 - `Number.prototype.toLocaleString` (puede delegar en `Intl.NumberFormat`).
 
 ### B. Colecciones
-- `Set.prototype.union`, `intersection`, `difference`, `symmetricDifference`,
-  `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`.
+- ✅ `Set.prototype.union`, `intersection`, `difference`, `symmetricDifference`,
+  `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`, con `SameValueZero` y
+  set-like objects (`size`/`has`/`keys`).
 - `Map.groupBy` ya existe; revisar `Map.prototype.getOrInsert` si se apunta a ES2026.
 - `WeakMap`/`WeakSet`: validar claves, iteración ausente y GC.
 
@@ -53,6 +54,8 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 - Revisar holes/elisión, `thisArg`, species y métodos que mutan vs copian.
 - `String.prototype.toLocaleLowerCase/UpperCase` ya usan ICU; validar locales.
 - `String.prototype.localeCompare` con opciones y sensibilidad.
+- ✅ Tagged templates y template objects (segmentos `raw`); faltan caché por
+  sitio y descriptores congelados.
 
 ### E. Typed arrays, ArrayBuffer y structuredClone
 - Métodos faltantes de `%TypedArray%.prototype`.
@@ -68,8 +71,7 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 
 ## Tests
 
-- `tests/compat/builtins-statics.js` / `.lou`.
-- `tests/compat/builtins-collections.js` / `.lou`.
+- ✅ `tests/compat/es2025-builtins.js` / `.lou` cubre statics y `Set`.
 - `tests/compat/builtins-arrays.js` / `.lou`.
 - `tests/compat/builtins-typedarrays.js` / `.lou`.
 - Unit tests por builtin en `src/builtins/`.

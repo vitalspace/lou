@@ -12,8 +12,8 @@ mida el progreso.
 
 ## Baseline actual
 
-- **126** fixtures de compatibilidad (`tests/compat/`).
-- **1,174** tests Zig, 0 skipped.
+- **128** fixtures de compatibilidad (`tests/compat/`).
+- **1,188** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **50 PASS / 0 FAIL / 0 CRASH**.
 - Suite completa `language/expressions/array`: **52 PASS / 0 FAIL**.
@@ -23,6 +23,11 @@ mida el progreso.
 - Prototipos observables, descriptores, `instanceof` de usuario, `Function`,
   `new.target`, `Symbol` y `arguments` implementados; faltan los métodos
   genéricos de los prototipos de typed arrays.
+- `Array.of`, `String.raw`, `Promise.try` y los siete métodos de composición
+  de `Set` (ES2025) implementados con `SameValueZero`.
+- Template literals anidados y tagged templates implementados; la suite
+  `language/expressions/template-literal` pasa 57/57 y tagged-template 18/27
+  (faltan caché por sitio y congelado/descriptores del template object).
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
 - No hay event loop, timers ni APIs de plataforma.
 
