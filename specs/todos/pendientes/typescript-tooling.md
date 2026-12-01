@@ -2,7 +2,8 @@
 
 ## status
 🟡 PARCIAL — type stripping, checker básico e imports `.ts` listos; faltan
-`enum`, `tsconfig.json`, `.tsx`, source maps y debugger.
+`enum`, `tsconfig.json`, `.tsx`, source maps y debugger. El contrato P0 está
+en [`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md).
 
 ## Problema
 
@@ -28,14 +29,16 @@ No reimplementar `tsc` completo. Definir:
 
 1. **Type stripping + chequeo parcial**: ejecutar TS sin emitir JS.
 2. **Tipos soportados**: anotaciones, interfaces, type aliases, generics
-   básicos, `as`, `satisfies`, `enum` (si se decide), `namespace` (no).
+   básicos, `as`, `satisfies` y `enum` (decisión P0: runtime con desviación
+   para `const enum`); `namespace` y JSX quedan fuera.
 3. **Errores**: el checker debe fallar con archivo/línea, no abortar el runtime.
 
 ## Implementación sugerida
 
-- Leer `tsconfig.json` (`target`, `strict`, `paths`, `module`) o un subconjunto.
-- Resolver imports `.ts`/`.tsx` (JSX fuera de alcance inicial).
-- Source maps: mapear bytecode/AST a archivo/línea para stack traces.
+- Leer `tsconfig.json` (subconjunto JSONC; `paths` no se aplica en P0).
+- Resolver imports `.ts`; `.tsx` se rechaza explícitamente.
+- No hay JS emitido: no hay source maps reales. El equivalente es `Error.stack`
+  con archivo/línea del `.ts`; ver el contrato P0.
 - Debugger: al menos stack traces legibles; protocolo DAP después.
 - Agregar tests negativos del checker (errores esperados).
 
@@ -58,13 +61,15 @@ No reimplementar `tsc` completo. Definir:
 - Resolución de imports `.ts`/`.mts`/`.cts` desde módulos (incluye
   `index.ts`); fixture `tests/ts/valid/module-types.ts` con `import type`.
 - `tests/ts/run.sh`: **4 PASS / 0 FAIL** (3 válidos + 1 inválido).
-- Pendiente: `enum`, `tsconfig.json`, `.tsx`, source maps y debugger.
+- Pendiente: `enum`, `tsconfig.json`, `.tsx`, stack traces y debugger. El
+  contrato P0 define el alcance y las desviaciones.
 
 ## Criterio de aceptación
 
 - Un archivo `.ts` con anotaciones corre igual que su versión JS. ✅
 - Un error de tipo reporta archivo/línea y exit code distinto de 0. ✅
-- Los stack traces muestran la línea TS original (source map). ❌
+- Los stack traces muestran la línea TS original. ❌ (prerrequisito de
+  `Error.stack`; no hay source maps porque no se emite JS).
 
 ## Dependencias
 

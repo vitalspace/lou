@@ -2,7 +2,8 @@
 
 ## status
 🟡 PARCIAL — `PluralRules` y `Segmenter` agregados; siguen pendientes IANA
-real, `Date` con timezone local y el resto de Intl.
+real, `Date` con timezone local y el resto de Intl. El primer corte ejecutable
+está en [`specs/intl/p0-contract.md`](../../intl/p0-contract.md).
 
 ## Problema
 
@@ -21,9 +22,11 @@ new Date(0).getHours();     // depende de TZ; Lou usa UTC
 Ver `tests/compat/intl-expanded.lou` (plurales en/es/fr, segmentación de
 palabras/graphemes/oraciones y `toLocaleString`).
 
-- `src/builtins/intl/` registra tres constructores.
+- `src/builtins/intl/` registra cinco constructores, pero `DateTimeFormat`
+  ignora opciones y `NumberFormat` usa tablas manuales.
 - `src/builtins/date/` usa UTC para getters/setters locales.
-- `src/builtins/temporal.zig` documenta el subset UTC-only.
+- `src/builtins/temporal.zig` documenta el subset UTC-only; Temporal queda P1.
+- `globalThis.Intl` es `undefined`; solo funciona el binding léxico `Intl`.
 
 ## Objetivo
 
@@ -38,7 +41,7 @@ palabras/graphemes/oraciones y `toLocaleString`).
 - `toString`, `toDateString`, `toTimeString` con offset local.
 - DST y fechas ambiguas.
 
-### Temporal
+### Temporal (P1, fuera del contrato P0)
 - `ZonedDateTime`, `TimeZone`, `Calendar` con base IANA.
 - `Temporal.Now` con zona local.
 - Aritmética con DST, `disambiguation`, `offset`, `rounding`.
@@ -46,8 +49,8 @@ palabras/graphemes/oraciones y `toLocaleString`).
 
 ## Implementación sugerida
 
-1. Extender `src/builtins/icu_shim.c` con APIs ICU:
-   `uplrules_*`, `ureldatefmt_*`, `ulistfmt_*`, `udispnames_*`, `usegmenter_*`.
+1. Extender `src/builtins/icu_shim.c` con APIs ICU; el detalle de handles,
+   opciones y errores está en `specs/intl/p0-contract.md`.
 2. Reutilizar `ucal`/`TimeZone` para offsets y nombres de zona.
 3. Cargar tzdata del sistema (ICU ya la enlaza) y exponer errores claros si falta.
 4. Centralizar un `IntlFormatter` cache por locale+opciones.
@@ -64,7 +67,8 @@ palabras/graphemes/oraciones y `toLocaleString`).
 
 - `new Date(0).getHours()` coincide con Node bajo el mismo `TZ`.
 - Los formatters nuevos existen y `resolvedOptions()` es estable.
-- `Temporal.ZonedDateTime` respeta offset/DST en al menos 3 zonas.
+- `Temporal.ZonedDateTime` respeta offset/DST en al menos 3 zonas. (P1; el
+  contrato P0 no incluye Temporal.)
 - Sin crashes si falta tzdata: error documentado o fallback UTC explícito.
 
 ## Dependencias

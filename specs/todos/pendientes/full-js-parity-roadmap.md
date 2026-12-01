@@ -65,6 +65,7 @@ Sin completar eso, agregar métodos no alcanza para correr librerías reales.
 - `builtins-completion.md`: Array, Object, Symbol, Set, Promise, String, Number,
   typed arrays y structuredClone.
 - `intl-and-timezones.md`: Intl completo, Date local, Temporal con IANA.
+  Contrato P0: [`specs/intl/p0-contract.md`](../../intl/p0-contract.md).
 
 ### Fase 3 — Runtime Node
 - `runtime-event-loop.md`: microtasks, macrotasks, timers, unhandled rejections.
@@ -74,7 +75,9 @@ Sin completar eso, agregar métodos no alcanza para correr librerías reales.
 
 ### Fase 4 — Web platform y tooling
 - `web-platform-apis.md`: URL, TextEncoder, Blob, AbortController, fetch.
-- `typescript-tooling.md`: type checker, source maps y debugger.
+  Contrato de fetch: [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
+- `typescript-tooling.md`: type checker, source maps y debugger. Contrato P0:
+  [`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md).
 
 ## Criterio de salida por fase
 
@@ -128,6 +131,9 @@ interno ni de todos los tests de host.
 - [node-platform-apis.md](node-platform-apis.md)
 - [web-platform-apis.md](web-platform-apis.md)
 - [typescript-tooling.md](typescript-tooling.md)
+- [`specs/web/fetch-contract.md`](../../web/fetch-contract.md)
+- [`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md)
+- [`specs/intl/p0-contract.md`](../../intl/p0-contract.md)
 
 ## No objetivos iniciales
 

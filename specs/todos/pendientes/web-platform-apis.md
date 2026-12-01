@@ -2,7 +2,8 @@
 
 ## status
 🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData);
-faltan fetch, WebSocket, `performance` y `crypto`.
+faltan fetch, WebSocket, `performance` y `crypto`. El contrato de fetch está
+en [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
 
 ## Problema
 
@@ -19,7 +20,10 @@ typeof fetch;        // undefined
 - Implementados: `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`,
   `atob`/`btoa`, `AbortController`/`AbortSignal`, `Blob`/`File`/`FormData`
   (`src/builtins/web_*.zig`).
-- Fixtures: `tests/compat/web-apis`, `web-blob`, `web-url`, `web-text`.
+- Fixtures: `tests/compat/web-apis` y `web-blob`; no existen `web-url` ni
+  `web-text` como archivos separados.
+- `globalThis.URL`/`globalThis.TextEncoder` son `undefined`; solo funcionan
+  como identificadores léxicos. Es un prerrequisito de fetch.
 
 ## Alcance
 
@@ -32,9 +36,11 @@ typeof fetch;        // undefined
 - `queueMicrotask` (coordinado con event loop).
 
 ### P1 — Red
-- `fetch` con `GET`/`POST`, headers, body, redirects, timeout y abort.
-- `Response.json()`, `text()`, `arrayBuffer()`, `status`, `ok`, `headers`.
-- TLS: decidir entre backend nativo o librería; documentar el trust store.
+- `fetch` con `GET`/`POST`, headers, body, redirects y abort. Contrato:
+  [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
+- `Response.json()`, `text()`, `arrayBuffer()`, `bytes()`, `status`, `ok`,
+  `headers`; body bufferizado y `response.body === null` en P0.
+- TLS: `std.http.Client` nativo con trust store del sistema; sin libcurl.
 - `WebSocket` solo después de estabilizar fetch.
 
 ### P2 — Extras
@@ -51,9 +57,9 @@ typeof fetch;        // undefined
 
 ## Tests
 
-- `tests/compat/web-url.js` / `.lou`.
-- `tests/compat/web-text.js` / `.lou` (UTF-8, surrogate pairs).
-- `tests/compat/web-fetch.js` / `.lou` con un servidor local efímero.
+- `tests/compat/web-apis.js` / `.lou`.
+- `tests/compat/web-blob.js` / `.lou`.
+- `tests/web/run.sh` con un servidor local efímero para fetch.
 - Tests de abort/timeout sin red externa.
 
 ## Criterio de aceptación
@@ -61,12 +67,14 @@ typeof fetch;        // undefined
 - `new URL("https://x.test/a?b=1").searchParams.get("b") === "1"`. ✅
 - `new TextDecoder().decode(new TextEncoder().encode("ñ")) === "ñ"`. ✅
 - `fetch` contra servidor local devuelve status/body correctos y respeta abort. ❌
+  (ver `specs/web/fetch-contract.md`).
 - Sin tests que dependan de Internet. ✅
 
 ## Dependencias
 
 - `runtime-event-loop.md` para async/abort.
 - `node-platform-apis.md` para Buffer/http compartido.
+- `specs/web/fetch-contract.md` para el contrato ejecutable.
 
 ## Gotchas
 
