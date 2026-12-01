@@ -2,6 +2,7 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const RegexEngine = @import("regex.zig");
+const RegexCache = @import("cache.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
 const coercion = @import("../../coercion.zig");
@@ -13,13 +14,36 @@ fn cachedRegexDeinit(ptr: *anyopaque, allocator: std.mem.Allocator) void {
     allocator.destroy(re);
 }
 
+fn cachedEntryDeinit(ptr: *anyopaque, allocator: std.mem.Allocator) void {
+    _ = allocator;
+    const entry: *RegexCache.Cache.Entry = @alignCast(@ptrCast(ptr));
+    entry.release();
+}
+
+/// Lazily attach the root environment's shared compile cache to a new
+/// RegExpValue. Missing the cache is not fatal: the value falls back to its
+/// own private compiled Regex.
+pub fn attachCache(env: *Environment, regexp: *Types.RegExpValue) void {
+    const root = env.root();
+    if (root.regexp_cache) |cache_ptr| {
+        regexp.cache = cache_ptr;
+        return;
+    }
+    const cache = RegexCache.Cache.init(root.allocator) catch return;
+    root.regexp_cache = @ptrCast(cache);
+    root.regexp_cache_deinit = RegexCache.deinitThunk;
+    regexp.cache = @ptrCast(cache);
+}
+
 fn getOrCompile(regexp: *Types.RegExpValue) !*RegexEngine.Regex {
     if (regexp.cached) |c| {
+        if (regexp.cache != null) {
+            return &@as(*RegexCache.Cache.Entry, @alignCast(@ptrCast(c))).regex;
+        }
         return @as(*RegexEngine.Regex, @alignCast(@ptrCast(c)));
     }
-    const compiled = try regexp.allocator.create(RegexEngine.Regex);
-    errdefer regexp.allocator.destroy(compiled);
-    compiled.* = try RegexEngine.Regex.compile(regexp.allocator, regexp.pattern, .{
+
+    const regex_flags = RegexEngine.Flags{
         .global = regexp.global,
         .ignore_case = regexp.ignore_case,
         .multiline = regexp.multiline,
@@ -28,7 +52,23 @@ fn getOrCompile(regexp: *Types.RegExpValue) !*RegexEngine.Regex {
         .unicode_sets = regexp.unicode_sets,
         .sticky = regexp.sticky,
         .has_indices = regexp.has_indices,
-    });
+    };
+
+    if (regexp.cache) |cache_ptr| {
+        const cache: *RegexCache.Cache = @alignCast(@ptrCast(cache_ptr));
+        if (cache.acquire(regexp.pattern, regexp.flags, regex_flags) catch null) |entry| {
+            regexp.cached = @ptrCast(entry);
+            regexp.cached_deinit = cachedEntryDeinit;
+            return &entry.regex;
+        }
+        // Cache allocation failed: compile privately and stop treating this
+        // value as a cache owner, since its cached pointer is a plain Regex.
+        regexp.cache = null;
+    }
+
+    const compiled = try regexp.allocator.create(RegexEngine.Regex);
+    errdefer regexp.allocator.destroy(compiled);
+    compiled.* = try RegexEngine.Regex.compile(regexp.allocator, regexp.pattern, regex_flags);
     regexp.cached = @ptrCast(compiled);
     regexp.cached_deinit = cachedRegexDeinit;
     return compiled;

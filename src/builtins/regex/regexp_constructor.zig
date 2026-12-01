@@ -1,11 +1,25 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
+const RegexCache = @import("cache.zig");
 const RegExpValue = Types.RegExpValue;
+
+fn attachCache(env: *Types.Environment, regexp: *RegExpValue) void {
+    const root = env.root();
+    if (root.regexp_cache) |cache_ptr| {
+        regexp.cache = cache_ptr;
+        return;
+    }
+    const cache = RegexCache.Cache.init(root.allocator) catch return;
+    root.regexp_cache = @ptrCast(cache);
+    root.regexp_cache_deinit = RegexCache.deinitThunk;
+    regexp.cache = @ptrCast(cache);
+}
 
 pub fn RegExpConstructor(args: []const Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
         const regexp = RegExpValue.init(env.allocator, "", "") catch return .{ .value = .{ .void = {} } };
-env.regexp_objects.append(env.allocator, regexp) catch {
+        attachCache(env, regexp);
+        env.regexp_objects.append(env.allocator, regexp) catch {
             regexp.deinit();
             return .{ .value = .{ .void = {} } };
         };
@@ -29,6 +43,7 @@ env.regexp_objects.append(env.allocator, regexp) catch {
     };
 
     const regexp = RegExpValue.init(env.allocator, pattern, flags) catch return .{ .value = .{ .void = {} } };
+    attachCache(env, regexp);
     env.regexp_objects.append(env.allocator, regexp) catch {
         regexp.deinit();
         return .{ .value = .{ .void = {} } };

@@ -155,12 +155,14 @@ inline a literales, `.`, clases, anclas y backreferences.
       patrón y la VM arranca desde `inicio - max_width`; los patrones sin
       ancho acotado conservan la búsqueda completa.
 
-- [ ] **Cache LRU de patrones compilados** — Actualmente el cache es por
-      objeto `RegExpValue`. Un cache global con política LRU beneficiaría
-      a aplicaciones que crean muchos regexps temporales.
+- [x] **Cache LRU de patrones compilados** — `cache.zig` mantiene un cache
+      por entorno raíz, indexado por patrón y flags canónicos, con conteo de
+      referencias y LRU de 64 entradas. Los regexps temporales reutilizan el
+      programa compilado; los valores sueltos conservan su cache privado.
 
-- [ ] **Compilación lazy diferida** — No compilar el regexp hasta el
-      primer `exec`/`test`. Ya implementado parcialmente (campo `cached`).
+- [x] **Compilación lazy diferida** — El constructor solo crea el
+      `RegExpValue`; el programa se compila en el primer `exec`/`test` y queda
+      cacheado para las siguientes operaciones.
 
 ### Testing
 

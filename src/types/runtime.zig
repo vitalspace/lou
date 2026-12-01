@@ -405,6 +405,9 @@ pub const RegExpValue = struct {
     sticky: bool,
     has_indices: bool,
     last_index: u32,
+    /// Root-environment compile cache. Null for standalone values and for
+    /// values created before the cache exists; those compile privately.
+    cache: ?*anyopaque = null,
     cached: ?*anyopaque = null,
     cached_deinit: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
 
@@ -438,6 +441,7 @@ pub const RegExpValue = struct {
             .sticky = std.mem.indexOfScalar(u8, flags_str, 'y') != null,
             .has_indices = std.mem.indexOfScalar(u8, flags_str, 'd') != null,
             .last_index = 0,
+            .cache = null,
             .cached = null,
         };
         return obj;

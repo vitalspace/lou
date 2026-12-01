@@ -381,7 +381,13 @@ Pattern String
      ▼
 ┌──────────────────────────────┐
 │  src/types/runtime.zig       │  RegExpValue struct con flags,
-│                              │  pattern, lastIndex, cache
+│                              │  pattern, lastIndex y cache privado
+└──────────────────────────────┘
+     │
+     ▼
+┌──────────────────────────────┐
+│  src/builtins/regex/cache.zig│  Cache LRU por entorno raíz:
+│                              │  pattern + flags → Regex compartido
 └──────────────────────────────┘
 ```
 
@@ -394,6 +400,7 @@ Pattern String
 | `src/builtins/regex/engine/compiler.zig` | AST → bytecode (`Program`, `Instruction`, `Opcode`) |
 | `src/builtins/regex/engine/vm.zig` | VM backtracking: `Vm`, `Thread`, `ExecState`, `MatchResult` |
 | `src/builtins/regex/regex.zig` | API pública Zig: `Regex.compile()`, `testMatch()` |
+| `src/builtins/regex/cache.zig` | Cache LRU de programas compilados, con conteo de referencias |
 | `src/builtins/regex/regexp.zig` | Bridge JS→Regex: `execMatch()`, `execMatchAt()`, `findMatch()`, `testMatch()` |
 | `src/types/runtime.zig` | `RegExpValue: init()`, `deinit()`, `lastIndex()`, `setLastIndex()` |
 
@@ -403,13 +410,14 @@ Pattern String
 JS: /hello/gi
   → Lexer detecta RegExpLiteral
   → Parser JS: Node { .RegExpLiteral = { "hello", "gi" } }
-  → Evaluator: ast.RegExpValue.init(allocator, "hello", "gi")
+  → RegExpConstructor: RegExpValue.init(allocator, "hello", "gi")
      → RegExpValue { pattern="hello", flags="gi",
          global=true, ignore_case=true, ...,
-         cached=null }
-  → Primer uso: getOrCompile() llama Regex.compile()
-     → Parser regex → AST → Compiler → Program
-     → cached = Program
+         cache=<cache raíz>, cached=null }
+  → Primer uso: getOrCompile() consulta el cache raíz (pattern + flags)
+     → Hit: reutiliza el Program ya compilado
+     → Miss: Parser regex → AST → Compiler → Program, y lo cachea
+     → cached = Program / Entrada del cache
   → execMatch() / testMatch() usan vm.exec()
 ```
 

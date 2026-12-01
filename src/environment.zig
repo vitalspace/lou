@@ -114,6 +114,10 @@ pub const Environment = struct {
     next_symbol_id: u64 = 12,
     bigints: std.ArrayList(*ast.BigIntValue),
     regexp_objects: std.ArrayList(*ast.RegExpValue),
+    /// Root-only shared cache of compiled regex programs. Stored as an
+    /// opaque pointer to keep this module independent from the regex engine.
+    regexp_cache: ?*anyopaque = null,
+    regexp_cache_deinit: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
     generators: std.ArrayList(*ast.GeneratorObject),
     owned_strings: std.ArrayList([]const u8),
     /// Root-only legacy `RegExp` static properties (last exec state).
@@ -944,6 +948,11 @@ pub const Environment = struct {
             r.deinit();
         }
         self.regexp_objects.deinit(self.allocator);
+        if (self.regexp_cache) |cache| {
+            if (self.regexp_cache_deinit) |cleanup| cleanup(cache, self.allocator);
+            self.regexp_cache = null;
+            self.regexp_cache_deinit = null;
+        }
 
         for (self.synthetic_asts.items) |node| {
             ast.freeAst(self.allocator, node);
