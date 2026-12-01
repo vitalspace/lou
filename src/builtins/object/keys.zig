@@ -15,6 +15,28 @@ pub fn Keys(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     }
 
     const obj = args[0];
+    if (obj == .array) {
+        const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+        env.arrays.append(env.allocator, arr) catch {
+            arr.deinit();
+            return .{ .value = .{ .void = {} } };
+        };
+        for (obj.array.elements.items, 0..) |element, i| {
+            if (element == .hole) continue;
+            const key = std.fmt.allocPrint(env.allocator, "{d}", .{i}) catch return .{ .value = .{ .void = {} } };
+            env.owned_strings.append(env.allocator, key) catch {};
+            arr.elements.append(env.allocator, .{ .string = key }) catch return .{ .value = .{ .void = {} } };
+        }
+        if (obj.array.extras) |extras| {
+            var it = extras.properties.iterator();
+            while (it.next()) |entry| {
+                const owned = env.allocator.dupe(u8, entry.key_ptr.*) catch return .{ .value = .{ .void = {} } };
+                env.owned_strings.append(env.allocator, owned) catch {};
+                arr.elements.append(env.allocator, .{ .string = owned }) catch return .{ .value = .{ .void = {} } };
+            }
+        }
+        return .{ .value = .{ .array = arr } };
+    }
     if (obj != .js_object) {
         const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
         env.arrays.append(env.allocator, arr) catch {

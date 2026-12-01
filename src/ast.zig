@@ -99,6 +99,11 @@ pub const NodeType = enum {
     ClassExpression,
 };
 
+pub const NamedExport = struct {
+    local: []const u8,
+    exported: []const u8,
+};
+
 pub const ClassMethodKind = enum { method, constructor, get, set };
 
 pub const ClassMethod = struct {
@@ -174,6 +179,7 @@ pub const Node = union(NodeType) {
     Assignment: struct {
         name: []const u8,
         value: *Node,
+        line: usize = 0,
     },
     UpdateExpression: struct {
         operand: *Node, // Identifier, MemberAccess, or ArrayIndex
@@ -183,18 +189,27 @@ pub const Node = union(NodeType) {
     ConstantDeclaration: struct {
         name: []const u8,
         value: ?*Node,
+        /// TypeScript type annotation after the name, if any.
+        type_annotation: ?[]const u8 = null,
+        type_line: usize = 0,
     },
     VariableDeclaration: struct {
         name: []const u8,
         value: ?*Node,
+        type_annotation: ?[]const u8 = null,
+        type_line: usize = 0,
     },
     LetDeclaration: struct {
         name: []const u8,
         value: ?*Node,
+        type_annotation: ?[]const u8 = null,
+        type_line: usize = 0,
     },
     UsingDeclaration: struct {
         name: []const u8,
         value: ?*Node,
+        type_annotation: ?[]const u8 = null,
+        type_line: usize = 0,
     },
     BlockStatement: struct {
         statements: []*Node,
@@ -248,6 +263,9 @@ pub const Node = union(NodeType) {
         param_defaults: []?*Node = &[_]?*Node{},
         is_async: bool = false,
         is_expression: bool = false,
+        param_types: []?[]const u8 = &[_]?[]const u8{},
+        return_type: ?[]const u8 = null,
+        line: usize = 0,
     },
     FunctionCall: struct {
         name: []const u8,
@@ -260,6 +278,9 @@ pub const Node = union(NodeType) {
         rest_param: ?[]const u8 = null,
         param_defaults: []?*Node = &[_]?*Node{},
         is_async: bool = false,
+        param_types: []?[]const u8 = &[_]?[]const u8{},
+        return_type: ?[]const u8 = null,
+        line: usize = 0,
     },
     MemberAccess: struct {
         object: *Node, // Nodo del objeto (ej: Identifier "console")
@@ -284,6 +305,10 @@ pub const Node = union(NodeType) {
     ExportStatement: struct {
         declaration: *Node,
         is_default: bool,
+        named_exports: ?[]NamedExport = null,
+        from_module: ?[]const u8 = null,
+        export_all: bool = false,
+        namespace_export: ?[]const u8 = null,
     },
     GeneratorDeclaration: struct {
         name: []const u8,
@@ -294,6 +319,9 @@ pub const Node = union(NodeType) {
         param_defaults: []?*Node = &[_]?*Node{},
         is_async: bool = false,
         is_expression: bool = false,
+        param_types: []?[]const u8 = &[_]?[]const u8{},
+        return_type: ?[]const u8 = null,
+        line: usize = 0,
     },
     YieldExpression: struct {
         value: ?*Node, // null for bare yield

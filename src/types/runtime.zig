@@ -7,6 +7,10 @@ pub const ArrayObject = struct {
     allocator: std.mem.Allocator,
     elements: std.ArrayListAligned(Value, null),
     extras: ?*ObjectValue = null,
+    /// Custom [[Prototype]] installed by Object.setPrototypeOf. When
+    /// `prototype_set` is false the array inherits Array.prototype.
+    prototype: ?*ObjectValue = null,
+    prototype_set: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) !*ArrayObject {
         const obj = try allocator.create(ArrayObject);
@@ -380,6 +384,7 @@ pub const WellKnownSymbol = enum(u64) {
     asyncDispose = 10,
     asyncIterator = 11,
     unscopables = 12,
+    matchAll = 13,
 };
 
 pub fn symbolPropertyName(allocator: std.mem.Allocator, description: []const u8) ![]const u8 {
@@ -407,7 +412,19 @@ pub const RegExpValue = struct {
         const obj = try allocator.create(RegExpValue);
         const pattern_dup = try allocator.dupe(u8, pattern);
         errdefer allocator.free(pattern_dup);
-        const flags_dup = try allocator.dupe(u8, flags_str);
+        var canonical: [8]u8 = undefined;
+        var canonical_len: usize = 0;
+        const canonical_flags = [_]struct { ch: u8 }{
+            .{ .ch = 'd' }, .{ .ch = 'g' }, .{ .ch = 'i' }, .{ .ch = 'm' },
+            .{ .ch = 's' }, .{ .ch = 'u' }, .{ .ch = 'v' }, .{ .ch = 'y' },
+        };
+        for (canonical_flags) |flag| {
+            if (std.mem.indexOfScalar(u8, flags_str, flag.ch) != null) {
+                canonical[canonical_len] = flag.ch;
+                canonical_len += 1;
+            }
+        }
+        const flags_dup = try allocator.dupe(u8, canonical[0..canonical_len]);
         obj.* = .{
             .allocator = allocator,
             .pattern = pattern_dup,

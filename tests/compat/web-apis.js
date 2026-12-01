@@ -1,0 +1,23 @@
+const u = new URL('https://user:pass@example.com:8443/a/b?x=1&y=hello%20world#frag');
+console.log(u.href);
+console.log(u.protocol, u.username, u.password, u.host, u.hostname, u.port, u.pathname, u.search, u.hash, u.origin);
+console.log(u.searchParams.get('y'));
+console.log(u.searchParams.has('x'), u.searchParams.getAll('x').join(','));
+u.searchParams.append('z', 'a b');
+u.searchParams.set('x', '2');
+u.searchParams.delete('y');
+console.log(u.searchParams.toString());
+console.log(u.search);
+console.log(u.href);
+const u2 = new URL('/x?q=1', 'https://example.com/base');
+console.log(u2.href);
+const enc = new TextEncoder().encode('aé');
+console.log(enc.length, Array.from(enc).join(','));
+console.log(new TextDecoder().decode(enc));
+console.log(btoa('hello'), atob('aGVsbG8='));
+const c = new AbortController();
+console.log(c.signal.aborted);
+c.signal.onabort = () => console.log('aborted!');
+c.abort('stop');
+console.log(c.signal.aborted, c.signal.reason);
+try { c.signal.throwIfAborted(); } catch (e) { console.log('caught', e); }

@@ -36,7 +36,7 @@ fn keyString(env: *Types.Environment, v: Types.Value) ?[]const u8 {
 }
 
 fn newObject(env: *Types.Environment) ?*Ast.ObjectValue {
-    const obj = Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype) catch return null;
+    const obj = Ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype()) catch return null;
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return null;
@@ -449,22 +449,23 @@ pub fn GetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.Builti
         throwTypeError(env, "Object.getPrototypeOf called on non-object");
         return .{ .value = .{ .void = {} } };
     }
+    const object_proto = env.objectPrototype();
     const proto: ?*Ast.ObjectValue = switch (args[0]) {
         .js_object => |obj| obj.prototype,
-        .array => env.array_prototype orelse env.object_prototype,
-        .function, .closure, .generator, .object => env.function_prototype orelse env.object_prototype,
-        else => env.object_prototype,
+        .array => |arr| if (arr.prototype_set) arr.prototype else env.arrayPrototype(),
+        .function, .closure, .generator => if (callableNode(args[0])) |node| env.getFunctionObjectPrototype(node) else env.functionPrototype(),
+        .object => env.functionPrototype() orelse object_proto,
+        else => object_proto,
     };
     return .{ .value = if (proto) |p| .{ .js_object = p } else .{ .null = {} } };
 }
 
 /// `Object.setPrototypeOf(obj, proto)`.
 pub fn SetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len < 2 or args[0] != .js_object) {
+    if (args.len < 2 or !isObject(args[0])) {
         throwTypeError(env, "Object.setPrototypeOf called on non-object");
         return .{ .value = .{ .void = {} } };
     }
-    const target = args[0].js_object;
     const proto: ?*Ast.ObjectValue = switch (args[1]) {
         .null => null,
         .js_object => |p| p,
@@ -473,20 +474,55 @@ pub fn SetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.Builti
             return .{ .value = .{ .void = {} } };
         },
     };
-    if (!target.extensible) {
-        throwTypeError(env, "Cannot set prototype of a non-extensible object");
-        return .{ .value = .{ .void = {} } };
-    }
-    var cursor = proto;
-    while (cursor) |p| {
-        if (p == target) {
-            throwTypeError(env, "Cyclic __proto__ value");
+    switch (args[0]) {
+        .js_object => |target| {
+            if (!target.extensible) {
+                throwTypeError(env, "Cannot set prototype of a non-extensible object");
+                return .{ .value = .{ .void = {} } };
+            }
+            var cursor = proto;
+            while (cursor) |p| {
+                if (p == target) {
+                    throwTypeError(env, "Cyclic __proto__ value");
+                    return .{ .value = .{ .void = {} } };
+                }
+                cursor = p.prototype;
+            }
+            target.prototype = proto;
+            return .{ .value = .{ .js_object = target } };
+        },
+        .array => |target| {
+            target.prototype = proto;
+            target.prototype_set = true;
+            return .{ .value = args[0] };
+        },
+        .function, .closure, .generator => {
+            const node = callableNode(args[0]) orelse {
+                throwTypeError(env, "Object.setPrototypeOf called on non-object");
+                return .{ .value = .{ .void = {} } };
+            };
+            env.setFunctionObjectPrototype(node, proto) catch {
+                throwTypeError(env, "Object.setPrototypeOf failed");
+                return .{ .value = .{ .void = {} } };
+            };
+            return .{ .value = args[0] };
+        },
+        else => {
+            throwTypeError(env, "Object.setPrototypeOf called on non-object");
             return .{ .value = .{ .void = {} } };
-        }
-        cursor = p.prototype;
+        },
     }
-    target.prototype = proto;
-    return .{ .value = .{ .js_object = target } };
+}
+
+/// Extract the AST node identity of a callable value, used by the function
+/// side table that stores own properties and a custom [[Prototype]].
+fn callableNode(value: Types.Value) ?*Ast.Node {
+    return switch (value) {
+        .function => |f| @ptrCast(@alignCast(f)),
+        .closure => |c| @ptrCast(@alignCast(c.func_node)),
+        .generator => |g| @ptrCast(@alignCast(g.func_node)),
+        else => null,
+    };
 }
 
 pub fn Freeze(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {

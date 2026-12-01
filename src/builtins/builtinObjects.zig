@@ -26,12 +26,18 @@ const PROMISE_OBJECT = @import("./promise/promise.zig").PROMISE_OBJECT;
 const REFLECT_OBJECT = @import("./reflect/reflect.zig").REFLECT_OBJECT;
 const JSON_OBJECT = @import("./json/json.zig").JSON_OBJECT;
 const intl = @import("./intl/intl.zig");
+const webUrl = @import("./web_url.zig");
+const webText = @import("./web_text.zig");
+const webAbort = @import("./web_abort.zig");
+const webBlob = @import("./web_blob.zig");
 const NUMBER_OBJECT = @import("./number/number_object.zig").NUMBER_OBJECT;
 const REGEXP_OBJECT = @import("./regex/regexp.zig").REGEXP_OBJECT;
 const PROXY_OBJECT = @import("./proxy.zig").PROXY_OBJECT;
 const SYMBOL_OBJECT = @import("./symbol.zig").SYMBOL_OBJECT;
 const typed = @import("./typedarray.zig");
 const temporal = @import("./temporal.zig");
+const platform = @import("../platform.zig");
+const eventLoop = @import("../event_loop.zig");
 
 pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &CONSOLE_OBJECT,
@@ -64,6 +70,17 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &intl.NUMBERFORMAT_OBJECT,
     &intl.DATETIMEFORMAT_OBJECT,
     &intl.COLLATOR_OBJECT,
+    &intl.PLURALRULES_OBJECT,
+    &intl.SEGMENTER_OBJECT,
+    &webUrl.URL_OBJECT,
+    &webUrl.URLSEARCHPARAMS_OBJECT,
+    &webText.TEXTENCODER_OBJECT,
+    &webText.TEXTDECODER_OBJECT,
+    &webAbort.ABORTCONTROLLER_OBJECT,
+    &webAbort.ABORTSIGNAL_OBJECT,
+    &webBlob.BLOB_OBJECT,
+    &webBlob.FILE_OBJECT,
+    &webBlob.FORMDATA_OBJECT,
     &NUMBER_OBJECT,
     &REGEXP_OBJECT,
     &PROXY_OBJECT,
@@ -94,4 +111,6 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &temporal.CALENDAR_OBJECT,
     &temporal.TIME_ZONE_OBJECT,
     &temporal.NOW_OBJECT,
+    &platform.BUFFER_OBJECT,
+    &eventLoop.TIMEOUT_OBJECT,
 };

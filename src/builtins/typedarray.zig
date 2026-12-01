@@ -151,6 +151,7 @@ fn allocateBuffer(env: *Environment, len: usize, shared: bool) !*Types.ObjectVal
 
     const obj = try Types.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
+    obj.prototype = env.getBuiltinPrototype(if (shared) "SharedArrayBuffer" else "ArrayBuffer");
 
     try obj.properties.put(TYPE_KEY, .{ .string = if (shared) "SharedArrayBuffer" else "ArrayBuffer" });
     try obj.properties.put(BUFFER_BYTES_KEY, .{ .string = bytes });
@@ -169,6 +170,7 @@ fn createView(env: *Environment, kind: Kind, buffer: Types.Value, byte_offset: u
 
     const obj = try Types.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
+    obj.prototype = env.getBuiltinPrototype(info.name);
     try obj.properties.put(TYPE_KEY, .{ .string = "TypedArray" });
     try obj.properties.put(TYPED_KIND_KEY, .{ .string = info.name });
     try obj.properties.put(TYPED_BUFFER_KEY, buffer);
@@ -184,6 +186,7 @@ fn createDataView(env: *Environment, buffer: Types.Value, byte_offset: usize, le
 
     const obj = try Types.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
+    obj.prototype = env.getBuiltinPrototype("DataView");
     try obj.properties.put(TYPE_KEY, .{ .string = "DataView" });
     try obj.properties.put(VIEW_BUFFER_KEY, buffer);
     try obj.properties.put(VIEW_OFFSET_KEY, .{ .integer = @intCast(byte_offset) });

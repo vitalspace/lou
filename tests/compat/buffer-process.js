@@ -1,0 +1,16 @@
+const b = Buffer.from('hello');
+console.log(b.length, b.toString(), b[0], b[4], b[9]);
+console.log(Buffer.isBuffer(b), Buffer.isBuffer('x'));
+console.log(Buffer.byteLength('héllo'), Buffer.byteLength('68656c6c6f', 'hex'));
+const h = Buffer.from('68656c6c6f', 'hex');
+console.log(h.toString(), h.toString('hex'), h.toString('base64'));
+console.log(Buffer.alloc(4, 65).toString());
+console.log(Buffer.concat([Buffer.from('ab'), Buffer.from('cd')]).toString());
+console.log(b.slice(1, 3).toString(), b.equals(Buffer.from('hello')), b.compare(Buffer.from('hellp')));
+const w = Buffer.alloc(5);
+console.log(w.write('abc'), w.toString('hex'));
+w.fill(65, 3);
+console.log(w.toString());
+console.log(process.argv.length >= 2, process.platform, typeof process.cwd(), typeof process.env);
+process.nextTick(() => console.log('tick'));
+queueMicrotask(() => console.log('micro'));

@@ -722,7 +722,10 @@ pub const Compiler = struct {
         // Only for-let loops whose body may create a closure need a fresh
         // binding per iteration; plain loops keep the fast path.
         const per_iter = has_lexical_init and ast.containsClosure(f.body);
-        if (!per_iter and self.tryOptimizeSimpleLoop(n)) return;
+        // A labeled loop must be registered in loop_stack so `break outer` can
+        // find it; the simple-loop fast path does not call pushLoop.
+        const is_labeled = self.pending_loop_label != null;
+        if (!per_iter and !is_labeled and self.tryOptimizeSimpleLoop(n)) return;
         if (per_iter) self.emitScopeOp(.enter_loop_scope, scope_names.items);
         if (f.init) |initNode| {
             if (initNode.* == .BlockStatement) {
@@ -1664,6 +1667,20 @@ pub const VM = struct {
     /// createObjectPrototype.
     fn dispatchObjectProtoMethod(stub_name: []const u8, this_val: Value, args: []Value, env: *Environment) anyerror!Value {
         if (std.mem.eql(u8, stub_name, "toString")) {
+            if (this_val == .js_object) {
+                if (this_val.js_object.properties.get("@@toStringTag")) |tag| {
+                    if (tag == .string) {
+                        const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                        env.owned_strings.append(env.allocator, text) catch {};
+                        return .{ .string = text };
+                    }
+                }
+            }
+            if (this_val == .array) return .{ .string = "[object Array]" };
+            if (this_val == .function or this_val == .closure) return .{ .string = "[object Function]" };
+            if (this_val == .regexp) return .{ .string = "[object RegExp]" };
+            if (this_val == .null) return .{ .string = "[object Null]" };
+            if (this_val == .void) return .{ .string = "[object Undefined]" };
             return .{ .string = "[object Object]" };
         }
         if (std.mem.eql(u8, stub_name, "valueOf")) {
@@ -2250,6 +2267,30 @@ pub const VM = struct {
                             } else {
                                 self.push(.{ .void = {} });
                             }
+                        } else if (idx == .string) {
+                            const key = idx.string;
+                            if (std.mem.eql(u8, key, "length")) {
+                                self.push(.{ .integer = @intCast(arr.array.elements.items.len) });
+                            } else {
+                                var numeric_index: ?usize = null;
+                                if (key.len > 0 and (key.len == 1 or key[0] != '0')) {
+                                    var all_digits = true;
+                                    for (key) |ch| {
+                                        if (!std.ascii.isDigit(ch)) {
+                                            all_digits = false;
+                                            break;
+                                        }
+                                    }
+                                    if (all_digits) numeric_index = std.fmt.parseInt(usize, key, 10) catch null;
+                                }
+                                if (numeric_index) |i| {
+                                    self.push(arrayGet(arr.array, i));
+                                } else if (arr.array.extras) |extras| {
+                                    self.push(extras.properties.get(key) orelse .{ .void = {} });
+                                } else {
+                                    self.push(.{ .void = {} });
+                                }
+                            }
                         } else if (idx == .big_int) {
                             // BigInt index: convert to i64 with precision check.
                             // - Out-of-range / non-integer / negative -> undefined (void).
@@ -2284,6 +2325,23 @@ pub const VM = struct {
                     } else if (typedArrayMod.isTypedArray(arr)) {
                         self.push(typedArrayMod.getIndex(arr, idx, self.env));
                     } else if (arr == .js_object) {
+                        if (arr.js_object.properties.get("@@type")) |tag| {
+                            if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
+                                const n: ?usize = switch (idx) {
+                                    .integer => |i| if (i >= 0) @intCast(i) else null,
+                                    .float => |f| if (f >= 0 and f == @trunc(f)) @intFromFloat(f) else null,
+                                    .string => |s| std.fmt.parseInt(usize, s, 10) catch null,
+                                    else => null,
+                                };
+                                const bytes = arr.js_object.properties.get("@@bytes") orelse Value{ .void = {} };
+                                if (n != null and bytes == .array and n.? < bytes.array.elements.items.len) {
+                                    self.push(bytes.array.elements.items[n.?]);
+                                } else {
+                                    self.push(.{ .void = {} });
+                                }
+                                continue;
+                            }
+                        }
                         if (idx == .symbol) {
                             const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.description});
                             defer self.env.allocator.free(prop_name);
@@ -2308,6 +2366,35 @@ pub const VM = struct {
                                 else => return error.InvalidIndex,
                             };
                             self.push(arr.js_object.properties.get(key) orelse .{ .void = {} });
+                        }
+                    } else if (arr == .object) {
+                        const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(arr.object));
+                        const key: []const u8 = switch (idx) {
+                            .string => |s| s,
+                            .symbol => |sym| blk: {
+                                const k = ast.symbolPropertyName(self.env.allocator, sym.property_key) catch return error.OutOfMemory;
+                                self.env.owned_strings.append(self.env.allocator, k) catch {};
+                                break :blk k;
+                            },
+                            else => {
+                                self.push(.{ .void = {} });
+                                continue;
+                            },
+                        };
+                        if (self.env.isBuiltinPropertyDeleted(bObjPtr.name, key)) {
+                            self.push(.{ .void = {} });
+                        } else if (std.mem.eql(u8, bObjPtr.name, "RegExp") and self.env.getRegExpLegacyProperty(key) != null) {
+                            self.push(self.env.getRegExpLegacyProperty(key).?);
+                        } else if (std.mem.eql(u8, key, "name")) {
+                            self.push(.{ .string = bObjPtr.name });
+                        } else if (std.mem.eql(u8, key, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
+                            self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
+                        } else if (bObjPtr.getStaticMethod(key) != null) {
+                            self.push(try self.createBuiltinMethodStub(bObjPtr.name, key));
+                        } else if (bObjPtr.getProperty(key)) |prop_val| {
+                            self.push(prop_val);
+                        } else {
+                            self.push(.{ .void = {} });
                         }
                     } else if (arr == .function or arr == .closure) {
                         const fn_node: *ast.Node = switch (arr) {
@@ -2356,7 +2443,95 @@ pub const VM = struct {
                         } else {
                             self.push(.{ .void = {} });
                         }
-                    } else {}
+                    } else if (arr == .string) {
+                        if (idx == .symbol) {
+                            const prop_name = try ast.symbolPropertyName(self.env.allocator, idx.symbol.property_key);
+                            defer self.env.allocator.free(prop_name);
+                            if (self.env.getBuiltinPrototype("String")) |proto| {
+                                self.push(proto.properties.get(prop_name) orelse .{ .void = {} });
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        } else {
+                            const n: ?usize = switch (idx) {
+                                .integer => |i| if (i >= 0) @intCast(i) else null,
+                                .float => |f| if (f >= 0 and f == @trunc(f)) @intFromFloat(f) else null,
+                                else => null,
+                            };
+                            if (n) |i| {
+                                if (i < arr.string.len) {
+                                    const ch = try self.env.allocator.dupe(u8, arr.string[i .. i + 1]);
+                                    self.env.owned_strings.append(self.env.allocator, ch) catch {};
+                                    self.push(.{ .string = ch });
+                                } else {
+                                    self.push(.{ .void = {} });
+                                }
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        }
+                    } else if (arr == .regexp) {
+                        if (idx == .symbol) {
+                            const prop_name = try ast.symbolPropertyName(self.env.allocator, idx.symbol.property_key);
+                            defer self.env.allocator.free(prop_name);
+                            if (self.env.getBuiltinPrototype("RegExp")) |proto| {
+                                self.push(proto.properties.get(prop_name) orelse .{ .void = {} });
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        } else {
+                            const key: ?[]const u8 = switch (idx) {
+                                .string => |s| s,
+                                .integer => |i| blk: {
+                                    var buf: [32]u8 = undefined;
+                                    const s = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return error.OutOfMemory;
+                                    const owned = try self.env.allocator.dupe(u8, s);
+                                    self.env.owned_strings.append(self.env.allocator, owned) catch {};
+                                    break :blk owned;
+                                },
+                                .float => |f| blk: {
+                                    var buf: [64]u8 = undefined;
+                                    const s = std.fmt.bufPrint(&buf, "{d}", .{f}) catch return error.OutOfMemory;
+                                    const owned = try self.env.allocator.dupe(u8, s);
+                                    self.env.owned_strings.append(self.env.allocator, owned) catch {};
+                                    break :blk owned;
+                                },
+                                else => null,
+                            };
+                            if (key) |k| {
+                                self.push(regexpMod.getProperty(arr.regexp, k));
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        }
+                    } else {
+                        // Primitive receivers: symbol-keyed prototype methods
+                        // resolve through the matching builtin prototype; any
+                        // other index is undefined. Never leave the stack
+                        // unbalanced here.
+                        if (idx == .symbol) {
+                            const proto_name: ?[]const u8 = switch (arr) {
+                                .integer, .float => "Number",
+                                .boolean => "Boolean",
+                                .big_int => "BigInt",
+                                .symbol => "Symbol",
+                                else => null,
+                            };
+                            if (proto_name) |name| {
+                                if (self.env.getBuiltinPrototype(name)) |proto| {
+                                    const prop_name = try ast.symbolPropertyName(self.env.allocator, idx.symbol.property_key);
+                                    defer self.env.allocator.free(prop_name);
+                                    self.push(proto.properties.get(prop_name) orelse .{ .void = {} });
+                                } else {
+                                    self.push(.{ .void = {} });
+                                }
+                            } else {
+                                self.push(.{ .void = {} });
+                            }
+                        } else {
+                            self.push(.{ .void = {} });
+                        }
+                    }
                 },
                 .get_prop => {
                     const ci = self.readU16();
@@ -2369,11 +2544,39 @@ pub const VM = struct {
                     if (obj == .array and std.mem.eql(u8, p, "length")) {
                         self.push(.{ .integer = @intCast(obj.array.elements.items.len) });
                     } else if (obj == .array) {
-                        if (self.env.getBuiltinPrototype("Array")) |proto| {
-                            self.push(proto.properties.get(p) orelse .{ .void = {} });
-                        } else {
-                            self.push(.{ .void = {} });
+                        if (obj.array.extras) |extras| {
+                            if (extras.properties.get(p)) |v| {
+                                self.push(v);
+                                continue;
+                            }
                         }
+                        var arr_proto: ?*ast.ObjectValue = if (obj.array.prototype_set)
+                            obj.array.prototype
+                        else
+                            self.env.getBuiltinPrototype("Array");
+                        var arr_found = false;
+                        while (arr_proto) |o| {
+                            if (o.properties.get(p)) |v| {
+                                if (self.accessorPart(v, "get")) |getter| {
+                                    const r = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch |err| {
+                                        if (self.env.throw_hit) {
+                                            if (try self.deliverBuiltinThrow()) return;
+                                            return error.Thrown;
+                                        }
+                                        return err;
+                                    };
+                                    self.push(r);
+                                } else if (self.accessorPart(v, "set") != null) {
+                                    self.push(.{ .void = {} });
+                                } else {
+                                    self.push(v);
+                                }
+                                arr_found = true;
+                                break;
+                            }
+                            arr_proto = o.prototype;
+                        }
+                        if (!arr_found) self.push(.{ .void = {} });
                     } else if (obj == .string and std.mem.eql(u8, p, "length")) {
                         self.push(.{ .integer = @intCast(obj.string.len) });
                     } else if (typedArrayMod.isManaged(obj)) {
@@ -2445,12 +2648,37 @@ pub const VM = struct {
                         } else if (std.mem.eql(u8, p, "length")) {
                             self.push(self.functionLengthValue(fn_node));
                         } else {
-                            self.push(.{ .void = {} });
+                            var fn_proto: ?*ast.ObjectValue = self.env.getFunctionObjectPrototype(fn_node);
+                            var fn_found = false;
+                            while (fn_proto) |o| {
+                                if (o.properties.get(p)) |v| {
+                                    if (self.accessorPart(v, "get")) |getter| {
+                                        const r = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch |err| {
+                                            if (self.env.throw_hit) {
+                                                if (try self.deliverBuiltinThrow()) return;
+                                                return error.Thrown;
+                                            }
+                                            return err;
+                                        };
+                                        self.push(r);
+                                    } else if (self.accessorPart(v, "set") != null) {
+                                        self.push(.{ .void = {} });
+                                    } else {
+                                        self.push(v);
+                                    }
+                                    fn_found = true;
+                                    break;
+                                }
+                                fn_proto = o.prototype;
+                            }
+                            if (!fn_found) self.push(.{ .void = {} });
                         }
                     } else if (obj == .object) {
                         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
                         if (self.env.isBuiltinPropertyDeleted(bObjPtr.name, p)) {
                             self.push(.{ .void = {} });
+                        } else if (std.mem.eql(u8, bObjPtr.name, "RegExp") and self.env.getRegExpLegacyProperty(p) != null) {
+                            self.push(self.env.getRegExpLegacyProperty(p).?);
                         } else if (std.mem.eql(u8, p, "name")) {
                             self.push(.{ .string = bObjPtr.name });
                         } else if (std.mem.eql(u8, p, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
@@ -2471,7 +2699,7 @@ pub const VM = struct {
                     // Attach Object.prototype as the chain link so
                     // `obj.toString` / `obj.hasOwnProperty(...)` resolve
                     // via prototype-chain walk in method_call / get_prop.
-                    const proto = self.env.object_prototype;
+                    const proto = self.env.objectPrototype();
                     const obj = if (proto) |p|
                         ast.ObjectValue.initWithProto(self.env.allocator, p) catch unreachable
                     else
@@ -2500,6 +2728,16 @@ pub const VM = struct {
                         self.push(val);
                     } else if (obj == .regexp) {
                         regexpMod.setProperty(obj.regexp, p, val) catch {};
+                        self.push(val);
+                    } else if (obj == .array) {
+                        if (obj.array.extras == null) {
+                            const extras = ast.ObjectValue.init(self.env.allocator) catch {
+                                self.push(.{ .void = {} });
+                                continue;
+                            };
+                            obj.array.extras = extras;
+                        }
+                        obj.array.extras.?.properties.put(p, val) catch {};
                         self.push(val);
                     } else if (obj == .js_object) {
                         if (self.findAccessorValue(obj.js_object, p)) |acc| {
@@ -3016,7 +3254,8 @@ pub const VM = struct {
                                 break;
                             };
                             self.env.throw_hit = false;
-                            const r = md(&.{}, self.env);
+                            var one = [_]Value{obj};
+                            const r = md(&one, self.env);
                             if (try self.deliverBuiltinThrow()) continue;
                             switch (r) {
                                 .value => |v| self.push(v),
@@ -4065,6 +4304,24 @@ fn valToStr(a: std.mem.Allocator, buf: *std.ArrayList(u8), v: Value) void {
         .void => buf.appendSlice(a, "undefined") catch {},
         .null => buf.appendSlice(a, "null") catch {},
         .hole => buf.appendSlice(a, "undefined") catch {},
+        .regexp => |re| {
+            buf.append(a, '/') catch {};
+            buf.appendSlice(a, re.pattern) catch {};
+            buf.append(a, '/') catch {};
+            const flags = [_]struct { on: bool, ch: u8 }{
+                .{ .on = re.has_indices, .ch = 'd' },
+                .{ .on = re.global, .ch = 'g' },
+                .{ .on = re.ignore_case, .ch = 'i' },
+                .{ .on = re.multiline, .ch = 'm' },
+                .{ .on = re.dot_all, .ch = 's' },
+                .{ .on = re.unicode, .ch = 'u' },
+                .{ .on = re.unicode_sets, .ch = 'v' },
+                .{ .on = re.sticky, .ch = 'y' },
+            };
+            for (flags) |flag| {
+                if (flag.on) buf.append(a, flag.ch) catch {};
+            }
+        },
         else => buf.appendSlice(a, "[object]") catch {},
     }
 }

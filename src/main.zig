@@ -7,6 +7,8 @@ const Ast = @import("ast.zig");
 const Environment = @import("evaluator.zig").Environment;
 const evaluate = @import("evaluator.zig").evaluate;
 const drainPromiseJobs = @import("evaluator.zig").drainPromiseJobs;
+const runEventLoop = @import("event_loop.zig").runEventLoop;
+const platform = @import("platform.zig");
 const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
 const Lexer = @import("lexer.zig").Lexer;
 const Parser = @import("parser.zig").Parser;
@@ -121,6 +123,12 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
 
+    var argv = try std.ArrayList([]const u8).initCapacity(allocator, 4);
+    defer argv.deinit(allocator);
+    try argv.append(allocator, "lou");
+    try argv.append(allocator, filePath);
+    while (args_it.next()) |arg| try argv.append(allocator, arg);
+
     const content = try openFile(filePath, allocator, io);
     defer allocator.free(content);
 
@@ -139,10 +147,11 @@ pub fn main(init: std.process.Init) !void {
 
     if (should_typecheck) {
         var type_checker = TypeChecker.init(allocator, filePath);
-        try type_checker.check(program);
+        defer type_checker.deinit();
+        type_checker.check(program);
         if (type_checker.has_errors) {
             std.debug.print("Type checking failed for: {s}\n", .{filePath});
-            return;
+            std.process.exit(1);
         }
     }
 
@@ -233,12 +242,13 @@ pub fn main(init: std.process.Init) !void {
     }
     defer env_.deinit();
 
-    var dir_buf: []const u8 = ".";
-    if (std.mem.lastIndexOfScalar(u8, filePath, '/')) |idx| {
-        dir_buf = filePath[0..idx];
-    }
-
-    env_.module_dir = dir_buf;
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd_len = std.Io.Dir.cwd().realPath(io, &cwd_buf) catch 1;
+    const cwd = if (cwd_len > 0) cwd_buf[0..cwd_len] else ".";
+    const module_abs = try std.fs.path.resolve(allocator, &.{ cwd, filePath });
+    try env_.owned_strings.append(allocator, module_abs);
+    env_.module_path = module_abs;
+    env_.module_dir = std.fs.path.dirname(module_abs) orelse ".";
 
     const symbol_obj = try initSymbolObject(&env_);
     {
@@ -275,6 +285,7 @@ pub fn main(init: std.process.Init) !void {
     try global_this_obj.properties.put("Symbol", .{ .js_object = symbol_obj });
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });
+    try platform.installGlobals(&env_, argv.items, init.environ_map);
 
     // Script-level strict mode directive.
     if (program.len > 0 and program[0].* == .StringLiteral and std.mem.eql(u8, program[0].StringLiteral.value, "use strict")) {
@@ -294,7 +305,33 @@ pub fn main(init: std.process.Init) !void {
         std.mem.indexOf(u8, content, "Proxy") != null or
         // Direct eval needs the evaluator frame environment; the VM cannot
         // yet carry a first-class reference across the RHS of an assignment.
-        std.mem.indexOf(u8, content, "eval(") != null;
+        std.mem.indexOf(u8, content, "eval(") != null or
+        std.mem.indexOf(u8, content, "import") != null or
+        std.mem.indexOf(u8, content, "export") != null;
+
+    const entry_key = try allocator.dupe(u8, module_abs);
+    try env_.module_cache.put(entry_key, .{
+        .exports = @TypeOf(env_.exports).init(allocator),
+        .functions = @TypeOf(env_.functions).init(allocator),
+    });
+
+    // Make the entry module's exported functions visible to modules that
+    // import it while it is still evaluating (cycle support).
+    for (program) |stmt| {
+        var decl: ?*Ast.Node = null;
+        if (stmt.* == .FunctionDeclaration) {
+            decl = stmt;
+        } else if (stmt.* == .ExportStatement and !stmt.ExportStatement.is_default and stmt.ExportStatement.from_module == null) {
+            if (stmt.ExportStatement.declaration.* == .FunctionDeclaration) decl = stmt.ExportStatement.declaration;
+        }
+        if (decl) |function_node| {
+            const value = evaluate(function_node, &env_) catch continue;
+            if (env_.module_cache.getPtr(entry_key)) |entry| {
+                entry.exports.put(function_node.FunctionDeclaration.name, value) catch {};
+                entry.functions.put(function_node.FunctionDeclaration.name, function_node) catch {};
+            }
+        }
+    }
 
     if (use_vm and !needs_evaluator) {
         var chunk = Chunk.init(allocator);
@@ -322,5 +359,18 @@ pub fn main(init: std.process.Init) !void {
             _ = try evaluate(stmt, &env_);
         }
     }
+    if (env_.module_cache.getPtr(entry_key)) |entry| {
+        var export_it = env_.exports.iterator();
+        while (export_it.next()) |item| {
+            entry.exports.put(item.key_ptr.*, item.value_ptr.*) catch {};
+            if (env_.functions.get(item.key_ptr.*)) |function_node| {
+                entry.functions.put(item.key_ptr.*, function_node) catch {};
+            }
+        }
+        entry.status = .evaluated;
+    }
     drainPromiseJobs(&env_);
+    runEventLoop(&env_);
+    const exit_code = env_.exit_code orelse platform.processExitCode(&env_);
+    if (exit_code != 0) std.process.exit(exit_code);
 }

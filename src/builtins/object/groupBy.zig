@@ -52,7 +52,7 @@ pub fn GroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult
     const items = args[0];
     const callback = args[1];
 
-    const result_obj = Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype) catch {
+    const result_obj = Ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype()) catch {
         return .{ .value = .{ .void = {} } };
     };
     env.objects.append(env.allocator, result_obj) catch {

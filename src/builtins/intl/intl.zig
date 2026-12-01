@@ -53,7 +53,7 @@ fn separatorsFor(locale: []const u8) LocaleSeparators {
 }
 
 /// Helper: format a number with locale-aware thousands/decimal separators.
-fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const u8) ![]const u8 {
+pub fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const u8) ![]const u8 {
     const is_neg = n < 0;
     const abs_n = @abs(n);
     const whole: i64 = @intFromFloat(@floor(abs_n));
@@ -79,8 +79,8 @@ fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const u8) 
         buf_idx += 1;
     }
 
-    // Fractional part (2 decimals)
-    const frac_val: u32 = @intFromFloat(@round(frac * 100));
+    // Fractional part (up to 2 decimals, trailing zeros trimmed).
+    var frac_val: u32 = @intFromFloat(@round(frac * 100));
     if (frac_val == 0) {
         if (is_neg) {
             return try std.fmt.allocPrint(allocator, "-{s}", .{buf[0..buf_idx]});
@@ -88,12 +88,14 @@ fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const u8) 
             return try allocator.dupe(u8, buf[0..buf_idx]);
         }
     }
-
+    const one_digit = frac_val % 10 == 0;
+    if (one_digit) frac_val /= 10;
     if (is_neg) {
+        if (one_digit) return try std.fmt.allocPrint(allocator, "-{s}{c}{d}", .{ buf[0..buf_idx], sep.decimal, frac_val });
         return try std.fmt.allocPrint(allocator, "-{s}{c}{d:0>2}", .{ buf[0..buf_idx], sep.decimal, frac_val });
-    } else {
-        return try std.fmt.allocPrint(allocator, "{s}{c}{d:0>2}", .{ buf[0..buf_idx], sep.decimal, frac_val });
     }
+    if (one_digit) return try std.fmt.allocPrint(allocator, "{s}{c}{d}", .{ buf[0..buf_idx], sep.decimal, frac_val });
+    return try std.fmt.allocPrint(allocator, "{s}{c}{d:0>2}", .{ buf[0..buf_idx], sep.decimal, frac_val });
 }
 
 /// `Intl.prototype.NumberFormat(locale)` — called as method on Intl object, or via `new`.
@@ -210,12 +212,233 @@ pub fn DateTimeFormatFormat(args: []Types.Value, env: *Types.Environment) Types.
     return .{ .value = .{ .string = formatted } };
 }
 
+/// Base locale (before '-') used by the lightweight plural rules.
+fn localeLanguage(locale: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, locale, '-')) |dash| return locale[0..dash];
+    return locale;
+}
+
+fn pluralCategory(locale: []const u8, n: f64) []const u8 {
+    const lang = localeLanguage(locale);
+    const is_one = n == 1.0;
+    if (std.mem.eql(u8, lang, "fr")) return if (n == 0.0 or is_one) "one" else "other";
+    if (std.mem.eql(u8, lang, "es") or std.mem.eql(u8, lang, "it") or std.mem.eql(u8, lang, "pt")) return if (is_one) "one" else "other";
+    if (std.mem.eql(u8, lang, "pl")) {
+        if (is_one) return "one";
+        const i: i64 = @intFromFloat(@floor(n));
+        const mod10 = @mod(i, 10);
+        const mod100 = @mod(i, 100);
+        if (i != 1 and mod10 >= 2 and mod10 <= 4 and !(mod100 >= 12 and mod100 <= 14)) return "few";
+        return "many";
+    }
+    return if (is_one) "one" else "other";
+}
+
+fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*Types.ObjectValue {
+    const obj = Types.ObjectValue.init(env.allocator) catch return null;
+    env.objects.append(env.allocator, obj) catch {
+        obj.deinit();
+        return null;
+    };
+    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    const owned_locale = env.allocator.dupe(u8, locale) catch locale;
+    env.owned_strings.append(env.allocator, owned_locale) catch {};
+    obj.properties.put("locale", .{ .string = owned_locale }) catch {};
+    return obj;
+}
+
+fn optionsString(value: Types.Value, key: []const u8) ?[]const u8 {
+    if (value != .js_object) return null;
+    const prop = value.js_object.properties.get(key) orelse return null;
+    return if (prop == .string) prop.string else null;
+}
+
+pub fn IntlPluralRules(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
+    const opts_idx: usize = if (isMethodCall(args)) 2 else 1;
+    const obj = localeObject(env, "PluralRules", locale) orelse return .{ .value = .{ .void = {} } };
+    const rule_type = if (opts_idx < args.len) optionsString(args[opts_idx], "type") orelse "cardinal" else "cardinal";
+    const type_owned = env.allocator.dupe(u8, rule_type) catch "cardinal";
+    env.owned_strings.append(env.allocator, type_owned) catch {};
+    obj.properties.put("type", .{ .string = type_owned }) catch {};
+    return .{ .value = .{ .js_object = obj } };
+}
+
+pub fn PluralRulesSelect(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 2 or args[0] != .js_object) return .{ .value = .{ .string = "other" } };
+    const n = toF64(args[1]);
+    if (std.math.isNan(n)) return .{ .value = .{ .string = "other" } };
+    var locale: []const u8 = "en-US";
+    if (args[0].js_object.properties.get("locale")) |lv| {
+        if (lv == .string) locale = lv.string;
+    }
+    return .{ .value = .{ .string = pluralCategory(locale, n) } };
+}
+
+fn pluralCategoriesFor(locale: []const u8) []const []const u8 {
+    const lang = localeLanguage(locale);
+    if (std.mem.eql(u8, lang, "es") or std.mem.eql(u8, lang, "fr")) return &.{ "one", "many", "other" };
+    if (std.mem.eql(u8, lang, "pl")) return &.{ "one", "few", "many", "other" };
+    return &.{ "one", "other" };
+}
+
+pub fn PluralRulesResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
+    const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.objects.append(env.allocator, obj) catch {
+        obj.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    var locale: []const u8 = "en-US";
+    if (args[0].js_object.properties.get("locale")) |lv| {
+        if (lv == .string) locale = lv.string;
+    }
+    obj.properties.put("locale", .{ .string = locale }) catch {};
+    obj.properties.put("type", .{ .string = "cardinal" }) catch {};
+    obj.properties.put("minimumIntegerDigits", .{ .integer = 1 }) catch {};
+    obj.properties.put("minimumFractionDigits", .{ .integer = 0 }) catch {};
+    obj.properties.put("maximumFractionDigits", .{ .integer = 3 }) catch {};
+    const cats = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .js_object = obj } };
+    env.arrays.append(env.allocator, cats) catch {};
+    for (pluralCategoriesFor(locale)) |cat| cats.elements.append(env.allocator, .{ .string = cat }) catch {};
+    obj.properties.put("pluralCategories", .{ .array = cats }) catch {};
+    return .{ .value = .{ .js_object = obj } };
+}
+
+pub fn IntlSegmenter(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
+    const opts_idx: usize = if (isMethodCall(args)) 2 else 1;
+    const obj = localeObject(env, "Segmenter", locale) orelse return .{ .value = .{ .void = {} } };
+    const granularity = if (opts_idx < args.len) optionsString(args[opts_idx], "granularity") orelse "grapheme" else "grapheme";
+    const gran_owned = env.allocator.dupe(u8, granularity) catch "grapheme";
+    env.owned_strings.append(env.allocator, gran_owned) catch {};
+    obj.properties.put("granularity", .{ .string = gran_owned }) catch {};
+    return .{ .value = .{ .js_object = obj } };
+}
+
+fn appendSegment(env: *Types.Environment, arr: *Types.ArrayObject, input: []const u8, start: usize, end: usize, word_like: ?bool) void {
+    const seg = Types.ObjectValue.init(env.allocator) catch return;
+    env.objects.append(env.allocator, seg) catch {
+        seg.deinit();
+        return;
+    };
+    const text = env.allocator.dupe(u8, input[start..end]) catch return;
+    env.owned_strings.append(env.allocator, text) catch {};
+    seg.properties.put("segment", .{ .string = text }) catch {};
+    seg.properties.put("index", .{ .integer = @intCast(start) }) catch {};
+    const input_owned = env.allocator.dupe(u8, input) catch input;
+    env.owned_strings.append(env.allocator, input_owned) catch {};
+    seg.properties.put("input", .{ .string = input_owned }) catch {};
+    if (word_like) |wl| seg.properties.put("isWordLike", .{ .boolean = wl }) catch {};
+    arr.elements.append(env.allocator, .{ .js_object = seg }) catch {};
+}
+
+fn isWordByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
+}
+
+fn segmentWords(env: *Types.Environment, arr: *Types.ArrayObject, input: []const u8) void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const start = i;
+        if (isWordByte(input[i])) {
+            while (i < input.len and isWordByte(input[i])) i += 1;
+            appendSegment(env, arr, input, start, i, true);
+        } else {
+            while (i < input.len and !isWordByte(input[i])) i += 1;
+            appendSegment(env, arr, input, start, i, false);
+        }
+    }
+}
+
+fn segmentGraphemes(env: *Types.Environment, arr: *Types.ArrayObject, input: []const u8) void {
+    var i: usize = 0;
+    while (i < input.len) {
+        const start = i;
+        const seq_len = std.unicode.utf8ByteSequenceLength(input[i]) catch 1;
+        i += @min(@as(usize, seq_len), input.len - i);
+        appendSegment(env, arr, input, start, i, null);
+    }
+}
+
+fn segmentSentences(env: *Types.Environment, arr: *Types.ArrayObject, input: []const u8) void {
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i < input.len) : (i += 1) {
+        if (input[i] == '.' or input[i] == '!' or input[i] == '?') {
+            i += 1;
+            while (i < input.len and input[i] == ' ') i += 1;
+            appendSegment(env, arr, input, start, i, null);
+            start = i;
+            if (i < input.len) i -= 1;
+        }
+    }
+    if (start < input.len) appendSegment(env, arr, input, start, input.len, null);
+}
+
+pub fn SegmenterSegment(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 2 or args[0] != .js_object or args[1] != .string) return .{ .value = .{ .void = {} } };
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    var granularity: []const u8 = "grapheme";
+    if (args[0].js_object.properties.get("granularity")) |gv| {
+        if (gv == .string) granularity = gv.string;
+    }
+    if (std.mem.eql(u8, granularity, "word")) {
+        segmentWords(env, arr, args[1].string);
+    } else if (std.mem.eql(u8, granularity, "sentence")) {
+        segmentSentences(env, arr, args[1].string);
+    } else {
+        segmentGraphemes(env, arr, args[1].string);
+    }
+    return .{ .value = .{ .array = arr } };
+}
+
+pub fn SegmenterResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
+    const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.objects.append(env.allocator, obj) catch {
+        obj.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (args[0].js_object.properties.get("locale")) |lv| obj.properties.put("locale", lv) catch {};
+    if (args[0].js_object.properties.get("granularity")) |gv| obj.properties.put("granularity", gv) catch {};
+    return .{ .value = .{ .js_object = obj } };
+}
+
+pub const PLURALRULES_METHODS = [_]Types.BuiltinMethod{
+    .{ .name = "select", .func = PluralRulesSelect },
+    .{ .name = "resolvedOptions", .func = PluralRulesResolvedOptions },
+};
+
+pub const PLURALRULES_OBJECT = Types.BuiltinObjectImpl{
+    .name = "PluralRules",
+    .methods = &PLURALRULES_METHODS,
+    .properties = &.{},
+};
+
+pub const SEGMENTER_METHODS = [_]Types.BuiltinMethod{
+    .{ .name = "segment", .func = SegmenterSegment },
+    .{ .name = "resolvedOptions", .func = SegmenterResolvedOptions },
+};
+
+pub const SEGMENTER_OBJECT = Types.BuiltinObjectImpl{
+    .name = "Segmenter",
+    .methods = &SEGMENTER_METHODS,
+    .properties = &.{},
+};
+
 // === Builtin object registrations ===
 
 pub const INTL_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "NumberFormat", .func = IntlNumberFormat },
     .{ .name = "DateTimeFormat", .func = IntlDateTimeFormat },
     .{ .name = "Collator", .func = IntlCollator },
+    .{ .name = "PluralRules", .func = IntlPluralRules },
+    .{ .name = "Segmenter", .func = IntlSegmenter },
 };
 
 pub const INTL_OBJECT = Types.BuiltinObjectImpl{

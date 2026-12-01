@@ -70,6 +70,7 @@ fn setState(promise: *ast.ObjectValue, state: []const u8, value: Types.Value) vo
 }
 
 fn enqueuePassThrough(env: *Types.Environment, parent: Types.Value, child: Types.Value) void {
+    if (parent == .js_object) parent.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
     const reaction = makeObject(env) catch return;
     reaction.properties.put("@@type", .{ .string = "PromiseReaction" }) catch {};
     reaction.properties.put("parent", parent) catch {};
@@ -135,6 +136,9 @@ pub fn callResolver(env: *Types.Environment, obj: *ast.ObjectValue, args: []cons
 }
 
 fn queuedReaction(env: *Types.Environment, parent: Types.Value, on_fulfilled: ?Types.Value, on_rejected: ?Types.Value, on_finally: ?Types.Value) Types.Value {
+    // Any observation counts as handling for unhandled-rejection detection;
+    // the missing onRejected case is still covered by the child rejection.
+    if (parent == .js_object) parent.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
     const child = createPending(env);
     const reaction = makeObject(env) catch return child;
     reaction.properties.put("@@type", .{ .string = "PromiseReaction" }) catch {};

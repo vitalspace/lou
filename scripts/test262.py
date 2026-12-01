@@ -152,9 +152,8 @@ def make_source(root: Path, path: Path, strict: bool) -> tuple[str, list[str]]:
 def variants_for(meta: dict) -> list[bool]:
     flags = set(meta["flags"])
     if "module" in flags:
-        return []
-    if "async" in flags:
-        return []
+        # Module code is always strict; the same source is exercised once.
+        return [False]
     if "onlyStrict" in flags:
         return [True]
     if "noStrict" in flags:
@@ -174,15 +173,6 @@ def run_one(binary: Path, root: Path, path: Path, timeout: float) -> dict:
         "status": "PASS",
         "reason": "",
     }
-    if "module" in flags:
-        record["status"] = "SKIP"
-        record["reason"] = "module loader not implemented"
-        return record
-    if "async" in flags:
-        record["status"] = "SKIP"
-        record["reason"] = "event loop not implemented"
-        return record
-
     variants = variants_for(meta)
     if not variants:
         record["status"] = "SKIP"

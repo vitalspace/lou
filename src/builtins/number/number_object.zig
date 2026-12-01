@@ -5,6 +5,7 @@ const isFiniteFn = @import("../isfinite-isnan.zig").isFinite;
 const isNaNFn = @import("../isfinite-isnan.zig").isNaN;
 const parseIntFn = @import("../parseint-parsefloat.zig").parseInt;
 const parseFloatFn = @import("../parseint-parsefloat.zig").parseFloat;
+const intl = @import("../intl/intl.zig");
 
 // ============================================================================
 // Wrapper helpers for `new Number(value)` and prototype method dispatch
@@ -389,6 +390,23 @@ pub const NUMBER_STATIC_PROPERTIES = [_]Types.BuiltinProperty{
 // Method registries
 // ============================================================================
 
+/// Number.prototype.toLocaleString([locale]) — locale-aware decimal formatting.
+pub fn numberToLocaleString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1) return .{ .value = .{ .string = "" } };
+    if (args[0] == .js_object) return .{ .value = .{ .string = "" } };
+    const n: f64 = switch (args[0]) {
+        .integer => |i| @as(f64, @floatFromInt(i)),
+        .float => |f| f,
+        else => return .{ .value = .{ .string = "NaN" } },
+    };
+    if (std.math.isNan(n)) return .{ .value = .{ .string = "NaN" } };
+    if (std.math.isInf(n)) return .{ .value = .{ .string = if (n < 0) "-Infinity" else "Infinity" } };
+    const locale: []const u8 = if (args.len > 1 and args[1] == .string) args[1].string else "en-US";
+    const formatted = intl.formatNumberLocale(env.allocator, n, locale) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, formatted) catch {};
+    return .{ .value = .{ .string = formatted } };
+}
+
 pub const NUMBER_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "isFinite", .func = numberIsFinite },
     .{ .name = "isNaN", .func = numberIsNaN },
@@ -400,6 +418,7 @@ pub const NUMBER_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "toFixed", .func = numberToFixed },
     .{ .name = "toExponential", .func = numberToExponential },
     .{ .name = "toPrecision", .func = numberToPrecision },
+    .{ .name = "toLocaleString", .func = numberToLocaleString },
     .{ .name = "valueOf", .func = numberValueOf },
 };
 

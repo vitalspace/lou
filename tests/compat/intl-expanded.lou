@@ -1,0 +1,17 @@
+const pr = new Intl.PluralRules('en');
+console.log([0, 1, 2, 1.5].map(n => pr.select(n)).join(','));
+const prEs = new Intl.PluralRules('es');
+console.log([0, 1, 2].map(n => prEs.select(n)).join(','));
+const prFr = new Intl.PluralRules('fr');
+console.log([0, 1, 2].map(n => prFr.select(n)).join(','));
+const opts = pr.resolvedOptions();
+console.log(opts.locale, opts.type, opts.pluralCategories.join(','));
+const wordSeg = [...new Intl.Segmenter('en', { granularity: 'word' }).segment('Hello world')];
+console.log(wordSeg.map(s => s.segment + ':' + s.index + ':' + s.isWordLike).join('|'));
+const graphemeSeg = [...new Intl.Segmenter('en').segment('aé')];
+console.log(graphemeSeg.map(s => s.segment).join(''), graphemeSeg.map(s => s.index).join(','));
+const sentSeg = [...new Intl.Segmenter('en', { granularity: 'sentence' }).segment('Hi. Bye!')];
+console.log(sentSeg.map(s => s.segment + ':' + s.index).join('|'));
+console.log((1234.5).toLocaleString('en-US'));
+console.log((1234.5).toLocaleString('de-DE'));
+console.log((1234567.89).toLocaleString('en-US'));

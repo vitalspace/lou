@@ -4,7 +4,7 @@ const Ast = @import("../../ast.zig");
 
 /// Create a plain object linked to Object.prototype.
 fn newPlainObject(env: *Types.Environment) !Types.Value {
-    const obj = try Ast.ObjectValue.initWithProto(env.allocator, env.object_prototype);
+    const obj = try Ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype());
     errdefer obj.deinit();
     try env.objects.append(env.allocator, obj);
     return .{ .js_object = obj };
@@ -14,7 +14,7 @@ fn newPlainObject(env: *Types.Environment) !Types.Value {
 /// in `@@primitive` so ToPrimitive and the `valueOf`/`toString` methods can
 /// recover it, and it inherits from the matching builtin prototype.
 fn boxPrimitive(env: *Types.Environment, value: Types.Value, tag: []const u8) !Types.Value {
-    const proto = env.getBuiltinPrototype(tag) orelse env.object_prototype;
+    const proto = env.getBuiltinPrototype(tag) orelse env.objectPrototype();
     const obj = try Ast.ObjectValue.initWithProto(env.allocator, proto);
     errdefer obj.deinit();
     const owned_tag = try env.allocator.dupe(u8, tag);

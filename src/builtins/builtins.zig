@@ -36,12 +36,18 @@ const parseIntFn = @import("./parseint-parsefloat.zig").parseInt;
 const parseFloatFn = @import("./parseint-parsefloat.zig").parseFloat;
 const BigIntConstructorFn = @import("./bigint/bigint.zig").BigIntConstructor;
 const IntlConstructorFn = @import("./intl/intl.zig").IntlConstructor;
+const webUrl = @import("./web_url.zig");
+const webText = @import("./web_text.zig");
+const webAbort = @import("./web_abort.zig");
+const webBlob = @import("./web_blob.zig");
 const RegExpConstructorFn = @import("./regex/regexp_constructor.zig").RegExpConstructor;
 const ProxyConstructorFn = @import("./proxy.zig").ProxyConstructor;
 const typed = @import("./typedarray.zig");
 const structuredCloneFn = @import("./structuredClone.zig").StructuredClone;
 const FunctionConstructorFn = @import("./function.zig").FunctionConstructor;
 const ObjectConstructorFn = @import("./object/constructor.zig").ObjectConstructor;
+const eventLoop = @import("../event_loop.zig");
+const platform = @import("../platform.zig");
 
 fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -111,9 +117,40 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "parseFloat", .func = parseFloatFn },
     .{ .name = "BigInt", .func = BigIntConstructorFn },
     .{ .name = "Intl", .func = IntlConstructorFn },
+    .{ .name = "URL", .func = webUrl.URLConstructor },
+    .{ .name = "URLSearchParams", .func = webUrl.URLSearchParamsConstructor },
+    .{ .name = "TextEncoder", .func = webText.TextEncoderConstructor },
+    .{ .name = "TextDecoder", .func = webText.TextDecoderConstructor },
+    .{ .name = "btoa", .func = webText.Btoa },
+    .{ .name = "atob", .func = webText.Atob },
+    .{ .name = "AbortController", .func = webAbort.AbortControllerConstructor },
+    .{ .name = "AbortSignal", .func = webAbort.AbortSignalConstructor },
+    .{ .name = "Blob", .func = webBlob.BlobConstructor },
+    .{ .name = "File", .func = webBlob.FileConstructor },
+    .{ .name = "FormData", .func = webBlob.FormDataConstructor },
     .{ .name = "RegExp", .func = RegExpConstructorFn },
     .{ .name = "Proxy", .func = ProxyConstructorFn },
     .{ .name = "structuredClone", .func = structuredCloneFn },
+    .{ .name = "setTimeout", .func = eventLoop.SetTimeout },
+    .{ .name = "setInterval", .func = eventLoop.SetInterval },
+    .{ .name = "setImmediate", .func = eventLoop.SetImmediate },
+    .{ .name = "clearTimeout", .func = eventLoop.ClearTimeout },
+    .{ .name = "clearInterval", .func = eventLoop.ClearInterval },
+    .{ .name = "clearImmediate", .func = eventLoop.ClearImmediate },
+    .{ .name = "queueMicrotask", .func = eventLoop.QueueMicrotask },
+    .{ .name = "process.nextTick", .func = eventLoop.ProcessNextTick },
+    .{ .name = "process.exit", .func = eventLoop.ProcessExit },
+    .{ .name = "process.cwd", .func = eventLoop.ProcessCwd },
+    .{ .name = "process.stdout.write", .func = platform.StdoutWrite },
+    .{ .name = "process.stderr.write", .func = platform.StderrWrite },
+    .{ .name = "Buffer", .func = platform.BufferConstructor },
+    .{ .name = "Buffer.from", .func = platform.BufferFrom },
+    .{ .name = "Buffer.alloc", .func = platform.BufferAlloc },
+    .{ .name = "Buffer.allocUnsafe", .func = platform.BufferAllocUnsafe },
+    .{ .name = "Buffer.concat", .func = platform.BufferConcat },
+    .{ .name = "Buffer.byteLength", .func = platform.BufferByteLength },
+    .{ .name = "Buffer.isBuffer", .func = platform.BufferIsBuffer },
+    .{ .name = "Buffer.compare", .func = platform.BufferCompareStatic },
     .{ .name = "ArrayBuffer", .func = typed.ArrayBufferConstructor },
     .{ .name = "SharedArrayBuffer", .func = typed.SharedArrayBufferConstructor },
     .{ .name = "DataView", .func = typed.DataViewConstructor },

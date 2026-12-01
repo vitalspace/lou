@@ -366,6 +366,25 @@ fn valueToF64(v: ast.Value) !f64 {
     };
 }
 
+fn appendRegExpString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), re: *const ast.RegExpValue) !void {
+    try buf.append(allocator, '/');
+    try buf.appendSlice(allocator, re.pattern);
+    try buf.append(allocator, '/');
+    const flags = [_]struct { on: bool, ch: u8 }{
+        .{ .on = re.has_indices, .ch = 'd' },
+        .{ .on = re.global, .ch = 'g' },
+        .{ .on = re.ignore_case, .ch = 'i' },
+        .{ .on = re.multiline, .ch = 'm' },
+        .{ .on = re.dot_all, .ch = 's' },
+        .{ .on = re.unicode, .ch = 'u' },
+        .{ .on = re.unicode_sets, .ch = 'v' },
+        .{ .on = re.sticky, .ch = 'y' },
+    };
+    for (flags) |flag| {
+        if (flag.on) try buf.append(allocator, flag.ch);
+    }
+}
+
 /// Append one value using JS string coercion (used by `+=`).
 fn appendValueString(env: *Environment, buf: *std.ArrayList(u8), v: ast.Value) !void {
     switch (v) {
@@ -387,6 +406,7 @@ fn appendValueString(env: *Environment, buf: *std.ArrayList(u8), v: ast.Value) !
         },
         .boolean => |bl| try buf.appendSlice(env.allocator, if (bl) "true" else "false"),
         .void => try buf.appendSlice(env.allocator, "undefined"),
+        .regexp => |re| try appendRegExpString(env.allocator, buf, re),
         else => try buf.appendSlice(env.allocator, "[object]"),
     }
 }
@@ -759,6 +779,146 @@ fn assignDestructuringPattern(env: *Environment, pattern: *ast.Node, value: ast.
     }
 }
 
+fn moduleFileExists(env: *Environment, path: []const u8) bool {
+    const io = env.io orelse return false;
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+fn tryResolvedModuleFile(env: *Environment, path: []const u8) !?[]u8 {
+    const allocator = env.allocator;
+    const normalized = try std.fs.path.resolve(allocator, &.{path});
+    if (moduleFileExists(env, normalized)) return normalized;
+    allocator.free(normalized);
+    const extensions = [_][]const u8{ ".js", ".lou", ".mjs", ".cjs", ".ts", ".mts", ".cts" };
+    for (extensions) |ext| {
+        const candidate = try std.fmt.allocPrint(allocator, "{s}{s}", .{ path, ext });
+        if (moduleFileExists(env, candidate)) {
+            const result = try std.fs.path.resolve(allocator, &.{candidate});
+            allocator.free(candidate);
+            return result;
+        }
+        allocator.free(candidate);
+    }
+    const index_candidates = [_][]const u8{ "index.js", "index.lou", "index.mjs", "index.ts" };
+    for (index_candidates) |index| {
+        const candidate = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ path, index });
+        if (moduleFileExists(env, candidate)) {
+            const result = try std.fs.path.resolve(allocator, &.{candidate});
+            allocator.free(candidate);
+            return result;
+        }
+        allocator.free(candidate);
+    }
+    return null;
+}
+
+fn resolveBareModule(env: *Environment, specifier: []const u8) ![]u8 {
+    const allocator = env.allocator;
+    var search_dir: []const u8 = env.module_dir orelse ".";
+    while (true) {
+        const candidate = try std.fmt.allocPrint(allocator, "{s}/node_modules/{s}", .{ search_dir, specifier });
+        defer allocator.free(candidate);
+        if (try tryResolvedModuleFile(env, candidate)) |resolved| return resolved;
+        const parent = std.fs.path.dirname(search_dir) orelse return error.ModuleNotFound;
+        if (std.mem.eql(u8, parent, search_dir)) return error.ModuleNotFound;
+        search_dir = parent;
+    }
+}
+
+pub fn resolveModuleSpecifier(env: *Environment, specifier: []const u8) ![]u8 {
+    const allocator = env.allocator;
+    if (std.fs.path.isAbsolute(specifier)) {
+        if (try tryResolvedModuleFile(env, specifier)) |resolved| return resolved;
+        return error.ModuleNotFound;
+    }
+    if (std.mem.startsWith(u8, specifier, "./" ) or std.mem.startsWith(u8, specifier, "../")) {
+        const base = env.module_dir orelse ".";
+        const joined = try std.fs.path.resolve(allocator, &.{ base, specifier });
+        defer allocator.free(joined);
+        if (try tryResolvedModuleFile(env, joined)) |resolved| return resolved;
+        return error.ModuleNotFound;
+    }
+    return resolveBareModule(env, specifier);
+}
+
+fn buildModuleNamespace(env: *Environment, exports: *const std.StringHashMap(ast.Value)) !ast.Value {
+    const obj = try ast.ObjectValue.init(env.allocator);
+    try env.objects.append(env.allocator, obj);
+    var it = exports.iterator();
+    while (it.next()) |entry| {
+        try obj.properties.put(entry.key_ptr.*, entry.value_ptr.*);
+    }
+    try obj.properties.put("@@toStringTag", .{ .string = "Module" });
+    obj.extensible = false;
+    return .{ .js_object = obj };
+}
+
+pub fn loadModule(env: *Environment, specifier: []const u8) anyerror![]const u8 {
+    const allocator = env.allocator;
+    const root = env.root();
+    const resolved = resolveModuleSpecifier(env, specifier) catch return error.ModuleNotFound;
+    defer allocator.free(resolved);
+    if (root.module_cache.getKey(resolved)) |key| return key;
+    const io = env.io orelse return error.NoIo;
+    const content = std.Io.Dir.cwd().readFileAlloc(io, resolved, allocator, std.Io.Limit.limited(10 * 1024 * 1024)) catch return error.ModuleNotFound;
+    var content_stored = false;
+    errdefer if (!content_stored) allocator.free(content);
+    const LexerT = @import("lexer.zig").Lexer;
+    const ParserT = @import("parser.zig").Parser;
+    var lexer = LexerT.init(content);
+    var parser = try ParserT.init(&lexer, allocator);
+    var parser_stored = false;
+    errdefer if (!parser_stored) parser.deinit();
+    const statements = try parser.parseProgram();
+    try root.module_contents.append(root.allocator, content);
+    content_stored = true;
+    try root.module_arenas.append(root.allocator, parser.arena);
+    parser_stored = true;
+    const cache_key = try allocator.dupe(u8, resolved);
+    var cache_stored = false;
+    errdefer if (!cache_stored) allocator.free(cache_key);
+    try root.module_cache.put(cache_key, .{
+        .exports = std.StringHashMap(ast.Value).init(allocator),
+        .functions = std.StringHashMap(*ast.Node).init(allocator),
+    });
+    cache_stored = true;
+    const module_env = try allocator.create(Environment);
+    module_env.* = try Environment.initWithIo(allocator, root, io);
+    module_env.module_path = cache_key;
+    module_env.module_dir = std.fs.path.dirname(cache_key) orelse ".";
+    try root.module_envs.append(root.allocator, module_env);
+    // Hoist exported function declarations before following imports so a
+    // cycle can observe bindings that are already initialized.
+    for (statements) |stmt| {
+        var decl: ?*ast.Node = null;
+        if (stmt.* == .FunctionDeclaration) decl = stmt
+        else if (stmt.* == .ExportStatement and !stmt.ExportStatement.is_default and stmt.ExportStatement.from_module == null) {
+            if (stmt.ExportStatement.declaration.* == .FunctionDeclaration) decl = stmt.ExportStatement.declaration;
+        }
+        if (decl) |function_node| {
+            const value = evaluate(function_node, module_env) catch continue;
+            if (root.module_cache.getPtr(cache_key)) |entry| {
+                entry.exports.put(function_node.FunctionDeclaration.name, value) catch {};
+                entry.functions.put(function_node.FunctionDeclaration.name, function_node) catch {};
+            }
+        }
+    }
+    for (statements) |stmt| {
+        _ = try evaluate(stmt, module_env);
+    }
+    const entry = root.module_cache.getPtr(cache_key) orelse return error.ModuleNotFound;
+    var export_it = module_env.exports.iterator();
+    while (export_it.next()) |item| {
+        entry.exports.put(item.key_ptr.*, item.value_ptr.*) catch {};
+        if (module_env.functions.get(item.key_ptr.*)) |function_node| {
+            entry.functions.put(item.key_ptr.*, function_node) catch {};
+        }
+    }
+    entry.status = .evaluated;
+    return cache_key;
+}
+
 pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
     const setLoopVar = struct {
         fn set(scope: *Environment, kind: ast.ForOfKind, name: []const u8, val: ast.Value) !void {
@@ -882,7 +1042,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         .ObjectLiteral => |o| {
             const obj = try ast.ObjectValue.init(env.allocator);
             errdefer obj.deinit();
-            obj.prototype = env.object_prototype;
+            obj.prototype = env.objectPrototype();
 
             for (o.properties) |prop| {
                 if (prop.value.* == .SpreadExpression) {
@@ -1018,6 +1178,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     else => return error.InvalidIndex,
                 };
+                if (array_val.js_object.properties.get("@@type")) |tag| {
+                    if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
+                        const n: ?usize = switch (index_val) {
+                            .integer => |i| if (i >= 0) @intCast(i) else null,
+                            .float => |f| if (f >= 0 and f == @trunc(f)) @intFromFloat(f) else null,
+                            .string => |s| std.fmt.parseInt(usize, s, 10) catch null,
+                            else => null,
+                        };
+                        const bytes = array_val.js_object.properties.get("@@bytes") orelse ast.Value{ .void = {} };
+                        if (n != null and bytes == .array and n.? < bytes.array.elements.items.len) {
+                            return bytes.array.elements.items[n.?];
+                        }
+                        return .{ .void = {} };
+                    }
+                }
                 var cur: ?*ast.ObjectValue = array_val.js_object;
                 while (cur) |o| {
                     if (o.properties.get(key)) |v| {
@@ -1045,8 +1220,82 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     else => return .{ .void = {} },
                 };
                 const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(array_val.object));
+                if (std.mem.eql(u8, impl.name, "RegExp")) {
+                    if (env.getRegExpLegacyProperty(key)) |v| return v;
+                }
                 if (impl.getProperty(key)) |v| return v;
                 if (impl.getStaticMethod(key) != null) return try createBuiltinMethodStub(env, impl.name, key);
+                return .{ .void = {} };
+            }
+            if (array_val == .regexp) {
+                const index_val = try evaluate(a.index, env);
+                if (index_val == .symbol) {
+                    const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.property_key);
+                    env.owned_strings.append(env.allocator, prop_name) catch {};
+                    if (env.getBuiltinPrototype("RegExp")) |proto| {
+                        return proto.properties.get(prop_name) orelse .{ .void = {} };
+                    }
+                    return .{ .void = {} };
+                }
+                const key: []const u8 = switch (index_val) {
+                    .string => |s| s,
+                    .integer => |i| blk: {
+                        var buf: [32]u8 = undefined;
+                        const s = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return error.OutOfMemory;
+                        const owned = try env.allocator.dupe(u8, s);
+                        env.owned_strings.append(env.allocator, owned) catch {};
+                        break :blk owned;
+                    },
+                    .float => |f| blk: {
+                        var buf: [64]u8 = undefined;
+                        const s = std.fmt.bufPrint(&buf, "{d}", .{f}) catch return error.OutOfMemory;
+                        const owned = try env.allocator.dupe(u8, s);
+                        env.owned_strings.append(env.allocator, owned) catch {};
+                        break :blk owned;
+                    },
+                    else => return .{ .void = {} },
+                };
+                return regexpMod.getProperty(array_val.regexp, key);
+            }
+            if (array_val == .string) {
+                const index_val = try evaluate(a.index, env);
+                if (index_val == .symbol) {
+                    const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.property_key);
+                    env.owned_strings.append(env.allocator, prop_name) catch {};
+                    if (env.getBuiltinPrototype("String")) |proto| {
+                        return proto.properties.get(prop_name) orelse .{ .void = {} };
+                    }
+                    return .{ .void = {} };
+                }
+                const n: ?usize = switch (index_val) {
+                    .integer => |i| if (i >= 0) @intCast(i) else null,
+                    .float => |f| if (f >= 0 and f == @trunc(f)) @intFromFloat(f) else null,
+                    else => null,
+                };
+                if (n) |i| {
+                    if (i < array_val.string.len) {
+                        const ch = try env.allocator.dupe(u8, array_val.string[i .. i + 1]);
+                        env.owned_strings.append(env.allocator, ch) catch {};
+                        return .{ .string = ch };
+                    }
+                }
+                return .{ .void = {} };
+            }
+            if (array_val == .integer or array_val == .float or array_val == .boolean or array_val == .big_int) {
+                const index_val = try evaluate(a.index, env);
+                if (index_val == .symbol) {
+                    const proto_name: []const u8 = switch (array_val) {
+                        .integer, .float => "Number",
+                        .boolean => "Boolean",
+                        .big_int => "BigInt",
+                        else => unreachable,
+                    };
+                    const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.property_key);
+                    env.owned_strings.append(env.allocator, prop_name) catch {};
+                    if (env.getBuiltinPrototype(proto_name)) |proto| {
+                        return proto.properties.get(prop_name) orelse .{ .void = {} };
+                    }
+                }
                 return .{ .void = {} };
             }
             if (array_val != .array) {
@@ -1403,6 +1652,23 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         return val;
                     }
                     if (obj_val == .js_object) {
+                        if (obj_val.js_object.properties.get("@@type")) |tag| {
+                            if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
+                                if (keyToArrayIndex(key_val)) |index| {
+                                    const bytes = obj_val.js_object.properties.get("@@bytes") orelse ast.Value{ .void = {} };
+                                    if (bytes == .array and index < bytes.array.elements.items.len) {
+                                        const byte: u8 = switch (val) {
+                                            .integer => |i| if (i < 0) 0 else if (i > 255) 255 else @intCast(i),
+                                            .float => |f| if (f < 0) 0 else if (f > 255) 255 else @intFromFloat(f),
+                                            .boolean => |flag| if (flag) 1 else 0,
+                                            else => 0,
+                                        };
+                                        bytes.array.elements.items[index] = .{ .integer = byte };
+                                    }
+                                }
+                                return val;
+                            }
+                        }
                         const key: []const u8 = try ocKeyString(key_val, env);
                         if (try assignAccessorProperty(env, obj_val.js_object, key, val)) return val;
                         if (!canPutProperty(obj_val.js_object, key)) {
@@ -1850,6 +2116,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         buf.appendSlice(env.allocator, s) catch return error.OutOfMemory;
                     },
                     .void => buf.appendSlice(env.allocator, "undefined") catch return error.OutOfMemory,
+                    .regexp => |re| appendRegExpString(env.allocator, &buf, re) catch return error.OutOfMemory,
                     else => buf.appendSlice(env.allocator, "[object]") catch return error.OutOfMemory,
                 }
                 switch (right) {
@@ -1876,6 +2143,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         buf.appendSlice(env.allocator, s) catch return error.OutOfMemory;
                     },
                     .void => buf.appendSlice(env.allocator, "undefined") catch return error.OutOfMemory,
+                    .regexp => |re| appendRegExpString(env.allocator, &buf, re) catch return error.OutOfMemory,
                     else => buf.appendSlice(env.allocator, "[object]") catch return error.OutOfMemory,
                 }
                 const owned = buf.toOwnedSlice(env.allocator) catch return error.OutOfMemory;
@@ -4228,7 +4496,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 const new_proto: ?*ast.ObjectValue = if (ne.callee.* == .FunctionDeclaration)
                     try env.getFunctionPrototype(ne.callee)
                 else
-                    env.object_prototype;
+                    env.objectPrototype();
                 const new_obj = try ast.ObjectValue.initWithProto(env.allocator, new_proto);
                 try env.objects.append(env.allocator, new_obj);
                 const ne_this = ast.Value{ .js_object = new_obj };
@@ -4383,7 +4651,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             const new_proto: ?*ast.ObjectValue = if (func_node.* == .FunctionDeclaration)
                 try env.getFunctionPrototype(func_node)
             else
-                env.object_prototype;
+                env.objectPrototype();
             const new_obj = try ast.ObjectValue.initWithProto(env.allocator, new_proto);
             try env.objects.append(env.allocator, new_obj);
             const ne_this = ast.Value{ .js_object = new_obj };
@@ -4479,11 +4747,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         .ImportMetaExpression => {
             const obj = try ast.ObjectValue.init(env.allocator);
             try env.objects.append(env.allocator, obj);
-            // Populate import.meta.url with the module's file path
-            const url = if (env.module_dir) |dir| blk: {
+            // Populate import.meta.url with the module's canonical file path.
+            const url = if (env.module_path orelse env.module_dir) |path| blk: {
                 var buf = std.ArrayList(u8).initCapacity(env.allocator, 64) catch break :blk "";
                 buf.appendSlice(env.allocator, "file://") catch {};
-                buf.appendSlice(env.allocator, dir) catch {};
+                buf.appendSlice(env.allocator, path) catch {};
                 const s = buf.toOwnedSlice(env.allocator) catch break :blk "";
                 env.owned_strings.append(env.allocator, s) catch {};
                 break :blk s;
@@ -4503,8 +4771,46 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             try obj.properties.put("resolve", .{ .function = @ptrCast(resolve_buf) });
             return .{ .js_object = obj };
         },
-        .DynamicImportExpression => return .{ .js_object = try ast.ObjectValue.init(env.allocator) },
+        .DynamicImportExpression => |dynamic| {
+            const cache_key = loadModule(env, dynamic.module_path) catch {
+                const base = env.module_dir orelse ".";
+                const absolute_owned = std.fs.path.resolve(env.allocator, &.{ base, dynamic.module_path }) catch null;
+                defer if (absolute_owned) |absolute| env.allocator.free(absolute);
+                const absolute = absolute_owned orelse dynamic.module_path;
+                const importer = env.module_path orelse "<entry>";
+                const message = try std.fmt.allocPrint(env.allocator, "Cannot find module '{s}' imported from {s}", .{ absolute, importer });
+                defer env.allocator.free(message);
+                _ = throwError(env, "Error", .{ .string = message });
+                const error_value = env.throw_value;
+                env.throw_hit = false;
+                env.throw_value = .{ .void = {} };
+                return promiseMod.createRejected(env, error_value);
+            };
+            const entry = env.root().module_cache.get(cache_key) orelse {
+                return promiseMod.createRejected(env, .{ .string = "Error: Module failed to load" });
+            };
+            const namespace = try buildModuleNamespace(env, &entry.exports);
+            return promiseMod.createResolved(env, namespace);
+        },
         .DirectCall => |dc| {
+            // A call whose callee is a member/index expression keeps the base
+            // object as `this` (e.g. `re[Symbol.match](s)`). Evaluating the
+            // base twice would duplicate side effects, so only resolve the
+            // common identifier form up front.
+            var direct_this: ast.Value = .{ .void = {} };
+            switch (dc.callee.*) {
+                .MemberAccess => |m| {
+                    if (m.object.* == .Identifier) {
+                        if (env.get(m.object.Identifier.name)) |recv| direct_this = recv;
+                    }
+                },
+                .ArrayIndex => |a| {
+                    if (a.array.* == .Identifier) {
+                        if (env.get(a.array.Identifier.name)) |recv| direct_this = recv;
+                    }
+                },
+                else => {},
+            }
             const callee_val = try evaluate(dc.callee, env);
             if (callee_val == .generator) {
                 // Evaluate args for side effects, then return the generator
@@ -4523,12 +4829,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             if (callee_val == .closure) {
                 var expanded = try evaluateArgs(dc.arguments, env);
                 defer expanded.deinit(env.allocator);
-                return try callFunctionValue(callee_val, expanded.items, env, ast.Value{ .void = {} });
+                return try callFunctionValue(callee_val, expanded.items, env, direct_this);
             }
             if (callee_val == .js_object) {
                 var expanded = try evaluateArgs(dc.arguments, env);
                 defer expanded.deinit(env.allocator);
-                return try callFunctionValue(callee_val, expanded.items, env, ast.Value{ .void = {} });
+                return try callFunctionValue(callee_val, expanded.items, env, direct_this);
             }
             if (callee_val != .function) {
                 return error.NotAFunction;
@@ -4641,11 +4947,25 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (std.mem.eql(u8, m.property, "length")) {
                     return .{ .integer = @intCast(value.array.elements.items.len) };
                 }
+                if (value.array.extras) |extras| {
+                    if (extras.properties.get(m.property)) |v| return v;
+                }
 
-                // Arrays inherit their methods from Array.prototype; return
-                // the same method value so `a.toString === Array.prototype.toString`.
-                if (env.getBuiltinPrototype("Array")) |proto| {
-                    if (proto.properties.get(m.property)) |method| return method;
+                // Arrays inherit their methods from Array.prototype, or from
+                // a custom prototype installed by Object.setPrototypeOf.
+                var arr_proto: ?*ast.ObjectValue = if (value.array.prototype_set)
+                    value.array.prototype
+                else
+                    env.getBuiltinPrototype("Array");
+                while (arr_proto) |o| {
+                    if (o.properties.get(m.property)) |v| {
+                        if (accessorPart(v, "get")) |getter| {
+                            return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                        }
+                        if (isAccessorValue(v)) return .{ .void = {} };
+                        return v;
+                    }
+                    arr_proto = o.prototype;
                 }
                 return .{ .void = {} };
             } else if (value == .iterator) {
@@ -4663,6 +4983,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (env.getBuiltinPrototype("Symbol")) |proto| {
                         if (proto.properties.get(m.property)) |method| return method;
                     }
+                }
+                return .{ .void = {} };
+            } else if (value == .string) {
+                if (std.mem.eql(u8, m.property, "length")) return .{ .integer = @intCast(value.string.len) };
+                if (env.getBuiltinPrototype("String")) |proto| {
+                    if (proto.properties.get(m.property)) |method| return method;
                 }
                 return .{ .void = {} };
             } else if (value == .js_object) {
@@ -4706,10 +5032,26 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     return .{ .string = name };
                 }
                 if (std.mem.eql(u8, m.property, "length")) return functionLengthValue(fn_node);
+                // Callable values inherit from Function.prototype (or from a
+                // custom [[Prototype]] installed by Object.setPrototypeOf).
+                var fn_proto: ?*ast.ObjectValue = env.getFunctionObjectPrototype(fn_node);
+                while (fn_proto) |o| {
+                    if (o.properties.get(m.property)) |v| {
+                        if (accessorPart(v, "get")) |getter| {
+                            return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                        }
+                        if (isAccessorValue(v)) return .{ .void = {} };
+                        return v;
+                    }
+                    fn_proto = o.prototype;
+                }
                 return .{ .void = {} };
             } else if (value == .object) {
                 const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
                 if (env.isBuiltinPropertyDeleted(bObjPtr.name, m.property)) return .{ .void = {} };
+                if (std.mem.eql(u8, bObjPtr.name, "RegExp")) {
+                    if (env.getRegExpLegacyProperty(m.property)) |legacy| return legacy;
+                }
                 if (std.mem.eql(u8, m.property, "prototype")) {
                     if (env.getBuiltinPrototype(bObjPtr.name)) |proto| return .{ .js_object = proto };
                 }
@@ -5648,112 +5990,49 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
         },
         .ImportStatement => |i| {
-            const allocator = env.allocator;
-            const io = env.io orelse return error.NoIo;
+            const cache_key = loadModule(env, i.module_path) catch {
+                const message = try std.fmt.allocPrint(env.allocator, "Cannot find module '{s}'", .{i.module_path});
+                defer env.allocator.free(message);
+                _ = throwError(env, "Error", .{ .string = message });
+                return error.Thrown;
+            };
+            const root = env.root();
+            const entry = root.module_cache.get(cache_key) orelse {
+                _ = throwError(env, "Error", .{ .string = "Module failed to load" });
+                return error.Thrown;
+            };
 
-            var full_path: []const u8 = undefined;
-            var needs_free = false;
-            if (i.module_path.len > 0 and i.module_path[0] == '/') {
-                full_path = i.module_path;
-            } else if (env.module_dir) |dir| {
-                full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ dir, i.module_path });
-                needs_free = true;
-            } else {
-                full_path = i.module_path;
-            }
-            defer if (needs_free) allocator.free(full_path);
-
-            var root = env;
-            while (root.outer) |outer| root = outer;
-
-            var cached_exports: ?*const std.StringHashMap(ast.Value) = null;
-            var cached_functions: ?*const std.StringHashMap(*ast.Node) = null;
-
-            if (root.module_cache.get(full_path)) |cached| {
-                cached_exports = &cached.exports;
-                cached_functions = &cached.functions;
-            }
-
-            if (cached_exports == null) {
-                const content = try env_mod.Io.Dir.cwd().readFileAlloc(io, full_path, allocator, env_mod.Io.Limit.limited(10 * 1024 * 1024));
-                var resources_stored = false;
-                errdefer if (!resources_stored) allocator.free(content);
-
-                const LexerT = @import("lexer.zig").Lexer;
-                const ParserT = @import("parser.zig").Parser;
-                var lexer = LexerT.init(content);
-                var parser = try ParserT.init(&lexer, allocator);
-                errdefer if (!resources_stored) parser.deinit();
-                const statements = try parser.parseProgram();
-
-                try root.module_contents.append(root.allocator, content);
-                try root.module_arenas.append(root.allocator, parser.arena);
-                resources_stored = true;
-
-                var module_dir: []const u8 = ".";
-                if (std.mem.lastIndexOfScalar(u8, full_path, '/')) |idx| {
-                    module_dir = full_path[0..idx];
-                }
-
-                var module_env = try Environment.initWithIo(allocator, null, io);
-                defer module_env.deinit();
-                module_env.module_dir = module_dir;
-
-                for (statements) |stmt| {
-                    _ = try evaluate(stmt, &module_env);
-                }
-
-                var cache_entry = env_mod.ModuleCacheEntry{
-                    .exports = std.StringHashMap(ast.Value).init(allocator),
-                    .functions = std.StringHashMap(*ast.Node).init(allocator),
-                };
-                {
-                    var it = module_env.exports.iterator();
-                    while (it.next()) |entry| {
-                        try cache_entry.exports.put(entry.key_ptr.*, entry.value_ptr.*);
-                    }
-                }
-                {
-                    var it = module_env.functions.iterator();
-                    while (it.next()) |entry| {
-                        try cache_entry.functions.put(entry.key_ptr.*, entry.value_ptr.*);
-                    }
-                }
-                const cache_key = try allocator.dupe(u8, full_path);
-                errdefer allocator.free(cache_key);
-                try root.module_cache.put(cache_key, cache_entry);
-
-                cached_exports = &root.module_cache.get(cache_key).?.exports;
-                cached_functions = &root.module_cache.get(cache_key).?.functions;
+            if (i.namespace) |namespace_name| {
+                const namespace = try buildModuleNamespace(env, &entry.exports);
+                try env.setVar(namespace_name, namespace);
             }
 
             if (i.named_bindings) |bindings| {
                 for (bindings) |binding| {
                     const export_name = binding.name;
                     const local_name = binding.alias orelse binding.name;
-                    const val = cached_exports.?.get(export_name) orelse return error.ExportNotFound;
+                    const val = entry.exports.get(export_name) orelse {
+                        const message = try std.fmt.allocPrint(env.allocator, "The requested module '{s}' does not provide an export named '{s}'", .{ i.module_path, export_name });
+                        defer env.allocator.free(message);
+                        _ = throwError(env, "SyntaxError", .{ .string = message });
+                        return error.Thrown;
+                    };
                     try env.setVar(local_name, val);
-                    if (cached_functions.?.get(export_name)) |func_node| {
+                    if (entry.functions.get(export_name)) |func_node| {
                         try env.setFunction(local_name, func_node);
                     }
                 }
             }
 
-            if (i.namespace) |_| {
-                var it = cached_exports.?.iterator();
-                while (it.next()) |entry| {
-                    if (std.mem.eql(u8, entry.key_ptr.*, "default")) continue;
-                    try env.setVar(entry.key_ptr.*, entry.value_ptr.*);
-                    if (cached_functions.?.get(entry.key_ptr.*)) |func_node| {
-                        try env.setFunction(entry.key_ptr.*, func_node);
-                    }
-                }
-            }
-
             if (i.default_binding) |db| {
-                const val = cached_exports.?.get("default") orelse return error.ExportNotFound;
+                const val = entry.exports.get("default") orelse {
+                    const message = try std.fmt.allocPrint(env.allocator, "The requested module '{s}' does not provide a default export", .{i.module_path});
+                    defer env.allocator.free(message);
+                    _ = throwError(env, "SyntaxError", .{ .string = message });
+                    return error.Thrown;
+                };
                 try env.setVar(db, val);
-                if (cached_functions.?.get("default")) |func_node| {
+                if (entry.functions.get("default")) |func_node| {
                     try env.setFunction(db, func_node);
                 }
             }
@@ -5761,6 +6040,57 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .float = 0.0 };
         },
         .ExportStatement => |e| {
+            if (e.from_module) |specifier| {
+                const cache_key = loadModule(env, specifier) catch {
+                    const message = try std.fmt.allocPrint(env.allocator, "Cannot find module '{s}'", .{specifier});
+                    defer env.allocator.free(message);
+                    _ = throwError(env, "Error", .{ .string = message });
+                    return error.Thrown;
+                };
+                const entry = env.root().module_cache.get(cache_key) orelse return error.ModuleNotFound;
+                if (e.export_all) {
+                    var it = entry.exports.iterator();
+                    while (it.next()) |item| {
+                        if (std.mem.eql(u8, item.key_ptr.*, "default")) continue;
+                        try env.exports.put(item.key_ptr.*, item.value_ptr.*);
+                    }
+                }
+                if (e.namespace_export) |namespace_name| {
+                    const namespace = try buildModuleNamespace(env, &entry.exports);
+                    try env.exports.put(namespace_name, namespace);
+                }
+                if (e.named_exports) |names| {
+                    for (names) |name| {
+                        const value = entry.exports.get(name.local) orelse {
+                            const message = try std.fmt.allocPrint(env.allocator, "The requested module '{s}' does not provide an export named '{s}'", .{ specifier, name.local });
+                            defer env.allocator.free(message);
+                            _ = throwError(env, "SyntaxError", .{ .string = message });
+                            return error.Thrown;
+                        };
+                        try env.exports.put(name.exported, value);
+                    }
+                }
+                return .{ .void = {} };
+            }
+
+            if (e.named_exports) |names| {
+                for (names) |name| {
+                    var value = env.get(name.local);
+                    if (value == null) {
+                        if (env.getFunction(name.local)) |function_node| value = .{ .function = @ptrCast(function_node) };
+                    }
+                    if (value) |v| {
+                        try env.exports.put(name.exported, v);
+                    } else {
+                        const message = try std.fmt.allocPrint(env.allocator, "Exported binding '{s}' is not defined", .{name.local});
+                        defer env.allocator.free(message);
+                        _ = throwError(env, "ReferenceError", .{ .string = message });
+                        return error.Thrown;
+                    }
+                }
+                return .{ .void = {} };
+            }
+
             const result = try evaluate(e.declaration, env);
             const decl_name: ?[]const u8 = switch (e.declaration.*) {
                 .ConstantDeclaration => |c| c.name,
@@ -5774,8 +6104,6 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (decl_name) |n| {
                     if (env.get(n)) |v| {
                         try env.exports.put("default", v);
-                    } else if (env.getFunction(n)) |_| {
-                        try env.exports.put("default", result);
                     } else {
                         try env.exports.put("default", result);
                     }
@@ -6131,8 +6459,8 @@ fn createClassValue(
     const class_obj = try ast.ObjectValue.init(env.allocator);
     class_obj.prototype = if (parent_val) |pv| switch (pv) {
         .js_object => pv.js_object,
-        else => env.object_prototype,
-    } else env.object_prototype;
+        else => env.objectPrototype(),
+    } else env.objectPrototype();
     try env.objects.append(env.allocator, class_obj);
     const class_val = ast.Value{ .js_object = class_obj };
     try class_obj.properties.put("prototype", .{ .js_object = proto });
@@ -6638,6 +6966,7 @@ fn constructPromise(env: *Environment, args: []ast.Value) anyerror!ast.Value {
 
 fn awaitValue(env: *Environment, value: ast.Value) anyerror!ast.Value {
     if (!promiseMod.isPromise(value)) return value;
+    if (value == .js_object) value.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
     var state = promiseMod.promiseState(value);
     if (std.mem.eql(u8, state, "pending")) {
         drainPromiseJobs(env);
@@ -6861,8 +7190,49 @@ pub fn drainPromiseJobs(env: *Environment) void {
     var progress = true;
     while (progress) {
         progress = false;
+        while (root.next_tick_jobs.items.len > 0) {
+            const job = root.next_tick_jobs.orderedRemove(0);
+            progress = true;
+            var callback = job;
+            var tick_args: []ast.Value = &[_]ast.Value{};
+            if (job == .js_object) {
+                if (job.js_object.properties.get("@@native")) |native| {
+                    if (native == .string and std.mem.eql(u8, native.string, "NextTick")) {
+                        callback = job.js_object.properties.get("callback") orelse ast.Value{ .void = {} };
+                        const args_value = job.js_object.properties.get("args") orelse ast.Value{ .void = {} };
+                        if (args_value == .array) tick_args = args_value.array.elements.items;
+                    }
+                }
+            }
+            _ = callFunctionValue(callback, tick_args, env, null) catch {};
+            if (env.throw_hit) {
+                env.throw_hit = false;
+                env.throw_value = .{ .void = {} };
+                std.debug.print("Uncaught exception in process.nextTick\n", .{});
+                root.exit_code = 1;
+                return;
+            }
+        }
         var i: usize = 0;
         while (i < root.promise_jobs.items.len) {
+            const job = root.promise_jobs.items[i];
+            if (job == .js_object) {
+                if (job.js_object.properties.get("@@native")) |native| {
+                    if (native == .string and std.mem.eql(u8, native.string, "Microtask")) {
+                        const callback = job.js_object.properties.get("callback") orelse ast.Value{ .void = {} };
+                        _ = root.promise_jobs.orderedRemove(i);
+                        progress = true;
+                        _ = callFunctionValue(callback, &[_]ast.Value{}, env, null) catch {};
+                        if (env.throw_hit) {
+                            env.throw_hit = false;
+                            env.throw_value = .{ .void = {} };
+                            std.debug.print("Uncaught exception in microtask\n", .{});
+                            root.exit_code = 1;
+                        }
+                        continue;
+                    }
+                }
+            }
             if (processPromiseReaction(env, root.promise_jobs.items[i])) {
                 _ = root.promise_jobs.orderedRemove(i);
                 progress = true;
@@ -7300,7 +7670,30 @@ fn invokeFunctionHelper(helper: []const u8, args: []const ast.Value, target: ?as
 }
 
 fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, args: []const ast.Value, env: *Environment) anyerror!ast.Value {
-    if (std.mem.eql(u8, stub_name, "toString")) return .{ .string = "[object Object]" };
+    if (std.mem.eql(u8, stub_name, "toString")) {
+        if (this_val == .js_object) {
+            if (this_val.js_object.properties.get("@@toStringTag")) |tag| {
+                if (tag == .string) {
+                    const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                    env.owned_strings.append(env.allocator, text) catch {};
+                    return .{ .string = text };
+                }
+            }
+            if (this_val.js_object.properties.get("@@type")) |tag| {
+                if (tag == .string) {
+                    const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                    env.owned_strings.append(env.allocator, text) catch {};
+                    return .{ .string = text };
+                }
+            }
+        }
+        if (this_val == .array) return .{ .string = "[object Array]" };
+        if (this_val == .function or this_val == .closure) return .{ .string = "[object Function]" };
+        if (this_val == .regexp) return .{ .string = "[object RegExp]" };
+        if (this_val == .null) return .{ .string = "[object Null]" };
+        if (this_val == .void) return .{ .string = "[object Undefined]" };
+        return .{ .string = "[object Object]" };
+    }
     if (std.mem.eql(u8, stub_name, "valueOf")) return this_val;
     if (std.mem.eql(u8, stub_name, "propertyIsEnumerable")) {
         const key = if (args.len > 0) try ocKeyString(args[0], env) else return .{ .boolean = false };
@@ -7361,7 +7754,7 @@ pub fn createBuiltinFunctionStub(env: *Environment, builtin_name: []const u8) !a
     return .{ .js_object = stub };
 }
 
-fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, method_name: []const u8) !ast.Value {
+pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, method_name: []const u8) !ast.Value {
     const stub = try ast.ObjectValue.init(env.allocator);
     errdefer stub.deinit();
     try env.objects.append(env.allocator, stub);
@@ -7371,6 +7764,12 @@ fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, method_n
     try stub.properties.put("@@method", .{ .string = method_name });
     try stub.properties.put("@@static", .{ .boolean = true });
     return .{ .js_object = stub };
+}
+
+pub fn createBuiltinInstanceMethodStub(env: *Environment, builtin_name: []const u8, method_name: []const u8) !ast.Value {
+    const stub = try createBuiltinMethodStub(env, builtin_name, method_name);
+    try stub.js_object.properties.put("@@static", .{ .boolean = false });
+    return stub;
 }
 
 pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, receiver: ?ast.Value, env: *Environment) anyerror!ast.Value {
@@ -7545,11 +7944,11 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
         if (std.mem.eql(u8, property, "prototype")) {
             if (std.mem.eql(u8, bObjPtr.name, "Object")) {
-                if (env.object_prototype) |proto| return .{ .js_object = proto };
+                if (env.objectPrototype()) |proto| return .{ .js_object = proto };
             } else if (std.mem.eql(u8, bObjPtr.name, "Array")) {
-                if (env.array_prototype) |proto| return .{ .js_object = proto };
+                if (env.arrayPrototype()) |proto| return .{ .js_object = proto };
             } else if (std.mem.eql(u8, bObjPtr.name, "Function")) {
-                if (env.function_prototype) |proto| return .{ .js_object = proto };
+                if (env.functionPrototype()) |proto| return .{ .js_object = proto };
             }
         }
         if (bObjPtr.getProperty(property)) |prop_val| return prop_val;
@@ -7759,6 +8158,9 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
                     };
                     const builtin_fn = env.getBuiltin(builtin_name) orelse return error.NotAFunction;
                     env.throw_hit = false;
+                    const prev_indirect = env.eval_indirect;
+                    if (std.mem.eql(u8, builtin_name, "eval")) env.eval_indirect = true;
+                    defer env.eval_indirect = prev_indirect;
                     const result = builtin_fn(args, env);
                     if (env.throw_hit) return error.Thrown;
                     return switch (result) {
@@ -8350,8 +8752,14 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
 
     const source = args[0].string;
     const caller = @as(*Environment, @ptrCast(env));
+    // A callable `eval` value (rather than the syntactic `eval(...)` form)
+    // is an indirect eval: it runs in global scope and does not see the
+    // caller's lexical bindings.
+    const indirect = caller.eval_indirect;
+    caller.eval_indirect = false;
+    const scope_caller = if (indirect) caller.root() else caller;
     const trimmed_source = std.mem.trimStart(u8, source, " \t\r\n");
-    const source_strict = caller.isStrict() or
+    const source_strict = scope_caller.isStrict() or
         std.mem.startsWith(u8, trimmed_source, "'use strict'") or
         std.mem.startsWith(u8, trimmed_source, "\"use strict\"");
 
@@ -8375,7 +8783,7 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
     defer eval_vars.deinit(env.allocator);
     collectEvalVarNames(program, &eval_vars, env.allocator) catch {};
     for (eval_vars.items) |name| {
-        var scope: *Environment = caller;
+        var scope: *Environment = scope_caller;
         while (true) {
             if (scope.lexical_names.contains(name) or
                 (scope.is_parameter_scope and scope.values.contains(name)))
@@ -8402,7 +8810,7 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
             }
         }
     }
-    var eval_env = Environment.initBlock(caller.allocator, caller) catch {
+    var eval_env = Environment.initBlock(caller.allocator, scope_caller) catch {
         return .{ .value = .{ .void = {} } };
     };
     defer eval_env.deinit();
@@ -8430,7 +8838,7 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
     // A direct eval in a function body with non-simple parameters declares
     // vars in the body environment. Parameter-default closures capture the
     // sibling parameter environment, so mirror the bindings there.
-    if (caller.outer) |outer| {
+    if (scope_caller.outer) |outer| {
         if (outer.is_parameter_scope) {
             for (eval_vars.items) |name| {
                 if (caller.values.get(name)) |value| outer.setVar(name, value) catch {};

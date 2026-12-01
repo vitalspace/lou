@@ -527,6 +527,14 @@ pub fn valueToOwned(env: *Types.Environment, value: Types.Value, options: Inspec
     return buf.toOwnedSlice(env.allocator);
 }
 
+pub fn writeRaw(env: *Types.Environment, stream: Stream, text: []const u8) void {
+    const io = env.io orelse return;
+    var buf: [4096]u8 = undefined;
+    var file_writer = std.Io.File.Writer.initStreaming(fileFor(stream), io, &buf);
+    file_writer.interface.writeAll(text) catch {};
+    file_writer.flush() catch {};
+}
+
 pub fn writeText(env: *Types.Environment, stream: Stream, text: []const u8) void {
     const io = env.io orelse return;
     var buf: [4096]u8 = undefined;

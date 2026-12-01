@@ -38,9 +38,27 @@ pub const TraceFrame = struct {
     line: u32,
 };
 
+pub const EventTimer = struct {
+    id: u64,
+    due_ms: f64,
+    /// Original delay, used by handle.refresh().
+    delay_ms: f64,
+    /// null for one-shot timers; interval in ms otherwise.
+    interval_ms: ?f64,
+    callback: ast.Value,
+    args: []ast.Value,
+    cancelled: bool = false,
+    ref: bool = true,
+    /// setImmediate: runs in the check phase after due timers.
+    is_immediate: bool = false,
+};
+
+pub const ModuleStatus = enum { evaluating, evaluated };
+
 pub const ModuleCacheEntry = struct {
     exports: std.StringHashMap(ast.Value),
     functions: std.StringHashMap(*ast.Node),
+    status: ModuleStatus = .evaluating,
 
     pub fn deinit(self: *ModuleCacheEntry) void {
         self.exports.deinit();
@@ -68,6 +86,19 @@ pub const Environment = struct {
     /// Root-only: queued Promise reactions drained after the top-level
     /// program finishes (microtask queue approximation).
     promise_jobs: std.ArrayList(ast.Value),
+    /// Root-only: timers registered by setTimeout/setInterval/setImmediate.
+    event_timers: std.ArrayList(EventTimer),
+    /// Root-only: monotonic id source for timer handles.
+    next_timer_id: u64 = 1,
+    /// Root-only: virtual event-loop clock in milliseconds.
+    event_now_ms: f64 = 0,
+    /// Root-only: `process.nextTick` queue, drained before microtasks.
+    next_tick_jobs: std.ArrayList(ast.Value),
+    /// Set by `process.exit(code)`; the host exits with this status.
+    exit_code: ?u8 = null,
+    /// Root-only: true while a timer callback is running, so timers it
+    /// registers are deferred to the next timers phase.
+    in_timer_callback: bool = false,
     /// Root-only: name of the script currently being executed.
     source_name: []const u8 = "<script>",
     current_call_line: u32 = 0,
@@ -85,6 +116,13 @@ pub const Environment = struct {
     regexp_objects: std.ArrayList(*ast.RegExpValue),
     generators: std.ArrayList(*ast.GeneratorObject),
     owned_strings: std.ArrayList([]const u8),
+    /// Root-only legacy `RegExp` static properties (last exec state).
+    regexp_static_input: []const u8 = "",
+    regexp_static_last_match: []const u8 = "",
+    regexp_static_last_paren: []const u8 = "",
+    regexp_static_left_context: []const u8 = "",
+    regexp_static_right_context: []const u8 = "",
+    regexp_static_captures: [9][]const u8 = .{ "", "", "", "", "", "", "", "", "" },
     /// Heap-allocated sub-environments that must outlive the current
     /// scope — primarily per-iteration envs from `for (let/const ...)`
     /// loops, whose reference may be captured by closures created in
@@ -118,6 +156,9 @@ pub const Environment = struct {
     /// Lazily-created `.prototype` objects for user function declarations.
     /// Keyed by AST node identity so `Foo.prototype` is stable.
     function_prototypes: std.AutoHashMapUnmanaged(*ast.Node, *ast.ObjectValue) = .{},
+    /// Root-only: user-installed [[Prototype]] for callable values, keyed by
+    /// AST node identity. Absence means the default Function.prototype.
+    function_object_prototypes: std.AutoHashMapUnmanaged(*ast.Node, ?*ast.ObjectValue) = .{},
     /// Arbitrary own properties assigned to function objects (`f.x = ...`).
     /// Functions are runtime values, not ObjectValue instances, so their
     /// property bag lives in a side table keyed by AST node identity.
@@ -180,6 +221,10 @@ pub const Environment = struct {
     for_of_array_index: usize = 0,
     exports: std.StringHashMap(ast.Value),
     module_dir: ?[]const u8,
+    module_path: ?[]const u8 = null,
+    /// Module environments are retained for the lifetime of the root so
+    /// functions exported by a module can still resolve their bindings.
+    module_envs: std.ArrayList(*Environment),
     module_contents: std.ArrayList([]const u8),
     module_arenas: std.ArrayList(*std.heap.ArenaAllocator),
     module_cache: std.StringHashMap(ModuleCacheEntry),
@@ -211,6 +256,9 @@ pub const Environment = struct {
     /// Strict-mode context for this scope. Scripts are sloppy by default;
     /// a function or program with a "use strict" directive marks its scope.
     strict: bool = false,
+    /// Transient marker set while a callable `eval` stub is being invoked.
+    /// evalFn consumes it to run indirect eval in the global scope.
+    eval_indirect: bool = false,
     /// Set on the persistent environment of a running generator.
     is_generator: bool = false,
     /// Set when the running generator was declared with `async`.
@@ -255,6 +303,8 @@ pub const Environment = struct {
             .console_counts = std.StringHashMap(u64).init(allocator),
             .trace_frames = trace_frames,
             .promise_jobs = try std.ArrayList(ast.Value).initCapacity(allocator, 0),
+            .event_timers = try std.ArrayList(EventTimer).initCapacity(allocator, 0),
+            .next_tick_jobs = try std.ArrayList(ast.Value).initCapacity(allocator, 0),
             .arrays = arrays,
             .iterators = iterators,
             .objects = objects,
@@ -271,6 +321,7 @@ pub const Environment = struct {
             .outer = outer,
             .exports = std.StringHashMap(ast.Value).init(allocator),
             .module_dir = null,
+            .module_envs = try std.ArrayList(*Environment).initCapacity(allocator, 0),
             .module_contents = try std.ArrayList([]const u8).initCapacity(allocator, 0),
             .module_arenas = try std.ArrayList(*std.heap.ArenaAllocator).initCapacity(allocator, 0),
             .module_cache = std.StringHashMap(ModuleCacheEntry).init(allocator),
@@ -480,6 +531,8 @@ pub const Environment = struct {
             .console_counts = std.StringHashMap(u64).init(allocator),
             .trace_frames = trace_frames,
             .promise_jobs = try std.ArrayList(ast.Value).initCapacity(allocator, 0),
+            .event_timers = try std.ArrayList(EventTimer).initCapacity(allocator, 0),
+            .next_tick_jobs = try std.ArrayList(ast.Value).initCapacity(allocator, 0),
             .arrays = try std.ArrayList(*ast.ArrayObject).initCapacity(allocator, 0),
             .iterators = try std.ArrayList(*ast.ArrayIterator).initCapacity(allocator, 0),
             .objects = try std.ArrayList(*ast.ObjectValue).initCapacity(allocator, 0),
@@ -497,6 +550,7 @@ pub const Environment = struct {
             .scope_kind = .block,
             .exports = std.StringHashMap(ast.Value).init(allocator),
             .module_dir = null,
+            .module_envs = try std.ArrayList(*Environment).initCapacity(allocator, 0),
             .module_contents = try std.ArrayList([]const u8).initCapacity(allocator, 0),
             .module_arenas = try std.ArrayList(*std.heap.ArenaAllocator).initCapacity(allocator, 0),
             .module_cache = std.StringHashMap(ModuleCacheEntry).init(allocator),
@@ -516,6 +570,38 @@ pub const Environment = struct {
         if (self.builtin_prototypes_by_name.get(name)) |proto| return proto;
         if (self.outer) |outer| return outer.getBuiltinPrototype(name);
         return null;
+    }
+
+    /// The single Object.prototype owned by the root environment. Derived
+    /// scopes (function/block/module frames) keep their prototype fields
+    /// null; resolving through the root guarantees that literals created
+    /// in any scope link to the same singleton.
+    pub fn objectPrototype(self: *Environment) ?*ast.ObjectValue {
+        return self.root().object_prototype;
+    }
+
+    pub fn arrayPrototype(self: *Environment) ?*ast.ObjectValue {
+        return self.root().array_prototype;
+    }
+
+    pub fn functionPrototype(self: *Environment) ?*ast.ObjectValue {
+        return self.root().function_prototype;
+    }
+
+    /// Observable [[Prototype]] of a callable value. Defaults to the shared
+    /// Function.prototype unless Object.setPrototypeOf installed another one.
+    pub fn getFunctionObjectPrototype(self: *Environment, fn_node: *ast.Node) ?*ast.ObjectValue {
+        const rt = self.root();
+        if (rt.function_object_prototypes.get(fn_node)) |entry| return entry;
+        return rt.function_prototype;
+    }
+
+    pub fn hasCustomFunctionObjectPrototype(self: *Environment, fn_node: *ast.Node) bool {
+        return self.root().function_object_prototypes.contains(fn_node);
+    }
+
+    pub fn setFunctionObjectPrototype(self: *Environment, fn_node: *ast.Node, proto: ?*ast.ObjectValue) !void {
+        try self.root().function_object_prototypes.put(self.allocator, fn_node, proto);
     }
 
     /// Nearest environment that owns generator execution state.
@@ -612,6 +698,32 @@ pub const Environment = struct {
         }
         if (self.outer) |outer| {
             return outer.getBuiltinObject(name);
+        }
+        return null;
+    }
+
+    /// Legacy static properties on the `RegExp` constructor, updated after
+    /// every successful builtin exec. Both long names and `$` aliases resolve
+    /// here. Returns null for properties this table does not own.
+    pub fn getRegExpLegacyProperty(self: *Environment, name: []const u8) ?ast.Value {
+        const rt = self.root();
+        if (std.mem.eql(u8, name, "input") or std.mem.eql(u8, name, "$_")) {
+            return .{ .string = rt.regexp_static_input };
+        }
+        if (std.mem.eql(u8, name, "lastMatch") or std.mem.eql(u8, name, "$&")) {
+            return .{ .string = rt.regexp_static_last_match };
+        }
+        if (std.mem.eql(u8, name, "lastParen") or std.mem.eql(u8, name, "$+")) {
+            return .{ .string = rt.regexp_static_last_paren };
+        }
+        if (std.mem.eql(u8, name, "leftContext") or std.mem.eql(u8, name, "$`")) {
+            return .{ .string = rt.regexp_static_left_context };
+        }
+        if (std.mem.eql(u8, name, "rightContext") or std.mem.eql(u8, name, "$'")) {
+            return .{ .string = rt.regexp_static_right_context };
+        }
+        if (name.len == 2 and name[0] == '$' and name[1] >= '1' and name[1] <= '9') {
+            return .{ .string = rt.regexp_static_captures[name[1] - '1'] };
         }
         return null;
     }
@@ -802,6 +914,7 @@ pub const Environment = struct {
         self.builtin_prototypes.deinit(self.allocator);
         self.builtin_prototypes_by_name.deinit(self.allocator);
         self.function_prototypes.deinit(self.allocator);
+        self.function_object_prototypes.deinit(self.allocator);
         self.function_properties.deinit(self.allocator);
         self.deleted_builtin_properties.deinit(self.allocator);
 
@@ -860,6 +973,11 @@ pub const Environment = struct {
             }
         }
         self.promise_jobs.deinit(self.allocator);
+        for (self.event_timers.items) |timer| {
+            self.allocator.free(timer.args);
+        }
+        self.event_timers.deinit(self.allocator);
+        self.next_tick_jobs.deinit(self.allocator);
         self.trace_frames.deinit(self.allocator);
 
         for (self.module_contents.items) |c| {
@@ -872,6 +990,12 @@ pub const Environment = struct {
             self.allocator.destroy(a);
         }
         self.module_arenas.deinit(self.allocator);
+
+        for (self.module_envs.items) |module_env| {
+            module_env.deinit();
+            self.allocator.destroy(module_env);
+        }
+        self.module_envs.deinit(self.allocator);
 
         var cache_it = self.module_cache.iterator();
         while (cache_it.next()) |entry| {

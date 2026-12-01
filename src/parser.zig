@@ -63,6 +63,9 @@ pub const Parser = struct {
     strict_mode: bool = false,
     /// True when the primary just parsed was a grouped expression.
     last_primary_parenthesized: bool = false,
+    /// Line of the most recently consumed token; used to enforce the
+    /// no-LineTerminator restriction on postfix ++/--.
+    last_token_line: u32 = 0,
     destructure_depth: usize = 0,
 
     pub fn init(lexer: *Lexer, allocator: std.mem.Allocator) !Parser {
@@ -170,6 +173,30 @@ pub const Parser = struct {
                     break :stmt node;
                 },
                 .Identifier => {
+                    // TypeScript-only declarations are erased at parse time.
+                    if (std.mem.eql(u8, this.current_token.literal, "type") and this.peek_token.type == .Identifier) {
+                        this.skipTypeAlias();
+                        const empty = try this.allocator.create(ast.Node);
+                        empty.* = .{ .VoidLiteral = .{} };
+                        break :stmt empty;
+                    }
+                    if (std.mem.eql(u8, this.current_token.literal, "interface") and this.peek_token.type == .Identifier) {
+                        this.skipInterface();
+                        const empty = try this.allocator.create(ast.Node);
+                        empty.* = .{ .VoidLiteral = .{} };
+                        break :stmt empty;
+                    }
+                    if ((std.mem.eql(u8, this.current_token.literal, "declare") or
+                        std.mem.eql(u8, this.current_token.literal, "namespace") or
+                        std.mem.eql(u8, this.current_token.literal, "module")) and
+                        (this.peek_token.type == .Identifier or this.peek_token.type == .Const or
+                            this.peek_token.type == .Fn or this.peek_token.type == .Class))
+                    {
+                        this.skipAmbientDeclaration();
+                        const empty = try this.allocator.create(ast.Node);
+                        empty.* = .{ .VoidLiteral = .{} };
+                        break :stmt empty;
+                    }
                     // Check for labeled statement: `identifier: statement`
                     if (this.peek_token.type == .Colon) {
                         const label = this.current_token.literal;
@@ -181,6 +208,7 @@ pub const Parser = struct {
                         break :stmt node;
                     } else if (this.peek_token.type == .Assign) {
                         const name = this.current_token.literal;
+                        const assignment_line = this.current_token.line;
                         this.nextToken(); // consume identifier
                         this.nextToken(); // consume =
                         const value = try this.parseExpression();
@@ -188,6 +216,7 @@ pub const Parser = struct {
                         node.* = .{ .Assignment = .{
                             .name = name,
                             .value = value,
+                            .line = assignment_line,
                         } };
                         break :stmt node;
                     } else if (this.peek_token.type == .Dot or this.peek_token.type == .LBracket) {
@@ -850,6 +879,131 @@ pub const Parser = struct {
         return node;
     }
 
+    /// Consume a TypeScript type expression and return its normalized text.
+    /// The runtime ignores types; this only advances the lexer. A top-level
+    /// `{` starts an object type when it is the first type token, otherwise
+    /// it is the body that follows a return annotation.
+    fn skipTypeText(this: *Parser) ![]const u8 {
+        var text = std.ArrayList(u8).initCapacity(this.allocator, 16) catch return error.OutOfMemory;
+        defer text.deinit(this.allocator);
+        var depth: i32 = 0;
+        var saw_any = false;
+        while (true) {
+            const tok = this.current_token;
+            if (depth == 0) {
+                switch (tok.type) {
+                    .Assign, .Comma, .RParen, .Semicolon, .Arrow, .RBrace, .EOF => break,
+                    .Plus, .Minus, .Multiply, .Divide, .Modulo, .Equal, .NotEqual, .StrictEqual, .StrictNotEqual, .And, .Or, .Nullish, .Question, .Colon, .InstanceOf, .In => break,
+                    .LBrace => {
+                        if (saw_any) break;
+                    },
+                    else => {},
+                }
+            }
+            switch (tok.type) {
+                .LessThan => depth += 1,
+                .GreaterThan => depth -= 1,
+                .RightShift => depth -= 2,
+                .LParen, .LBracket, .LBrace => depth += 1,
+                .RParen, .RBracket, .RBrace => {
+                    if (depth > 0) depth -= 1;
+                },
+                else => {},
+            }
+            if (saw_any) text.append(this.allocator, ' ') catch return error.OutOfMemory;
+            text.appendSlice(this.allocator, tok.literal) catch return error.OutOfMemory;
+            saw_any = true;
+            this.nextToken();
+        }
+        return text.toOwnedSlice(this.allocator) catch return error.OutOfMemory;
+    }
+
+    fn parseTypeAnnotation(this: *Parser) !?[]const u8 {
+        if (this.current_token.type != .Colon) return null;
+        this.nextToken(); // consume ':'
+        const text = try this.skipTypeText();
+        if (text.len == 0) return null;
+        return text;
+    }
+
+    /// Skip a type-alias body, respecting braces/parens/brackets/generics.
+    fn skipToSemicolon(this: *Parser) void {
+        var depth: i32 = 0;
+        while (true) {
+            const tok = this.current_token;
+            if (depth == 0 and (tok.type == .Semicolon or tok.type == .EOF or tok.type == .RBrace)) {
+                if (tok.type == .Semicolon) this.nextToken();
+                return;
+            }
+            switch (tok.type) {
+                .LBrace, .LParen, .LBracket, .LessThan => depth += 1,
+                .RBrace, .RParen, .RBracket, .GreaterThan => {
+                    if (depth > 0) depth -= 1;
+                },
+                else => {},
+            }
+            this.nextToken();
+        }
+    }
+
+    fn skipAngleBrackets(this: *Parser) void {
+        if (this.current_token.type != .LessThan) return;
+        var depth: i32 = 0;
+        while (this.current_token.type != .EOF) {
+            switch (this.current_token.type) {
+                .LessThan => depth += 1,
+                .GreaterThan => depth -= 1,
+                .RightShift => depth -= 2,
+                else => {},
+            }
+            this.nextToken();
+            if (depth <= 0) return;
+        }
+    }
+
+    fn skipBalancedBraces(this: *Parser) void {
+        if (this.current_token.type != .LBrace) return;
+        var depth: usize = 0;
+        while (this.current_token.type != .EOF) {
+            if (this.current_token.type == .LBrace) depth += 1;
+            if (this.current_token.type == .RBrace) {
+                depth -= 1;
+                this.nextToken();
+                if (depth == 0) return;
+                continue;
+            }
+            this.nextToken();
+        }
+    }
+
+    fn skipTypeAlias(this: *Parser) void {
+        this.nextToken(); // consume 'type'
+        while (this.current_token.type != .Assign and this.current_token.type != .EOF) this.nextToken();
+        if (this.current_token.type == .Assign) this.nextToken();
+        this.skipToSemicolon();
+    }
+
+    fn skipInterface(this: *Parser) void {
+        this.nextToken(); // consume 'interface'
+        while (this.current_token.type != .LBrace and this.current_token.type != .EOF) this.nextToken();
+        this.skipBalancedBraces();
+        if (this.current_token.type == .Semicolon) this.nextToken();
+    }
+
+    fn skipAmbientDeclaration(this: *Parser) void {
+        this.nextToken(); // consume 'declare'/'namespace'/'module'
+        if (this.current_token.type == .Identifier) this.nextToken();
+        while (this.current_token.type == .Dot) {
+            this.nextToken();
+            if (this.current_token.type == .Identifier) this.nextToken();
+        }
+        if (this.current_token.type == .LBrace) {
+            this.skipBalancedBraces();
+        } else {
+            this.skipToSemicolon();
+        }
+    }
+
     fn parseConstantDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'const'
         return this.parseDeclarationList(.Const);
@@ -894,6 +1048,12 @@ pub const Parser = struct {
         }
         const name = this.current_token.literal;
         this.nextToken(); // consume identifier
+        var type_annotation: ?[]const u8 = null;
+        var type_line: usize = 0;
+        if (this.current_token.type == .Colon) {
+            type_line = this.current_token.line;
+            type_annotation = try this.parseTypeAnnotation();
+        }
         var value: ?*ast.Node = null;
         if (this.current_token.type == .Assign) {
             this.nextToken(); // consume '='
@@ -902,9 +1062,9 @@ pub const Parser = struct {
         if (kind == .Const and value == null) return error.ExpectedAssign;
         const node = try this.allocator.create(ast.Node);
         node.* = switch (kind) {
-            .Var => .{ .VariableDeclaration = .{ .name = name, .value = value } },
-            .Let => .{ .LetDeclaration = .{ .name = name, .value = value } },
-            .Const => .{ .ConstantDeclaration = .{ .name = name, .value = value } },
+            .Var => .{ .VariableDeclaration = .{ .name = name, .value = value, .type_annotation = type_annotation, .type_line = type_line } },
+            .Let => .{ .LetDeclaration = .{ .name = name, .value = value, .type_annotation = type_annotation, .type_line = type_line } },
+            .Const => .{ .ConstantDeclaration = .{ .name = name, .value = value, .type_annotation = type_annotation, .type_line = type_line } },
             else => unreachable,
         };
         return node;
@@ -1070,6 +1230,30 @@ pub const Parser = struct {
             },
             .Identifier => {
                 base = try this.parseIdentifier();
+                // Typed single-parameter arrow: `x: number => ...`.
+                if (this.current_token.type == .Colon) {
+                    const saved_lexer = this.lexer.*;
+                    const saved_current = this.current_token;
+                    const saved_peek = this.peek_token;
+                    const saved_line = this.last_token_line;
+                    this.nextToken(); // consume ':'
+                    _ = this.skipTypeText() catch "";
+                    if (this.current_token.type == .Arrow) {
+                        const param_name = base.Identifier.name;
+                        this.nextToken(); // consume '=>'
+                        const body = if (this.current_token.type == .LBrace) try this.parseBlockStatement() else try this.parseExpression();
+                        const node = try this.allocator.create(ast.Node);
+                        node.* = .{ .ArrowFunction = .{
+                            .parameters = try this.allocator.dupe([]const u8, &.{param_name}),
+                            .body = body,
+                        } };
+                        return node;
+                    }
+                    this.lexer.* = saved_lexer;
+                    this.current_token = saved_current;
+                    this.peek_token = saved_peek;
+                    this.last_token_line = saved_line;
+                }
                 // Detect single-param arrow: identifier followed immediately by `=>`.
                 if (this.current_token.type == .Arrow) {
                     const param_name = base.Identifier.name;
@@ -1082,6 +1266,20 @@ pub const Parser = struct {
                     } };
                     return node;
                 }
+            },
+            .LessThan => {
+                // Generic arrow: `<T>(x: T) => ...`.
+                const saved_lexer = this.lexer.*;
+                const saved_current = this.current_token;
+                const saved_peek = this.peek_token;
+                this.skipAngleBrackets();
+                if (this.current_token.type == .LParen) {
+                    return try this.parseArrowFunction();
+                }
+                this.lexer.* = saved_lexer;
+                this.current_token = saved_current;
+                this.peek_token = saved_peek;
+                return error.UnexpectedToken;
             },
             .Fn => {
                 this.pending_function_expression = true;
@@ -1159,6 +1357,17 @@ pub const Parser = struct {
                             const member = try this.allocator.create(ast.Node);
                             member.* = .{ .MemberAccess = .{ .object = callee, .property = property } };
                             callee = member;
+                        }
+                    }
+                    if (this.current_token.type == .LessThan) {
+                        const saved_lexer = this.lexer.*;
+                        const saved_current = this.current_token;
+                        const saved_peek = this.peek_token;
+                        this.skipAngleBrackets();
+                        if (this.current_token.type != .LParen) {
+                            this.lexer.* = saved_lexer;
+                            this.current_token = saved_current;
+                            this.peek_token = saved_peek;
                         }
                     }
                     if (this.current_token.type == .TemplateString) {
@@ -1299,8 +1508,17 @@ pub const Parser = struct {
                     const node = try this.allocator.create(ast.Node);
                     node.* = .{ .ImportMetaExpression = .{} };
                     base = node;
+                } else if (this.current_token.type == .LParen) {
+                    this.nextToken(); // consume '('
+                    if (this.current_token.type != .String) return error.ExpectedString;
+                    const module_path = this.current_token.literal;
+                    this.nextToken(); // consume string
+                    if (this.current_token.type != .RParen) return error.ExpectedRParen;
+                    this.nextToken(); // consume ')'
+                    const node = try this.allocator.create(ast.Node);
+                    node.* = .{ .DynamicImportExpression = .{ .module_path = module_path } };
+                    base = node;
                 } else {
-                    // Dynamic import() not yet implemented
                     return error.UnexpectedToken;
                 }
             },
@@ -1362,13 +1580,38 @@ pub const Parser = struct {
                 base = try this.parseFunctionCallFromBase(base);
             } else if (this.current_token.type == .TemplateString) {
                 base = try this.parseTaggedTemplate(base);
+            } else if (this.current_token.type == .LessThan) {
+                // Generic call type arguments: `identity<number>(1)`.
+                const saved_lexer = this.lexer.*;
+                const saved_current = this.current_token;
+                const saved_peek = this.peek_token;
+                this.skipAngleBrackets();
+                if (this.current_token.type == .LParen) {
+                    base = try this.parseFunctionCallFromBase(base);
+                } else {
+                    this.lexer.* = saved_lexer;
+                    this.current_token = saved_current;
+                    this.peek_token = saved_peek;
+                    break;
+                }
+            } else if (this.current_token.type == .Not) {
+                // Non-null assertion: `value!`.
+                this.nextToken();
+            } else if (this.current_token.type == .As or
+                (this.current_token.type == .Identifier and std.mem.eql(u8, this.current_token.literal, "satisfies")))
+            {
+                // Type assertions are erased: `value as Type`, `value satisfies Type`.
+                this.nextToken();
+                _ = this.skipTypeText() catch "";
             } else {
                 break;
             }
         }
 
-        // Post-increment: i++, obj.x++, arr[0]++
-        if (this.current_token.type == .Increment and isValidLhs(base)) {
+        // Post-increment: i++, obj.x++, arr[0]++. A LineTerminator
+        // between the operand and ++ makes it a prefix operator on the
+        // next statement instead (ASI restriction, ES 12.4).
+        if (this.current_token.type == .Increment and isValidLhs(base) and this.current_token.line == this.last_token_line) {
             this.nextToken(); // consume ++
             const node = try this.allocator.create(ast.Node);
             node.* = .{ .UpdateExpression = .{
@@ -1380,7 +1623,7 @@ pub const Parser = struct {
         }
 
         // Post-decrement: i--, obj.x--, arr[0]--
-        if (this.current_token.type == .Decrement and isValidLhs(base)) {
+        if (this.current_token.type == .Decrement and isValidLhs(base) and this.current_token.line == this.last_token_line) {
             this.nextToken(); // consume --
             const node = try this.allocator.create(ast.Node);
             node.* = .{ .UpdateExpression = .{
@@ -2612,12 +2855,15 @@ pub const Parser = struct {
     }
 
     fn parseReturnStatement(this: *Parser) !*ast.Node {
+        const return_line = this.current_token.line;
         this.nextToken(); // consume 'return'
 
         var value: ?*ast.Node = null;
 
-        // Check if there's an expression after return (not semicolon or other statement terminators)
-        if (this.current_token.type != .Semicolon and
+        // A LineTerminator after `return` triggers ASI: the statement is
+        // `return;` and the following line starts a new statement.
+        if (this.current_token.line == return_line and
+            this.current_token.type != .Semicolon and
             this.current_token.type != .RBrace and
             this.current_token.type != .EOF and
             this.current_token.type != .Else)
@@ -2659,7 +2905,11 @@ pub const Parser = struct {
     }
 
     fn parseThrowStatement(this: *Parser) !*ast.Node {
+        const throw_line = this.current_token.line;
         this.nextToken(); // consume 'throw'
+        // `throw` has no ASI: a LineTerminator before the expression is a
+        // SyntaxError.
+        if (this.current_token.line != throw_line) return error.UnexpectedToken;
         const value = try this.parseExpression();
         const node = try this.allocator.create(ast.Node);
         node.* = .{ .ThrowStatement = .{ .value = value } };
@@ -2726,11 +2976,14 @@ pub const Parser = struct {
         rest_param: ?[]const u8,
         destructured_preamble: ?*ast.Node,
         defaults: []?*ast.Node,
+        types: []?[]const u8,
     } {
         var parameters = try std.ArrayList([]const u8).initCapacity(this.allocator, 4);
         defer parameters.deinit(this.allocator);
         var defaults = try std.ArrayList(?*ast.Node).initCapacity(this.allocator, 4);
         defer defaults.deinit(this.allocator);
+        var types = try std.ArrayList(?[]const u8).initCapacity(this.allocator, 4);
+        defer types.deinit(this.allocator);
         var rest_param: ?[]const u8 = null;
         var preamble_stmts = std.ArrayList(*ast.Node).initCapacity(this.allocator, 4) catch {
             return error.OutOfMemory;
@@ -2743,6 +2996,8 @@ pub const Parser = struct {
                 if (this.current_token.type == .Identifier or this.current_token.type == .Fn) {
                     rest_param = this.current_token.literal;
                     this.nextToken(); // consume parameter name
+                    if (this.current_token.type == .Question) this.nextToken();
+                    if (this.current_token.type == .Colon) _ = try this.parseTypeAnnotation();
                     break; // rest param must be last
                 } else if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
                     const rest_temp_name = try this.genDestTempName();
@@ -2765,6 +3020,8 @@ pub const Parser = struct {
                     return err;
                 };
                 try parameters.append(this.allocator, temp_name);
+                if (this.current_token.type == .Question) this.nextToken();
+                if (this.current_token.type == .Colon) _ = try this.parseTypeAnnotation();
                 // Whole-pattern default: function f({x, y} = defaultValue)
                 if (this.current_token.type == .Assign) {
                     this.nextToken(); // consume '='
@@ -2792,14 +3049,29 @@ pub const Parser = struct {
                     };
                 }
                 try defaults.append(this.allocator, null);
+                try types.append(this.allocator, null);
             }
             // Plain identifier parameter
             else if (this.current_token.type == .Identifier or this.current_token.type == .Fn or
                 this.current_token.type == .Yield or this.current_token.type == .Await or
                 this.current_token.type == .Async)
             {
-                try parameters.append(this.allocator, this.current_token.literal);
+                // TypeScript parameter properties: `constructor(public x: T)`.
+                if ((std.mem.eql(u8, this.current_token.literal, "public") or
+                    std.mem.eql(u8, this.current_token.literal, "private") or
+                    std.mem.eql(u8, this.current_token.literal, "protected") or
+                    std.mem.eql(u8, this.current_token.literal, "readonly")) and
+                    this.peek_token.type == .Identifier)
+                {
+                    this.nextToken(); // consume modifier
+                }
+                const param_name = this.current_token.literal;
                 this.nextToken(); // consume parameter name
+                if (this.current_token.type == .Question) this.nextToken();
+                var param_type: ?[]const u8 = null;
+                if (this.current_token.type == .Colon) param_type = try this.parseTypeAnnotation();
+                try parameters.append(this.allocator, param_name);
+                try types.append(this.allocator, param_type);
                 if (this.current_token.type == .Assign) {
                     this.nextToken(); // consume '='
                     const default_expr = this.parseExpression() catch |err| {
@@ -2838,6 +3110,7 @@ pub const Parser = struct {
             .rest_param = rest_param,
             .destructured_preamble = destructured_preamble,
             .defaults = try defaults.toOwnedSlice(this.allocator),
+            .types = try types.toOwnedSlice(this.allocator),
         };
     }
 
@@ -2849,11 +3122,16 @@ pub const Parser = struct {
             name = this.current_token.literal;
             this.nextToken();
         }
+        // Generic class parameters: `class Box<T>`.
+        if (this.current_token.type == .LessThan) this.skipAngleBrackets();
 
         var superclass: ?*ast.Node = null;
         if (this.current_token.type == .Extends) {
             this.nextToken();
             superclass = try this.parseExpression();
+        }
+        if (this.current_token.type == .Identifier and std.mem.eql(u8, this.current_token.literal, "implements")) {
+            while (this.current_token.type != .LBrace and this.current_token.type != .EOF) this.nextToken();
         }
 
         if (this.current_token.type != .LBrace) return error.ExpectedLBrace;
@@ -2871,6 +3149,17 @@ pub const Parser = struct {
             }
 
             var is_static = false;
+            // TypeScript member modifiers are erased.
+            while (this.current_token.type == .Identifier and
+                (std.mem.eql(u8, this.current_token.literal, "public") or
+                    std.mem.eql(u8, this.current_token.literal, "private") or
+                    std.mem.eql(u8, this.current_token.literal, "protected") or
+                    std.mem.eql(u8, this.current_token.literal, "readonly") or
+                    std.mem.eql(u8, this.current_token.literal, "abstract") or
+                    std.mem.eql(u8, this.current_token.literal, "override")))
+            {
+                this.nextToken();
+            }
             if (this.current_token.type == .Static and this.peek_token.type != .LParen) {
                 is_static = true;
                 this.nextToken();
@@ -2906,7 +3195,10 @@ pub const Parser = struct {
             } else {
                 return error.ExpectedIdentifier;
             }
+            if (this.current_token.type == .LessThan) this.skipAngleBrackets();
 
+            if (this.current_token.type == .Question or this.current_token.type == .Not) this.nextToken();
+            if (this.current_token.type == .Colon) _ = try this.parseTypeAnnotation();
             if (this.current_token.type == .Assign) {
                 this.nextToken();
                 var value: ?*ast.Node = null;
@@ -2917,11 +3209,18 @@ pub const Parser = struct {
                 try fields.append(this.allocator, .{ .name = method_name, .value = value, .is_static = is_static });
                 continue;
             }
+            // A field without an initializer: `x: number;`.
+            if (this.current_token.type == .Semicolon or this.current_token.type == .RBrace) {
+                if (this.current_token.type == .Semicolon) this.nextToken();
+                try fields.append(this.allocator, .{ .name = method_name, .value = null, .is_static = is_static });
+                continue;
+            }
 
             if (this.current_token.type != .LParen) return error.ExpectedLParen;
             this.nextToken();
             const params = try this.parseFunctionParameters();
             this.nextToken(); // consume )
+            if (this.current_token.type == .Colon) _ = try this.parseTypeAnnotation();
             const body = blk: {
                 const saved_async_depth = this.async_depth;
                 if (is_async) this.async_depth = saved_async_depth + 1;
@@ -3051,6 +3350,7 @@ pub const Parser = struct {
     fn parseFunctionDeclaration(this: *Parser) !*ast.Node {
         const is_expression = this.pending_function_expression;
         this.pending_function_expression = false;
+        const declaration_line = this.current_token.line;
         this.nextToken(); // consume 'fn'
 
         // Check if this is a generator function (function* or fn*)
@@ -3068,6 +3368,8 @@ pub const Parser = struct {
             }
             this.nextToken(); // consume identifier
         }
+        // Generic function parameters: `function map<T>(...)`.
+        if (this.current_token.type == .LessThan) this.skipAngleBrackets();
 
         // Parameters are part of the function's syntactic context: `await`
         // and `yield` are ordinary identifiers in non-async/non-generator
@@ -3093,6 +3395,7 @@ pub const Parser = struct {
 
         const params = try this.parseFunctionParameters();
         this.nextToken(); // consume ')'
+        const return_type: ?[]const u8 = if (this.current_token.type == .Colon) try this.parseTypeAnnotation() else null;
 
         const body = try this.parseFunctionBody();
         const final_body = if (params.destructured_preamble) |preamble| blk: {
@@ -3129,6 +3432,9 @@ pub const Parser = struct {
                 .rest_param = params.rest_param,
                 .param_defaults = params.defaults,
                 .is_expression = is_expression,
+                .param_types = params.types,
+                .return_type = return_type,
+                .line = declaration_line,
             } };
             return node;
         }
@@ -3141,15 +3447,20 @@ pub const Parser = struct {
             .rest_param = params.rest_param,
             .param_defaults = params.defaults,
             .is_expression = is_expression,
+            .param_types = params.types,
+            .return_type = return_type,
+            .line = declaration_line,
         } };
         return node;
     }
 
     fn parseArrowFunction(this: *Parser) !*ast.Node {
+        const declaration_line = this.current_token.line;
         this.nextToken(); // consume '('
 
         const params = try this.parseFunctionParameters();
         this.nextToken(); // consume ')'
+        const return_type: ?[]const u8 = if (this.current_token.type == .Colon) try this.parseTypeAnnotation() else null;
 
         if (this.current_token.type != .Arrow) {
             return error.ExpectedArrow;
@@ -3188,6 +3499,9 @@ pub const Parser = struct {
             .body = final_body,
             .rest_param = params.rest_param,
             .param_defaults = params.defaults,
+            .param_types = params.types,
+            .return_type = return_type,
+            .line = declaration_line,
         } };
         return node;
     }
@@ -3457,6 +3771,16 @@ pub const Parser = struct {
     fn parseImportStatement(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'import'
 
+        // Type-only import: no runtime module is needed.
+        if (this.current_token.type == .Identifier and std.mem.eql(u8, this.current_token.literal, "type") and
+            (this.peek_token.type == .LBrace or this.peek_token.type == .Multiply or this.peek_token.type == .Identifier))
+        {
+            this.skipToSemicolon();
+            const empty = try this.allocator.create(ast.Node);
+            empty.* = .{ .EmptyStatement = {} };
+            return empty;
+        }
+
         // import "module-name" (side-effect only)
         if (this.current_token.type == .String) {
             const node = try this.allocator.create(ast.Node);
@@ -3504,8 +3828,20 @@ pub const Parser = struct {
             this.nextToken(); // consume '{'
             while (this.current_token.type != .RBrace) {
                 if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
-                const name = this.current_token.literal;
+                var name = this.current_token.literal;
                 this.nextToken(); // consume name
+                // Inline type-only specifier: `import { type Foo, Bar }`.
+                if (std.mem.eql(u8, name, "type") and this.current_token.type == .Identifier) {
+                    name = this.current_token.literal;
+                    this.nextToken();
+                    if (this.current_token.type == .As) {
+                        this.nextToken();
+                        if (this.current_token.type == .Identifier) this.nextToken();
+                    }
+                    if (this.current_token.type == .RBrace) break;
+                    if (this.current_token.type == .Comma) this.nextToken();
+                    continue;
+                }
 
                 var alias: ?[]const u8 = null;
                 if (this.current_token.type == .As) {
@@ -3639,6 +3975,34 @@ pub const Parser = struct {
         return error.UnexpectedToken;
     }
 
+    fn parseNamedExports(this: *Parser) ![]ast.NamedExport {
+        var names = try std.ArrayList(ast.NamedExport).initCapacity(this.allocator, 4);
+        defer names.deinit(this.allocator);
+        this.nextToken(); // consume '{'
+        while (this.current_token.type != .RBrace) {
+            if (this.current_token.type != .Identifier and this.current_token.type != .Default) {
+                return error.ExpectedIdentifier;
+            }
+            const local = this.current_token.literal;
+            this.nextToken();
+            var exported = local;
+            if (this.current_token.type == .As) {
+                this.nextToken();
+                if (this.current_token.type != .Identifier and this.current_token.type != .Default) {
+                    return error.ExpectedIdentifier;
+                }
+                exported = this.current_token.literal;
+                this.nextToken();
+            }
+            try names.append(this.allocator, .{ .local = local, .exported = exported });
+            if (this.current_token.type == .RBrace) break;
+            if (this.current_token.type != .Comma) return error.ExpectedComma;
+            this.nextToken();
+        }
+        this.nextToken(); // consume '}'
+        return try names.toOwnedSlice(this.allocator);
+    }
+
     fn parseExportStatement(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'export'
 
@@ -3654,6 +4018,56 @@ pub const Parser = struct {
             return node;
         }
 
+        // export { a, b as c } [from "./mod"]
+        if (this.current_token.type == .LBrace) {
+            const names = try this.parseNamedExports();
+            var from_module: ?[]const u8 = null;
+            if (this.current_token.type == .From) {
+                this.nextToken();
+                if (this.current_token.type != .String) return error.ExpectedString;
+                from_module = this.current_token.literal;
+                this.nextToken();
+            }
+            const empty = try this.allocator.create(ast.Node);
+            empty.* = .{ .EmptyStatement = {} };
+            const node = try this.allocator.create(ast.Node);
+            node.* = .{ .ExportStatement = .{
+                .declaration = empty,
+                .is_default = false,
+                .named_exports = names,
+                .from_module = from_module,
+            } };
+            return node;
+        }
+
+        // export * [as ns] from "./mod"
+        if (this.current_token.type == .Multiply) {
+            this.nextToken(); // consume '*'
+            var namespace_export: ?[]const u8 = null;
+            if (this.current_token.type == .As) {
+                this.nextToken();
+                if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
+                namespace_export = this.current_token.literal;
+                this.nextToken();
+            }
+            if (this.current_token.type != .From) return error.ExpectedFrom;
+            this.nextToken();
+            if (this.current_token.type != .String) return error.ExpectedString;
+            const from_module = this.current_token.literal;
+            this.nextToken();
+            const empty = try this.allocator.create(ast.Node);
+            empty.* = .{ .EmptyStatement = {} };
+            const node = try this.allocator.create(ast.Node);
+            node.* = .{ .ExportStatement = .{
+                .declaration = empty,
+                .is_default = false,
+                .from_module = from_module,
+                .export_all = namespace_export == null,
+                .namespace_export = namespace_export,
+            } };
+            return node;
+        }
+
         // export const/var/let/fn ...
         const declaration = try this.parseStatement();
         const node = try this.allocator.create(ast.Node);
@@ -3665,6 +4079,7 @@ pub const Parser = struct {
     }
 
     fn nextToken(this: *Parser) void {
+        this.last_token_line = this.current_token.line;
         this.current_token = this.peek_token;
         this.peek_token = this.lexer.nextToken();
     }
