@@ -114,14 +114,15 @@ Las suites de test cubren el comportamiento observable desde JS. Cada suite pued
 | Propiedad | Estado | Notas |
 |---|---|---|
 | `source` | ✅ | Devuelve el patrón original |
-| `flags` | ⚠️ | Falta incluir `'d'` |
+| `flags` | ✅ | Orden canónico `dgimsuvy` |
 | `global` | ✅ | Bool |
 | `ignoreCase` | ✅ | Bool |
 | `multiline` | ✅ | Bool |
-| `dotAll` | ❌ | **No implementado** — ver sección 5 |
+| `dotAll` | ✅ | Bool |
 | `unicode` | ✅ | Bool |
+| `unicodeSets` | ✅ | Bool (flag `v`) |
 | `sticky` | ✅ | Bool |
-| `hasIndices` | ❌ | **No implementado** — ver sección 4.1 |
+| `hasIndices` | ✅ | Bool (flag `d`) |
 | `lastIndex` | ✅ | Lectura/escritura |
 
 ### 3.6 Flags
@@ -180,36 +181,29 @@ Las suites de test cubren el comportamiento observable desde JS. Cada suite pued
 
 ## 4. Known Limitations ⚠️
 
-### 4.1 Flag `d` (hasIndices) — implementado parcialmente
-
-El flag `d` está parseado y el motor lo usa, pero **no está expuesto** al usuario JS:
+### 4.1 Flag `d` (hasIndices) — implementado
 
 | Aspecto | Estado | Archivo |
 |---|---|---|
-| Parseo del flag `d` | ✅ | `src/types/runtime.zig:217` |
-| Almacenamiento `has_indices: bool` | ✅ | `src/types/runtime.zig:201` |
-| VM genera `indices` array | ✅ | `src/builtins/regex/engine/vm.zig:buildMatchResult` |
-| `execMatchAt` retorna `indices` | ✅ | `src/builtins/regex/regexp.zig:execMatchAt` |
+| Parseo del flag `d` | ✅ | `src/types/runtime.zig` |
+| Almacenamiento `has_indices: bool` | ✅ | `src/types/runtime.zig` |
+| VM genera `indices` array | ✅ | `src/builtins/regex/engine/vm.zig` |
+| `execMatchAt` retorna `indices` | ✅ | `src/builtins/regex/regexp.zig` |
 | Builtin `match()` usa `hasIndices` | ✅ | `src/builtins/string/match.zig` |
-| Propiedad `hasIndices` en JS | ❌ | `src/evaluator.zig` — no hay handler |
-| `flags` property incluye `'d'` | ❌ | `src/builtins/regex/regexp.zig` — `flagsString()` |
-| Tests del flag `d` | ❌ | Sin cobertura |
+| Propiedad `hasIndices` en JS | ✅ | `src/builtins/regex/regexp.zig` |
+| `flags` property incluye `'d'` | ✅ | `src/builtins/regex/regexp.zig` |
+| Tests del flag `d` | ✅ | `tests/compat/regexp-parity.js` |
 
 ### 4.2 Word boundary `\B`
 
-`\B` (non-word boundary) tiene un bug en la VM:
-
-- **Comportamiento actual:** `"hello".match(/\B\w/g)` → `["e","l"]`
-- **Comportamiento esperado (ECMAScript):** `["e","l","l","o"]`
-- **Causa:** La lógica de `\B` en `assert_wb` parece correcta, pero la interacción con el backtracking puede no iterar todas las posiciones. Posible bug en cómo la VM maneja `\B` dentro de alternativas.
+✅ Resuelto. `"hello".match(/\B/g)` devuelve 4 coincidencias vacías, igual que
+Node. El bug estaba en `RegExpMatch`, que descartaba matches de longitud cero;
+`String.prototype.match` además no delegaba en el builtin de RegExp.
 
 ### 4.3 `toString()` en RegExp
 
-`/pattern/.toString()` no está implementado como método de RegExp. En Lou:
-
-- `console.log(/pattern/)` funciona porque las funciones de log tienen formato hardcodeado
-- Llamar `.toString()` directamente en un objeto RegExp no produce `"/pattern/flags"`
-- `RegExp.prototype.toString` no está definido
+✅ Resuelto. `RegExp.prototype.toString()` devuelve `"/pattern/flags"` y las
+flags se almacenan en orden canónico `dgimsuvy`.
 
 ### 4.4 Empty regex literal `//`
 
@@ -225,26 +219,27 @@ Patrones como `/(?=\w)+/` (cuantificador sobre lookahead) causan loop infinito p
 
 ### 4.6 Capturing inside lookahead
 
-Las capturas dentro de lookahead positivo pueden devolver resultados no-ECMAScript en casos borde. La VM captura durante la ejecución del lookahead, pero ECMAScript especifica semántica específica para cuándo se preservan las capturas.
+✅ Resuelto. Las capturas de lookahead y lookbehind positivos se copian al
+thread principal y están disponibles para backreferences posteriores.
 
 ### 4.7 JS string lexer
 
-El lexer de JS de Lou no soporta ciertos escapes en strings JS (sí en patrones regex):
+El lexer de Lou soporta los escapes de strings JS relevantes:
 
 | Escape | En strings JS | En patrones regex |
 |---|---|---|
-| `\xHH` | ❌ No soportado | ✅ Soporta `\x00`–`\xFF` |
-| `\f`, `\v` | ❌ No soportado | ✅ Soporta como escapes |
-| `\uXXXX` en template strings | ❌ No soportado | ✅ Soporta en regex |
-| `\u{XXXXX}` en strings | ❌ No soportado | ✅ Soporta en regex |
+| `\xHH` | ✅ | ✅ `\x00`–`\xFF` |
+| `\f`, `\v` | ✅ | ✅ |
+| `\uXXXX` en template strings | ✅ | ✅ |
+| `\u{XXXXX}` en strings | ✅ | ✅ |
 
 ### 4.8 `matchAll()` como método directo de RegExp
 
 `RegExp.prototype.matchAll()` no existe como método. Solo funciona `String.matchAll(regexp)` como builtin. En ECMAScript, `matchAll` también es invocable como `regexp[Symbol.matchAll](string)`.
 
-### 4.9 `dotAll` property no implementada
+### 4.9 `dotAll` property
 
-La propiedad `dotAll` (bool) no se puede leer desde JS aunque el flag `/s` funciona. Falta agregar el handler en `src/evaluator.zig`.
+✅ Implementada. `RegExp.prototype.dotAll` refleja el flag `/s`.
 
 ***
 
@@ -252,19 +247,19 @@ La propiedad `dotAll` (bool) no se puede leer desde JS aunque el flag `/s` funci
 
 | # | Feature | Estado | Prioridad | Esfuerzo |
 |---|---|---|---|---|
-| 1 | `'d'` en flags string | ❌ | 🔴 Alta | 1 línea (`src/builtins/regex/regexp.zig:flagsString()`) |
-| 2 | Propiedad `hasIndices` | ❌ | 🔴 Alta | 3 líneas (`regexp.zig:getProperty()`) |
-| 3 | Propiedad `dotAll` | ❌ | 🔴 Alta | 3 líneas (`regexp.zig:getProperty()`) |
-| 4 | Tests flag `d`/`hasIndices` | ❌ | 🔴 Alta | 10-15 tests |
-| 5 | Flag `v` (unicode sets) | ❌ | ⚪ Baja | Scope v2 |
-| 6 | `RegExp.prototype.toString()` | ❌ | 🟡 Media | 10 líneas |
+| 1 | `'d'` en flags string | ✅ | 🔴 Alta | Implementado |
+| 2 | Propiedad `hasIndices` | ✅ | 🔴 Alta | Implementado |
+| 3 | Propiedad `dotAll` | ✅ | 🔴 Alta | Implementado |
+| 4 | Tests flag `d`/`hasIndices` | ✅ | 🔴 Alta | `tests/compat/regexp-parity.js` |
+| 5 | Flag `v` (unicode sets) | ✅ | ⚪ Baja | Implementado |
+| 6 | `RegExp.prototype.toString()` | ✅ | 🟡 Media | Implementado |
 | 7 | `RegExp.prototype[@@match]()` | ❌ | 🟡 Media | Integración Symbol |
 | 8 | `RegExp.prototype[@@replace]()` | ❌ | 🟡 Media | Integración Symbol |
 | 9 | `RegExp.prototype[@@search]()` | ❌ | 🟡 Media | Integración Symbol |
 | 10 | `RegExp.prototype[@@split]()` | ❌ | 🟡 Media | Integración Symbol |
 | 11 | `RegExp.prototype.matchAll()` | ❌ | 🟡 Media | Método directo |
 | 12 | Empty regex literal `//` | ❌ | ⚪ Baja | Parser fix |
-| 13 | `\B` correcto (full ECMAScript) | ❌ | 🟡 Media | Bug en VM |
+| 13 | `\B` correcto (full ECMAScript) | ✅ | 🟡 Media | Resuelto en VM |
 | 14 | Cuantificadores sobre zero-width | ❌ | ⚪ Baja | VM fix |
 | 15 | `\u2028`/`\u2029` en `.` | ❌ | ⚪ Baja | JS spec detail |
 | 16 | `RegExp.$1`...`$9` (static props) | ❌ | ⚪ Baja | Fuera de scope |

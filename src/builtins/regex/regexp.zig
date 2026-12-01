@@ -3,6 +3,9 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const RegexEngine = @import("regex.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const coercion = @import("../../coercion.zig");
+const errorMod = @import("../error.zig");
 
 fn cachedRegexDeinit(ptr: *anyopaque, allocator: std.mem.Allocator) void {
     const re: *RegexEngine.Regex = @alignCast(@ptrCast(ptr));
@@ -15,6 +18,7 @@ fn getOrCompile(regexp: *Types.RegExpValue) !*RegexEngine.Regex {
         return @as(*RegexEngine.Regex, @alignCast(@ptrCast(c)));
     }
     const compiled = try regexp.allocator.create(RegexEngine.Regex);
+    errdefer regexp.allocator.destroy(compiled);
     compiled.* = try RegexEngine.Regex.compile(regexp.allocator, regexp.pattern, .{
         .global = regexp.global,
         .ignore_case = regexp.ignore_case,
@@ -33,12 +37,16 @@ fn getOrCompile(regexp: *Types.RegExpValue) !*RegexEngine.Regex {
 pub const CaptureInfo = struct {
     idx: usize,
     len: usize,
+    /// Whether the group participated. A participating group can still have
+    /// length zero, which must produce "" rather than undefined.
+    matched: bool = false,
 };
 
 pub const NamedCaptureInfo = struct {
     name: []const u8,
     idx: usize,
     len: usize,
+    matched: bool = false,
 };
 
 pub const ExecResult = struct {
@@ -62,6 +70,37 @@ pub const ExecResult = struct {
         }
     }
 };
+
+fn legacyCopy(env: *Types.Environment, text: []const u8) []const u8 {
+    const rt = env.root();
+    const owned = rt.allocator.dupe(u8, text) catch return "";
+    rt.owned_strings.append(rt.allocator, owned) catch return "";
+    return owned;
+}
+
+/// Refresh the legacy `RegExp` static properties after a successful exec.
+/// `captures` starts at group 1, so it maps directly to `$1`..`$9`.
+pub fn recordLegacyRegExpState(env: *Types.Environment, input: []const u8, exec: *const ExecResult) void {
+    const rt = env.root();
+    rt.regexp_static_input = legacyCopy(env, input);
+    rt.regexp_static_last_match = legacyCopy(env, input[exec.idx .. exec.idx + exec.len]);
+    rt.regexp_static_left_context = legacyCopy(env, input[0..exec.idx]);
+    rt.regexp_static_right_context = legacyCopy(env, input[exec.idx + exec.len ..]);
+
+    var last_paren: []const u8 = "";
+    var i: usize = 0;
+    while (i < rt.regexp_static_captures.len) : (i += 1) {
+        if (i < exec.captures.len) {
+            const cap = exec.captures[i];
+            const text = input[cap.idx .. cap.idx + cap.len];
+            rt.regexp_static_captures[i] = legacyCopy(env, text);
+            if (cap.len > 0) last_paren = text;
+        } else {
+            rt.regexp_static_captures[i] = "";
+        }
+    }
+    rt.regexp_static_last_paren = legacyCopy(env, last_paren);
+}
 
 fn vmFlagsFrom(f: RegexEngine.Flags) RegexEngine.VmFlags {
     return .{
@@ -129,9 +168,9 @@ pub fn execMatchAt(input: []const u8, start: usize, regexp: *Types.RegExpValue) 
         };
         for (m.captures, 0..) |cap, i| {
             if (cap.span) |s| {
-                caps[i] = .{ .idx = s.start, .len = s.end - s.start };
+                caps[i] = .{ .idx = s.start, .len = s.end - s.start, .matched = true };
             } else {
-                caps[i] = .{ .idx = 0, .len = 0 };
+                caps[i] = .{ .idx = 0, .len = 0, .matched = false };
             }
         }
         // Copy named captures
@@ -150,9 +189,9 @@ pub fn execMatchAt(input: []const u8, start: usize, regexp: *Types.RegExpValue) 
                     return null;
                 };
                 if (n.span) |s| {
-                    named.?[i] = .{ .name = name_dup, .idx = s.start, .len = s.end - s.start };
+                    named.?[i] = .{ .name = name_dup, .idx = s.start, .len = s.end - s.start, .matched = true };
                 } else {
-                    named.?[i] = .{ .name = name_dup, .idx = 0, .len = 0 };
+                    named.?[i] = .{ .name = name_dup, .idx = 0, .len = 0, .matched = false };
                 }
             }
         }
@@ -168,10 +207,10 @@ pub fn execMatchAt(input: []const u8, start: usize, regexp: *Types.RegExpValue) 
                 m.deinit(allocator);
                 return null;
             };
-            match_indices.?[0] = CaptureInfo{ .idx = span_start, .len = span_end - span_start };
+            match_indices.?[0] = CaptureInfo{ .idx = span_start, .len = span_end - span_start, .matched = true };
             for (m.captures, 0..) |cap, j| {
                 if (cap.span) |s| {
-                    match_indices.?[j + 1] = CaptureInfo{ .idx = s.start, .len = s.end - s.start };
+                    match_indices.?[j + 1] = CaptureInfo{ .idx = s.start, .len = s.end - s.start, .matched = true };
                 } else {
                     match_indices.?[j + 1] = null;
                 }
@@ -269,28 +308,12 @@ pub fn setProperty(regexp: *Types.RegExpValue, prop: []const u8, val: Types.Valu
 
 /// RegExp.prototype.toString() — returns "/pattern/flags"
 pub fn toString(regexp: *Types.RegExpValue, allocator: std.mem.Allocator, env: *Environment) Types.Value {
-    var flag_count: usize = 0;
-    if (regexp.global) flag_count += 1;
-    if (regexp.ignore_case) flag_count += 1;
-    if (regexp.multiline) flag_count += 1;
-    if (regexp.dot_all) flag_count += 1;
-    if (regexp.unicode) flag_count += 1;
-    if (regexp.sticky) flag_count += 1;
-    if (regexp.has_indices) flag_count += 1;
-    const total = 1 + regexp.pattern.len + 1 + flag_count;
+    const total = 1 + regexp.pattern.len + 1 + regexp.flags.len;
     const buf = allocator.alloc(u8, total) catch return .{ .string = regexp.pattern };
     buf[0] = '/';
     @memcpy(buf[1..][0..regexp.pattern.len], regexp.pattern);
-    var pos: usize = 1 + regexp.pattern.len;
-    buf[pos] = '/';
-    pos += 1;
-    if (regexp.global) { buf[pos] = 'g'; pos += 1; }
-    if (regexp.ignore_case) { buf[pos] = 'i'; pos += 1; }
-    if (regexp.multiline) { buf[pos] = 'm'; pos += 1; }
-    if (regexp.dot_all) { buf[pos] = 's'; pos += 1; }
-    if (regexp.unicode) { buf[pos] = 'u'; pos += 1; }
-    if (regexp.sticky) { buf[pos] = 'y'; pos += 1; }
-    if (regexp.has_indices) { buf[pos] = 'd'; pos += 1; }
+    buf[1 + regexp.pattern.len] = '/';
+    @memcpy(buf[2 + regexp.pattern.len ..], regexp.flags);
     env.owned_strings.append(allocator, buf) catch {};
     return .{ .string = buf };
 }
@@ -310,7 +333,7 @@ fn buildMatchArray(allocator: std.mem.Allocator, env: *Environment, input: []con
 
     // Push captures
     for (exec.captures) |cap| {
-        if (cap.len > 0) {
+        if (cap.matched) {
             const cap_str = input[cap.idx .. cap.idx + cap.len];
             const cap_owned = try allocator.dupe(u8, cap_str);
             try env.owned_strings.append(allocator, cap_owned);
@@ -325,6 +348,7 @@ fn buildMatchArray(allocator: std.mem.Allocator, env: *Environment, input: []con
     const input_owned = try allocator.dupe(u8, input);
     try env.owned_strings.append(allocator, input_owned);
     try arr.extras.?.properties.put("input", .{ .string = input_owned });
+    try arr.extras.?.properties.put("groups", .{ .void = {} });
 
     if (exec.named) |nc| {
         if (nc.len > 0) {
@@ -332,7 +356,7 @@ fn buildMatchArray(allocator: std.mem.Allocator, env: *Environment, input: []con
             for (nc) |n| {
                 const name_owned = try allocator.dupe(u8, n.name);
                 try env.owned_strings.append(allocator, name_owned);
-                if (n.len > 0) {
+                if (n.matched) {
                     const n_str = input[n.idx .. n.idx + n.len];
                     const n_owned = try allocator.dupe(u8, n_str);
                     try env.owned_strings.append(allocator, n_owned);
@@ -349,6 +373,7 @@ fn buildMatchArray(allocator: std.mem.Allocator, env: *Environment, input: []con
     // Build indices array for /d flag
     if (exec.indices) |idxv| {
         const indices_arr = try Ast.ArrayObject.initExtras(allocator);
+        try indices_arr.extras.?.properties.put("groups", .{ .void = {} });
         for (idxv) |entry| {
             if (entry) |ei| {
                 const inner = try Ast.ArrayObject.init(allocator);
@@ -367,7 +392,7 @@ fn buildMatchArray(allocator: std.mem.Allocator, env: *Environment, input: []con
                 for (nc) |n| {
                     const name_owned = try allocator.dupe(u8, n.name);
                     try env.owned_strings.append(allocator, name_owned);
-                    if (n.len > 0) {
+                    if (n.matched) {
                         const inner = try Ast.ArrayObject.init(allocator);
                         try inner.elements.append(allocator, .{ .integer = @as(i64, @intCast(n.idx)) });
                         try inner.elements.append(allocator, .{ .integer = @as(i64, @intCast(n.idx + n.len)) });
@@ -406,6 +431,7 @@ pub fn callTest(args: []Types.Value, env: *Environment) anyerror!Types.Value {
         if (result) |exec| {
             var mutable_exec = exec;
             defer mutable_exec.deinit(env.allocator);
+            recordLegacyRegExpState(env, input, &mutable_exec);
             re_val.regexp.setLastIndex(@intCast(mutable_exec.idx + mutable_exec.len));
             return .{ .boolean = true };
         } else {
@@ -414,8 +440,13 @@ pub fn callTest(args: []Types.Value, env: *Environment) anyerror!Types.Value {
         }
     }
 
-    const result = testMatch(input, re_val.regexp);
-    return .{ .boolean = result != null };
+    if (execMatchAt(input, 0, re_val.regexp)) |exec| {
+        var mutable_exec = exec;
+        defer mutable_exec.deinit(env.allocator);
+        recordLegacyRegExpState(env, input, &mutable_exec);
+        return .{ .boolean = true };
+    }
+    return .{ .boolean = false };
 }
 
 /// Implements RegExp.prototype.exec()
@@ -435,6 +466,7 @@ pub fn callExec(args: []Types.Value, env: *Environment) anyerror!Types.Value {
     if (result) |exec| {
         var mutable_exec = exec;
         defer mutable_exec.deinit(env.allocator);
+        recordLegacyRegExpState(env, input, &mutable_exec);
         // Update lastIndex for global/sticky regexps
         if (use_lastindex) {
             re_val.regexp.setLastIndex(@intCast(mutable_exec.idx + mutable_exec.len));
@@ -484,21 +516,21 @@ pub fn RegExpMatch(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
     if (re.global) {
         // Global match: find all matches, collect full match strings
-        if (re.pattern.len == 0) return .{ .value = .{ .null = {} } };
         const results = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .null = {} } };
         env.arrays.append(env.allocator, results) catch return .{ .value = .{ .null = {} } };
         var pos: usize = 0;
         while (pos <= input.len) {
             if (findMatch(input, pos, re)) |match| {
-                if (match.len == 0) {
-                    pos = match.idx + 1;
-                    continue;
-                }
                 const matched = input[match.idx .. match.idx + match.len];
                 const owned = env.allocator.dupe(u8, matched) catch return .{ .value = .{ .null = {} } };
                 env.owned_strings.append(env.allocator, owned) catch return .{ .value = .{ .null = {} } };
                 results.elements.append(env.allocator, .{ .string = owned }) catch return .{ .value = .{ .null = {} } };
-                pos = match.idx + match.len;
+                if (match.len == 0) {
+                    if (match.idx >= input.len) break;
+                    pos = match.idx + 1;
+                } else {
+                    pos = match.idx + match.len;
+                }
             } else {
                 break;
             }
@@ -511,10 +543,61 @@ pub fn RegExpMatch(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
     if (execMatch(input, re)) |exec| {
         var mutable_exec = exec;
         defer mutable_exec.deinit(env.allocator);
+        recordLegacyRegExpState(env, input, &mutable_exec);
         const arr = buildMatchArray(env.allocator, env, input, &mutable_exec) catch return .{ .value = .{ .null = {} } };
         return .{ .value = .{ .array = arr } };
     }
     return .{ .value = .{ .null = {} } };
+}
+
+/// `String.prototype.replace` with a callable replacement: invoke it with
+/// (match, ...captures, offset, input, groups) and append its ToString result.
+fn replaceWithCallback(re: *Types.RegExpValue, input: []const u8, cb: Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    var buf = std.ArrayList(u8).initCapacity(env.allocator, input.len) catch return .{ .value = .{ .string = "" } };
+    defer buf.deinit(env.allocator);
+    var pos: usize = 0;
+    while (pos <= input.len) {
+        var exec = execMatchAt(input, pos, re) orelse {
+            buf.appendSlice(env.allocator, input[pos..]) catch return .{ .value = .{ .string = "" } };
+            break;
+        };
+        defer exec.deinit(env.allocator);
+        buf.appendSlice(env.allocator, input[pos..exec.idx]) catch return .{ .value = .{ .string = "" } };
+        const match_arr = buildMatchArray(env.allocator, env, input, &exec) catch return .{ .value = .{ .string = "" } };
+        var cb_args = std.ArrayList(Types.Value).initCapacity(env.allocator, match_arr.elements.items.len + 3) catch return .{ .value = .{ .string = "" } };
+        defer cb_args.deinit(env.allocator);
+        for (match_arr.elements.items) |element| cb_args.append(env.allocator, element) catch return .{ .value = .{ .string = "" } };
+        cb_args.append(env.allocator, .{ .integer = @as(i64, @intCast(exec.idx)) }) catch return .{ .value = .{ .string = "" } };
+        cb_args.append(env.allocator, .{ .string = input }) catch return .{ .value = .{ .string = "" } };
+        const groups: Types.Value = if (match_arr.extras) |extras| extras.properties.get("groups") orelse .{ .void = {} } else .{ .void = {} };
+        cb_args.append(env.allocator, groups) catch return .{ .value = .{ .string = "" } };
+        const replaced = callFunctionValue(cb, cb_args.items, env, .{ .void = {} }) catch return .{ .value = .{ .void = {} } };
+        coercion.appendToString(env.allocator, &buf, replaced) catch return .{ .value = .{ .string = "" } };
+        pos = exec.idx + exec.len;
+        if (!re.global) {
+            buf.appendSlice(env.allocator, input[pos..]) catch return .{ .value = .{ .string = "" } };
+            break;
+        }
+        if (exec.len == 0) {
+            if (pos >= input.len) break;
+            buf.append(env.allocator, input[pos]) catch return .{ .value = .{ .string = "" } };
+            pos += 1;
+        }
+    }
+    const result = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .string = "" } };
+    env.owned_strings.append(env.allocator, result) catch {};
+    return .{ .value = .{ .string = result } };
+}
+
+fn appendNamedReplacement(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), input: []const u8, exec: *const ExecResult, name: []const u8) void {
+    if (exec.named) |named| {
+        for (named) |nc| {
+            if (std.mem.eql(u8, nc.name, name)) {
+                if (nc.len > 0) buf.appendSlice(allocator, input[nc.idx .. nc.idx + nc.len]) catch {};
+                return;
+            }
+        }
+    }
 }
 
 /// RegExp.prototype[@@replace](string, replacement)
@@ -532,10 +615,8 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
         else => "",
     } else "";
 
-    if (re.pattern.len == 0) {
-        const result = env.allocator.dupe(u8, input) catch return .{ .value = .{ .string = "" } };
-        env.owned_strings.append(env.allocator, result) catch {};
-        return .{ .value = .{ .string = result } };
+    if (args.len >= 3 and (args[2] == .function or args[2] == .closure)) {
+        return replaceWithCallback(re, input, args[2], env);
     }
 
     // Simple replacement (no capture refs) can use findMatch
@@ -550,10 +631,6 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
                 if (execMatchAt(input, pos, re)) |exec| {
                     var mutable_exec = exec;
                     defer mutable_exec.deinit(env.allocator);
-                    if (mutable_exec.len == 0) {
-                        buf.appendSlice(env.allocator, input[pos..]) catch {};
-                        break;
-                    }
                     buf.appendSlice(env.allocator, input[pos..mutable_exec.idx]) catch {};
                     // Expand $ refs
                     var ri: usize = 0;
@@ -564,6 +641,12 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
                             else if (next == '&') { buf.appendSlice(env.allocator, input[mutable_exec.idx..mutable_exec.idx + mutable_exec.len]) catch {}; ri += 2; }
                             else if (next == '`') { buf.appendSlice(env.allocator, input[0..mutable_exec.idx]) catch {}; ri += 2; }
                             else if (next == '\'') { buf.appendSlice(env.allocator, input[mutable_exec.idx + mutable_exec.len ..]) catch {}; ri += 2; }
+                            else if (next == '<') {
+                                if (std.mem.indexOfScalar(u8, replacement[ri + 2 ..], '>')) |rel| {
+                                    appendNamedReplacement(env.allocator, &buf, input, &mutable_exec, replacement[ri + 2 .. ri + 2 + rel]);
+                                    ri += 2 + rel + 1;
+                                } else { buf.append(env.allocator, replacement[ri]) catch {}; ri += 1; }
+                            }
                             else if (std.ascii.isDigit(next)) {
                                 var num: usize = next - '0';
                                 ri += 2;
@@ -579,6 +662,11 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
                         } else { buf.append(env.allocator, replacement[ri]) catch {}; ri += 1; }
                     }
                     pos = mutable_exec.idx + mutable_exec.len;
+                    if (mutable_exec.len == 0) {
+                        if (mutable_exec.idx >= input.len) break;
+                        buf.append(env.allocator, input[mutable_exec.idx]) catch {};
+                        pos = mutable_exec.idx + 1;
+                    }
                 } else {
                     buf.appendSlice(env.allocator, input[pos..]) catch {};
                     break;
@@ -588,6 +676,11 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
                     buf.appendSlice(env.allocator, input[pos..match.idx]) catch {};
                     buf.appendSlice(env.allocator, replacement) catch {};
                     pos = match.idx + match.len;
+                    if (match.len == 0) {
+                        if (match.idx >= input.len) break;
+                        buf.append(env.allocator, input[match.idx]) catch {};
+                        pos = match.idx + 1;
+                    }
                 } else {
                     buf.appendSlice(env.allocator, input[pos..]) catch {};
                     break;
@@ -603,11 +696,6 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
             if (execMatchAt(input, 0, re)) |exec| {
                 var mutable_exec = exec;
                 defer mutable_exec.deinit(env.allocator);
-                if (mutable_exec.len == 0) {
-                    const result = env.allocator.dupe(u8, input) catch return .{ .value = .{ .string = "" } };
-                    env.owned_strings.append(env.allocator, result) catch {};
-                    return .{ .value = .{ .string = result } };
-                }
                 var buf = std.ArrayList(u8).initCapacity(env.allocator, input.len) catch return .{ .value = .{ .string = "" } };
                 buf.appendSlice(env.allocator, input[0..mutable_exec.idx]) catch {};
                 // Expand $ refs
@@ -619,6 +707,12 @@ pub fn RegExpReplace(args: []Types.Value, env: *Types.Environment) Types.Builtin
                         else if (next == '&') { buf.appendSlice(env.allocator, input[mutable_exec.idx..mutable_exec.idx + mutable_exec.len]) catch {}; ri += 2; }
                         else if (next == '`') { buf.appendSlice(env.allocator, input[0..mutable_exec.idx]) catch {}; ri += 2; }
                         else if (next == '\'') { buf.appendSlice(env.allocator, input[mutable_exec.idx + mutable_exec.len ..]) catch {}; ri += 2; }
+                        else if (next == '<') {
+                            if (std.mem.indexOfScalar(u8, replacement[ri + 2 ..], '>')) |rel| {
+                                appendNamedReplacement(env.allocator, &buf, input, &mutable_exec, replacement[ri + 2 .. ri + 2 + rel]);
+                                ri += 2 + rel + 1;
+                            } else { buf.append(env.allocator, replacement[ri]) catch {}; ri += 1; }
+                        }
                         else if (std.ascii.isDigit(next)) {
                             var num: usize = next - '0';
                             ri += 2;
@@ -749,6 +843,10 @@ pub fn RegExpSplit(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 pub fn RegExpMatchAll(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2 or args[0] != .regexp) return .{ .value = .{ .void = {} } };
     const re = args[0].regexp;
+    if (!re.global) {
+        _ = errorMod.throwError(env, "TypeError", .{ .string = "String.prototype.matchAll called with a non-global RegExp argument" });
+        return .{ .value = .{ .void = {} } };
+    }
     const input = switch (args[1]) {
         .string => |s| s,
         .null => "",
@@ -800,6 +898,79 @@ pub const REGEXP_OBJECT = Types.BuiltinObjectImpl{
 };
 
 const testing = std.testing;
+
+test "inline modifiers apply globally and scoped" {
+    const global_i = try Types.RegExpValue.init(testing.allocator, "(?i)abc", "");
+    defer global_i.deinit();
+    try testing.expect(testMatch("ABC", global_i) != null);
+    try testing.expect(testMatch("AbC", global_i) != null);
+    try testing.expect(testMatch("abd", global_i) == null);
+
+    const scoped = try Types.RegExpValue.init(testing.allocator, "(?i:a)b", "");
+    defer scoped.deinit();
+    try testing.expect(testMatch("Ab", scoped) != null);
+    try testing.expect(testMatch("AB", scoped) == null);
+
+    const toggle = try Types.RegExpValue.init(testing.allocator, "(?i)a(?-i)b", "");
+    defer toggle.deinit();
+    try testing.expect(testMatch("Ab", toggle) != null);
+    try testing.expect(testMatch("AB", toggle) == null);
+}
+
+test "inline dotall and multiline modifiers" {
+    const dotall = try Types.RegExpValue.init(testing.allocator, "(?s)a.b", "");
+    defer dotall.deinit();
+    try testing.expect(testMatch("a\nb", dotall) != null);
+
+    const no_dotall = try Types.RegExpValue.init(testing.allocator, "(?s:a.b)(?-s:c.d)", "");
+    defer no_dotall.deinit();
+    try testing.expect(testMatch("a\nbcxd", no_dotall) != null);
+
+    const multiline = try Types.RegExpValue.init(testing.allocator, "(?m)^b$", "");
+    defer multiline.deinit();
+    try testing.expect(testMatch("a\nb\nc", multiline) != null);
+}
+
+test "empty participating captures stay matched" {
+    const re = try Types.RegExpValue.init(testing.allocator, "(a*)b", "");
+    defer re.deinit();
+
+    var result = execMatchAt("b", 0, re).?;
+    defer result.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), result.captures.len);
+    try testing.expect(result.captures[0].matched);
+    try testing.expectEqual(@as(usize, 0), result.captures[0].len);
+}
+
+test "empty repeats terminate and empty classes behave" {
+    const empty_repeat = try Types.RegExpValue.init(testing.allocator, "(a?)*", "");
+    defer empty_repeat.deinit();
+    var repeat_result = execMatchAt("b", 0, empty_repeat).?;
+    defer repeat_result.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), repeat_result.len);
+
+    const empty_class = try Types.RegExpValue.init(testing.allocator, "[]", "");
+    defer empty_class.deinit();
+    try testing.expect(testMatch("a", empty_class) == null);
+
+    const negated_empty = try Types.RegExpValue.init(testing.allocator, "[^]", "");
+    defer negated_empty.deinit();
+    try testing.expect(testMatch("\n", negated_empty) != null);
+}
+
+test "dollar matches before final newline and empty backrefs match" {
+    const dollar = try Types.RegExpValue.init(testing.allocator, "foo$", "");
+    defer dollar.deinit();
+    try testing.expect(testMatch("foo\n", dollar) != null);
+    try testing.expect(testMatch("foo\r\n", dollar) != null);
+    try testing.expect(testMatch("foo\nbar", dollar) == null);
+
+    const backref = try Types.RegExpValue.init(testing.allocator, "(a)?b\\1", "");
+    defer backref.deinit();
+    try testing.expect(testMatch("b", backref) != null);
+    try testing.expect(testMatch("ab", backref) != null);
+    try testing.expect(testMatch("ac", backref) == null);
+}
 
 test "unicode sets intersection and unicodeSets property" {
     const re = try Types.RegExpValue.init(testing.allocator, "[\\p{ASCII}&&\\p{Letter}]", "v");

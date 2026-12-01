@@ -105,9 +105,7 @@ test("b at punctuation", /\b!/.test("hello!"), true);
 test("b with dot", /\.\b/.test("hello."), false);
 
 // \B (non-word boundary)
-// Note: Lou's \B only partially works — at start it matches only non-first char
-// instead of all non-word-boundary positions. This documents current behavior.
-test("B no match at start", "hello".match(/\B\w/g).join(","), "e,l");
+test("B no match at start", "hello".match(/\B\w/g).join(","), "e,l,l,o");
 
 // ========== ANCHOR EDGE CASES ==========
 

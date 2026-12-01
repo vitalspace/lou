@@ -340,6 +340,19 @@ pub const Parser = struct {
                 }
                 return error.InvalidEscape;
             },
+            'k' => {
+                if (self.peek() != '<') return error.InvalidEscape;
+                _ = self.advance();
+                const name_end = std.mem.indexOfScalar(u8, self.pattern[self.pos..], '>') orelse return error.InvalidEscape;
+                const name = self.pattern[self.pos .. self.pos + name_end];
+                self.pos += @as(u32, @intCast(name_end)) + 1;
+                for (resulting_ast.named_groups.items) |entry| {
+                    if (std.mem.eql(u8, entry.name, name)) {
+                        return resulting_ast.addNode(.backref, .{ .backref_index = entry.index });
+                    }
+                }
+                return error.InvalidEscape;
+            },
             else => {
                 if (std.ascii.isAlphanumeric(ch)) return error.InvalidEscape;
                 const id = try resulting_ast.addNode(.literal, .{ .literal = ch });
@@ -550,12 +563,9 @@ pub const Parser = struct {
 
         while (self.peek()) |ch| {
             if (ch == ']') {
-                if (i == 0) {
-                    try literals.append(self.allocator, ']');
-                    _ = self.advance();
-                    i += 1;
-                    continue;
-                }
+                // In ECMAScript a `]` right after `[` or `[^` closes the
+                // class, yielding an empty class (`[]`) or an empty negated
+                // class (`[^]`, which matches any character).
                 _ = self.advance();
                 break;
             }
@@ -755,6 +765,9 @@ pub const Parser = struct {
                         const name_start = next2;
                         return self.parseNamedGroup(name_start, resulting_ast);
                     },
+                    'i', 'm', 's', '-' => {
+                        return self.parseModifierGroup(resulting_ast);
+                    },
                     else => return error.UnsupportedFeature,
                 }
             }
@@ -766,6 +779,55 @@ pub const Parser = struct {
         try self.expect(')');
         return resulting_ast.addNode(.capture, .{
             .capture = .{ .index = capture_index, .name = null },
+            .children = try resulting_ast.allocChildren(&.{inner}),
+        });
+    }
+
+    fn modifierBit(ch: u8) ?u8 {
+        return switch (ch) {
+            'i' => 0b001,
+            'm' => 0b010,
+            's' => 0b100,
+            else => null,
+        };
+    }
+
+    /// `(?i)` applies to the rest of the enclosing concatenation; `(?i:...)`
+    /// applies only to the group body. Both are Lou extensions over ECMAScript
+    /// (which only standardized `(?ims-ims:...)` later).
+    fn parseModifierGroup(self: *Parser, resulting_ast: *Ast) ParseError!u32 {
+        var set: u8 = 0;
+        var clear: u8 = 0;
+        var negating = false;
+        var saw_flag = false;
+        while (self.peek()) |ch| {
+            if (ch == '-') {
+                if (negating) return error.UnsupportedFeature;
+                negating = true;
+                _ = self.advance();
+                continue;
+            }
+            const bit = modifierBit(ch) orelse break;
+            if (negating) clear |= bit else set |= bit;
+            saw_flag = true;
+            _ = self.advance();
+        }
+        if (!saw_flag) return error.UnsupportedFeature;
+        const terminator = self.peek() orelse return error.UnexpectedEnd;
+        if (terminator == ')') {
+            _ = self.advance();
+            return resulting_ast.addNode(.modifier, .{
+                .modifier_set = set,
+                .modifier_clear = clear,
+            });
+        }
+        if (terminator != ':') return error.UnsupportedFeature;
+        _ = self.advance();
+        const inner = try self.parseAlternation(resulting_ast);
+        try self.expect(')');
+        return resulting_ast.addNode(.modifier, .{
+            .modifier_set = set,
+            .modifier_clear = clear,
             .children = try resulting_ast.allocChildren(&.{inner}),
         });
     }

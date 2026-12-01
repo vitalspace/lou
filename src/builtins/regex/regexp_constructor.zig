@@ -18,10 +18,15 @@ env.regexp_objects.append(env.allocator, regexp) catch {
         else => return .{ .value = .{ .void = {} } },
     };
 
-    const flags: []const u8 = if (args.len >= 2) switch (args[1]) {
+    const flags: []const u8 = if (args.len >= 2 and args[1] != .void) switch (args[1]) {
         .string => |s| s,
         else => "",
-    } else "";
+    } else switch (args[0]) {
+        // `new RegExp(re)` inherits the source flags; `new RegExp(re, flags)`
+        // replaces them. An explicit undefined counts as omitted.
+        .regexp => |r| r.flags,
+        else => "",
+    };
 
     const regexp = RegExpValue.init(env.allocator, pattern, flags) catch return .{ .value = .{ .void = {} } };
     env.regexp_objects.append(env.allocator, regexp) catch {

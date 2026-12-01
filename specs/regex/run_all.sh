@@ -2,14 +2,14 @@
 # =============================================================================
 # run_all.sh — Regex test suite runner
 # 
-# Runs all 5 regex test suites through the Lou interpreter and reports results.
+# Runs all 14 regex test suites through the Lou interpreter and reports results.
 # Exit code: 0 if all tests pass, 1 if any fail.
 # =============================================================================
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-LOU_BIN="${LOU_BIN:-$(cd "$SCRIPT_DIR/../../../../.." && pwd)/zig-out/bin/lou}"
+LOU_BIN="${LOU_BIN:-$(cd "$SCRIPT_DIR/../.." && pwd)/zig-out/bin/lou}"
 
 if [ ! -x "$LOU_BIN" ]; then
     echo "ERROR: Lou binary not found at $LOU_BIN"
@@ -84,6 +84,15 @@ run_suite "02-advanced"       "02-advanced.js"
 run_suite "03-exec-basic"     "03-exec-basic.js"
 run_suite "04-exec-named"     "04-exec-named-groups.js"
 run_suite "05-exec-edge"      "05-exec-edge.js"
+run_suite "06-lookaround"     "06-lookaround-boundary.js"
+run_suite "07-unicode"        "07-unicode-escapes.js"
+run_suite "08-captures"       "08-captures.js"
+run_suite "09-sticky"         "09-sticky.js"
+run_suite "10-replace"        "10-replace.js"
+run_suite "11-unicode"        "11-unicode.js"
+run_suite "12-flags"          "12-flags.js"
+run_suite "13-performance"    "13-performance.js"
+run_suite "14-engine-edge"    "14-engine-edge.js"
 
 echo ""
 echo "============================================"

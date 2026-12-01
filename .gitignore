@@ -21,3 +21,6 @@ js/generators/bench-generators.js
 specs/todos/profiler.md
 specs/tools/profiler.md
 __pycache__/
+
+# Generated regex unified runner (rebuild with specs/regex/build_unified.sh)
+specs/regex/run_all.js

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
+const regexpMod = @import("../regex/regexp.zig");
 
 fn valueToString(val: Types.Value, allocator: std.mem.Allocator) ?[]const u8 {
     switch (val) {
@@ -32,6 +33,12 @@ pub fn MatchAll(args: []const Types.Value, env: *Types.Environment) Types.Builti
         .string => |ss| ss,
         else => return .{ .value = .{ .void = {} } },
     };
+    // String.prototype.matchAll delegates to RegExp.prototype[@@matchAll]
+    // when the argument is a RegExp (ES 22.2.5.8).
+    if (args[1] == .regexp) {
+        var call_args = [_]Types.Value{ args[1], args[0] };
+        return regexpMod.RegExpMatchAll(&call_args, env);
+    }
     const searchStr = valueToString(args[1], env.allocator) orelse {
         return .{ .value = .{ .void = {} } };
     };

@@ -107,6 +107,29 @@ fn valueToString(env: *Types.Environment, v: Types.Value) Types.Value {
             env.owned_strings.append(env.allocator, s) catch {};
             return .{ .string = s };
         },
+        .regexp => |re| {
+            var buf = std.ArrayList(u8).initCapacity(env.allocator, re.pattern.len + 8) catch return .{ .void = {} };
+            defer buf.deinit(env.allocator);
+            buf.append(env.allocator, '/') catch return .{ .void = {} };
+            buf.appendSlice(env.allocator, re.pattern) catch return .{ .void = {} };
+            buf.append(env.allocator, '/') catch return .{ .void = {} };
+            const flags = [_]struct { on: bool, ch: u8 }{
+                .{ .on = re.has_indices, .ch = 'd' },
+                .{ .on = re.global, .ch = 'g' },
+                .{ .on = re.ignore_case, .ch = 'i' },
+                .{ .on = re.multiline, .ch = 'm' },
+                .{ .on = re.dot_all, .ch = 's' },
+                .{ .on = re.unicode, .ch = 'u' },
+                .{ .on = re.unicode_sets, .ch = 'v' },
+                .{ .on = re.sticky, .ch = 'y' },
+            };
+            for (flags) |flag| {
+                if (flag.on) buf.append(env.allocator, flag.ch) catch return .{ .void = {} };
+            }
+            const s = env.allocator.dupe(u8, buf.items) catch return .{ .void = {} };
+            env.owned_strings.append(env.allocator, s) catch {};
+            return .{ .string = s };
+        },
         .js_object => |obj| {
             if (obj.properties.get("@@primitive")) |prim| {
                 return valueToString(env, prim);

@@ -138,8 +138,8 @@ if (std.mem.eql(u8, m.method, "test")) {
 
 ### Función auxiliar regexpFlags (evaluator.zig ~1977)
 
-Construye el string de flags en orden canónico. Actualmente el orden parece
-no seguir el spec (`"dgimsuy"`). Verificar que el orden sea correcto.
+Construye el string de flags en orden canónico `"dgimsuvy"` (incluye `v`
+para unicode sets), igual que Node.
 
 ## Tests existentes
 

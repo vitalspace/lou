@@ -16,6 +16,7 @@ pub const NodeType = enum {
     backref,
     lookahead,
     lookbehind,
+    modifier,
 };
 
 pub const CharClassNode = struct {
@@ -58,6 +59,9 @@ pub const Node = struct {
     lookbehind: LookbehindNode,
     word_boundary_value: bool,
     backref_index: u32,
+    /// Inline flag modifiers: bit 0 = i, bit 1 = m, bit 2 = s.
+    modifier_set: u8 = 0,
+    modifier_clear: u8 = 0,
     children: []u32,
 };
 
@@ -108,6 +112,8 @@ pub const Ast = struct {
         lookbehind: LookbehindNode = .{ .positive = true },
         word_boundary_value: bool = true,
         backref_index: u32 = 0,
+        modifier_set: u8 = 0,
+        modifier_clear: u8 = 0,
         children: []u32 = &.{},
     }) !u32 {
         const id = @as(u32, @intCast(self.nodes.items.len));
@@ -122,6 +128,8 @@ pub const Ast = struct {
             .lookbehind = options.lookbehind,
             .word_boundary_value = options.word_boundary_value,
             .backref_index = options.backref_index,
+            .modifier_set = options.modifier_set,
+            .modifier_clear = options.modifier_clear,
             .children = options.children,
         });
         return id;
@@ -237,6 +245,12 @@ pub const Ast = struct {
                 } else {
                     try writer.writeAll("(?<!...)\n");
                 }
+                for (node.children) |child_id| {
+                    try dumpNode(self, child_id, writer, depth + 1);
+                }
+            },
+            .modifier => {
+                try writer.print("modifier set=0x{x} clear=0x{x}\n", .{ node.modifier_set, node.modifier_clear });
                 for (node.children) |child_id| {
                     try dumpNode(self, child_id, writer, depth + 1);
                 }

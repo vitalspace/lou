@@ -1,5 +1,6 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
+const regexpMod = @import("../regex/regexp.zig");
 
 pub fn Search(args: []const Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .integer = -1 } };
@@ -8,6 +9,10 @@ pub fn Search(args: []const Types.Value, env: *Types.Environment) Types.BuiltinR
         else => return .{ .value = .{ .integer = -1 } },
     };
     if (args.len < 2) return .{ .value = .{ .integer = -1 } };
+    if (args[1] == .regexp) {
+        var re_args = [_]Types.Value{ args[1], args[0] };
+        return regexpMod.RegExpSearch(re_args[0..], env);
+    }
 
     const searchStr = switch (args[1]) {
         .string => |ss| ss,

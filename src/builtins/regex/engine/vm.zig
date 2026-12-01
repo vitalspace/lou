@@ -6,6 +6,9 @@ const Instruction = compiler.Instruction;
 const Opcode = compiler.Opcode;
 
 const SAVE_SLOTS: u32 = 64;
+/// Marks a capture slot that has not been written. Zero cannot be used because
+/// a group can legitimately match an empty string at input position 0.
+const SAVE_UNSET: u32 = std.math.maxInt(u32);
 
 pub const MatchResult = struct {
     span: Span,
@@ -47,6 +50,11 @@ pub const Thread = struct {
     pc: u32,
     input_pos: u32,
     saves: [SAVE_SLOTS]u32,
+    /// Last backward jump executed and the input position at the time. A
+    /// repeat that jumps back without consuming input is stopped so that
+    /// `/()*/` terminates and can match the empty string.
+    last_loop_pc: u32 = std.math.maxInt(u32),
+    last_loop_pos: u32 = std.math.maxInt(u32),
 };
 
 pub const Vm = struct {
@@ -91,7 +99,7 @@ pub const Vm = struct {
 
         var search_start: u32 = start_offset;
         while (search_start <= input.len) : (search_start += 1) {
-            var saves: [SAVE_SLOTS]u32 = @splat(0);
+            var saves: [SAVE_SLOTS]u32 = @splat(SAVE_UNSET);
             saves[0] = search_start;
             saves[1] = search_start;
 
@@ -163,7 +171,8 @@ pub const Vm = struct {
                     const cp = inst.operand1;
                     if (thread.input_pos >= input.len) return .failed;
                     const ch = input[thread.input_pos];
-                    if (charsEqual(ch, @as(u21, @intCast(cp)), flags.ignore_case)) {
+                    const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
+                    if (charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) {
                         pc += 1;
                         thread.input_pos += 1;
                     } else {
@@ -174,7 +183,7 @@ pub const Vm = struct {
                     if (thread.input_pos >= input.len) return .failed;
                     const ch = input[thread.input_pos];
                     if (ch == '\n' or ch == '\r') {
-                        if (!flags.dot_all) return .failed;
+                        if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) return .failed;
                     }
                     pc += 1;
                     thread.input_pos += 1;
@@ -185,9 +194,10 @@ pub const Vm = struct {
                     if (class_idx >= self.program.class_data.items.len) return .failed;
                     const class_info = self.program.class_data.items[class_idx];
                     const ch = input[thread.input_pos];
+                    const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
                     var in_class = false;
                     for (class_info.ranges) |r| {
-                        if (flags.ignore_case) {
+                        if (ignore_case) {
                             const lower_ch = std.ascii.toLower(ch);
                             const lower_start = std.ascii.toLower(@as(u8, @intCast(r.start)));
                             const lower_end = std.ascii.toLower(@as(u8, @intCast(r.end)));
@@ -211,6 +221,11 @@ pub const Vm = struct {
                     }
                 },
                 .jmp => {
+                    if (inst.operand1 <= pc) {
+                        if (thread.last_loop_pc == pc and thread.last_loop_pos == thread.input_pos) return .failed;
+                        thread.last_loop_pc = pc;
+                        thread.last_loop_pos = thread.input_pos;
+                    }
                     pc = inst.operand1;
                 },
                 .split => {
@@ -218,6 +233,8 @@ pub const Vm = struct {
                         .pc = inst.operand2,
                         .input_pos = thread.input_pos,
                         .saves = thread.saves,
+                        .last_loop_pc = thread.last_loop_pc,
+                        .last_loop_pos = thread.last_loop_pos,
                     }) catch return .failed;
                     pc = inst.operand1;
                 },
@@ -230,7 +247,8 @@ pub const Vm = struct {
                 },
                 .assert_bol => {
                     const is_start = thread.input_pos == 0;
-                    const at_newline = if (flags.multiline and thread.input_pos > 0)
+                    const multiline = effectiveFlag(flags.multiline, inst.operand2, INLINE_M_ON, INLINE_M_OFF);
+                    const at_newline = if (multiline and thread.input_pos > 0)
                         input[thread.input_pos - 1] == '\n'
                     else
                         false;
@@ -239,11 +257,18 @@ pub const Vm = struct {
                 },
                 .assert_eol => {
                     const is_end = thread.input_pos >= input.len;
-                    const at_newline = if (flags.multiline and thread.input_pos < input.len)
+                    const multiline = effectiveFlag(flags.multiline, inst.operand2, INLINE_M_ON, INLINE_M_OFF);
+                    const at_newline = if (multiline and thread.input_pos < input.len)
                         input[thread.input_pos] == '\n'
                     else
                         false;
-                    if (!is_end and !at_newline) return .failed;
+                    // Without /m, `$` also matches immediately before a
+                    // final line terminator (including the \r of \r\n).
+                    const at_final_terminator = !multiline and thread.input_pos < input.len and
+                        (thread.input_pos + 1 == input.len or
+                            (thread.input_pos + 2 == input.len and input[thread.input_pos] == '\r' and input[thread.input_pos + 1] == '\n')) and
+                        (input[thread.input_pos] == '\n' or input[thread.input_pos] == '\r');
+                    if (!is_end and !at_newline and !at_final_terminator) return .failed;
                     pc += 1;
                 },
                 .assert_wb => {
@@ -275,6 +300,7 @@ pub const Vm = struct {
                         const result = runLookaroundInternal(self, input, &look_thread, &look_stack, flags);
                         if (result == .matched) {
                             if (!positive) return .failed;
+                            thread.saves = look_thread.saves;
                             thread.input_pos = saved_pos;
                             pc = look_thread.pc;
                         } else {
@@ -285,7 +311,12 @@ pub const Vm = struct {
                         // ---- LOOKBEHIND (backward) ----
                         const saved_pos = thread.input_pos;
                         var found: bool = false;
-                        var trial_pos: u32 = 0;
+                        var captured_saves: ?[SAVE_SLOTS]u32 = null;
+                        // `aux` is max body width + 1 (0 = unbounded). Start
+                        // from the oldest position that could still reach
+                        // `saved_pos`, instead of always trying position 0.
+                        const max_width: u32 = if (inst.aux > 0) inst.aux - 1 else saved_pos;
+                        var trial_pos: u32 = if (saved_pos > max_width) saved_pos - max_width else 0;
                         while (trial_pos <= saved_pos) : (trial_pos += 1) {
                             var lb_thread = Thread{
                                 .pc = pc + 1,
@@ -297,11 +328,13 @@ pub const Vm = struct {
                             const result = runLookaroundInternal(self, input, &lb_thread, &lb_stack, flags);
                             if (result == .matched and lb_thread.input_pos == saved_pos) {
                                 found = true;
+                                captured_saves = lb_thread.saves;
                                 break;
                             }
                         }
                         if (found) {
                             if (!positive) return .failed;
+                            if (captured_saves) |saves| thread.saves = saves;
                             thread.input_pos = saved_pos;
                             pc = skipLookEnd(self, pc + 1);
                         } else {
@@ -319,10 +352,18 @@ pub const Vm = struct {
                     const end_slot = cap_idx * 2 + 1;
                     const cap_start = thread.saves[start_slot];
                     const cap_end = thread.saves[end_slot];
-                    if (cap_end <= cap_start) return .failed;
+                    // A backreference to an unmatched or empty group matches
+                    // the empty string, as in ECMAScript.
+                    if (cap_start == SAVE_UNSET or cap_end == SAVE_UNSET or cap_end <= cap_start) {
+                        pc += 1;
+                        continue;
+                    }
                     const cap_text = input[cap_start..cap_end];
                     if (thread.input_pos + cap_text.len > input.len) return .failed;
-                    if (!std.mem.startsWith(u8, input[thread.input_pos..], cap_text)) return .failed;
+                    const candidate = input[thread.input_pos .. thread.input_pos + cap_text.len];
+                    const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
+                    const matches = if (ignore_case) std.ascii.eqlIgnoreCase(candidate, cap_text) else std.mem.eql(u8, candidate, cap_text);
+                    if (!matches) return .failed;
                     thread.input_pos += @as(u32, @intCast(cap_text.len));
                     pc += 1;
                 },
@@ -367,7 +408,8 @@ pub const Vm = struct {
                         const cp = inst.operand1;
                         if (thread.input_pos >= input.len) break;
                         const ch = input[thread.input_pos];
-                        if (charsEqual(ch, @as(u21, @intCast(cp)), flags.ignore_case)) {
+                        const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
+                        if (charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) {
                             pc += 1;
                             thread.input_pos += 1;
                         } else {
@@ -378,7 +420,7 @@ pub const Vm = struct {
                         if (thread.input_pos >= input.len) break;
                         const ch = input[thread.input_pos];
                         if (ch == '\n' or ch == '\r') {
-                            if (!flags.dot_all) break;
+                            if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) break;
                         }
                         pc += 1;
                         thread.input_pos += 1;
@@ -389,9 +431,10 @@ pub const Vm = struct {
                         if (class_idx >= self.program.class_data.items.len) break;
                         const class_info = self.program.class_data.items[class_idx];
                         const ch = input[thread.input_pos];
+                        const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
                         var in_class = false;
                         for (class_info.ranges) |r| {
-                            if (flags.ignore_case) {
+                            if (ignore_case) {
                                 const lower_ch = std.ascii.toLower(ch);
                                 const lower_start = std.ascii.toLower(@as(u8, @intCast(r.start)));
                                 const lower_end = std.ascii.toLower(@as(u8, @intCast(r.end)));
@@ -415,6 +458,11 @@ pub const Vm = struct {
                         }
                     },
                     .jmp => {
+                        if (inst.operand1 <= pc) {
+                            if (thread.last_loop_pc == pc and thread.last_loop_pos == thread.input_pos) break;
+                            thread.last_loop_pc = pc;
+                            thread.last_loop_pos = thread.input_pos;
+                        }
                         pc = inst.operand1;
                     },
                     .split => {
@@ -422,6 +470,8 @@ pub const Vm = struct {
                             .pc = inst.operand2,
                             .input_pos = thread.input_pos,
                             .saves = thread.saves,
+                            .last_loop_pc = thread.last_loop_pc,
+                            .last_loop_pos = thread.last_loop_pos,
                         }) catch return .failed;
                         pc = inst.operand1;
                     },
@@ -434,7 +484,8 @@ pub const Vm = struct {
                     },
                     .assert_bol => {
                         const is_start = thread.input_pos == 0;
-                        const at_newline = if (flags.multiline and thread.input_pos > 0)
+                        const multiline = effectiveFlag(flags.multiline, inst.operand2, INLINE_M_ON, INLINE_M_OFF);
+                        const at_newline = if (multiline and thread.input_pos > 0)
                             input[thread.input_pos - 1] == '\n'
                         else
                             false;
@@ -443,7 +494,8 @@ pub const Vm = struct {
                     },
                     .assert_eol => {
                         const is_end = thread.input_pos >= input.len;
-                        const at_newline = if (flags.multiline and thread.input_pos < input.len)
+                        const multiline = effectiveFlag(flags.multiline, inst.operand2, INLINE_M_ON, INLINE_M_OFF);
+                        const at_newline = if (multiline and thread.input_pos < input.len)
                             input[thread.input_pos] == '\n'
                         else
                             false;
@@ -468,10 +520,16 @@ pub const Vm = struct {
                         const end_slot = cap_idx * 2 + 1;
                         const cap_start = thread.saves[start_slot];
                         const cap_end = thread.saves[end_slot];
-                        if (cap_end <= cap_start) break;
+                        if (cap_start == SAVE_UNSET or cap_end == SAVE_UNSET or cap_end <= cap_start) {
+                            pc += 1;
+                            continue;
+                        }
                         const cap_text = input[cap_start..cap_end];
                         if (thread.input_pos + cap_text.len > input.len) break;
-                        if (!std.mem.startsWith(u8, input[thread.input_pos..], cap_text)) break;
+                        const candidate = input[thread.input_pos .. thread.input_pos + cap_text.len];
+                        const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
+                        const matches = if (ignore_case) std.ascii.eqlIgnoreCase(candidate, cap_text) else std.mem.eql(u8, candidate, cap_text);
+                        if (!matches) break;
                         thread.input_pos += @as(u32, @intCast(cap_text.len));
                         pc += 1;
                     },
@@ -505,9 +563,7 @@ pub const Vm = struct {
         for (0..self.group_count) |i| {
             const s = saves[i * 2 + 2];
             const e = saves[i * 2 + 3];
-            if (e > s) {
-                captures[i] = .{ .span = .{ .start = s, .end = e } };
-            } else if (s != 0 and e == s) {
+            if (s != SAVE_UNSET and e != SAVE_UNSET) {
                 captures[i] = .{ .span = .{ .start = s, .end = e } };
             } else {
                 captures[i] = .{ .span = null };
@@ -574,3 +630,18 @@ pub const Flags = struct {
     sticky: bool = false,
     has_indices: bool = false,
 };
+
+// Inline modifier bits stored in an instruction's operand2. One pair of
+// force-on/force-off bits per settable flag (i, m, s).
+const INLINE_I_ON: u32 = 0b000001;
+const INLINE_I_OFF: u32 = 0b000010;
+const INLINE_M_ON: u32 = 0b000100;
+const INLINE_M_OFF: u32 = 0b001000;
+const INLINE_S_ON: u32 = 0b010000;
+const INLINE_S_OFF: u32 = 0b100000;
+
+fn effectiveFlag(base: bool, bits: u32, on_bit: u32, off_bit: u32) bool {
+    if (bits & off_bit != 0) return false;
+    if (bits & on_bit != 0) return true;
+    return base;
+}

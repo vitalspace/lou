@@ -27,6 +27,13 @@ SUITES=(
   "05-exec-edge:$DIR/05-exec-edge.js"
   "06-lookaround-boundary:$DIR/06-lookaround-boundary.js"
   "07-unicode-escapes:$DIR/07-unicode-escapes.js"
+  "08-captures:$DIR/08-captures.js"
+  "09-sticky:$DIR/09-sticky.js"
+  "10-replace:$DIR/10-replace.js"
+  "11-unicode:$DIR/11-unicode.js"
+  "12-flags:$DIR/12-flags.js"
+  "13-performance:$DIR/13-performance.js"
+  "14-engine-edge:$DIR/14-engine-edge.js"
 )
 
 for entry in "${SUITES[@]}"; do

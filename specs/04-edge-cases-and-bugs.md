@@ -4,9 +4,10 @@
 
 ### B1 — `\B` word boundary al inicio
 
-**Estado**: ❌ Abierto — documentado en tests
-**Descripción**: `\B` no coincide correctamente cuando está al inicio de la
-cadena y la primera letra es word character.
+**Estado**: ✅ Resuelto — el match global ahora recolecta coincidencias de
+longitud cero y `String.prototype.match` delega en el builtin de RegExp.
+**Descripción histórica**: `\B` no coincidía correctamente cuando estaba al
+inicio de la cadena y la primera letra era word character.
 
 ```js
 "hello".match(/\B/g)
@@ -35,9 +36,9 @@ correctamente después de coincidir `\B` en posición 0 cuando usa /g.
 
 ### B2 — Captures en lookahead descartadas
 
-**Estado**: ❌ Abierto
-**Descripción**: Las capturas dentro de lookahead deberían preservarse para
-retroreferencias posteriores, pero Lou las descarta.
+**Estado**: ✅ Resuelto — la VM copia los `saves` del thread de lookahead
+(o lookbehind) al thread principal cuando la aserción es positiva.
+**Descripción histórica**: Las capturas dentro de lookahead se descartaban.
 
 ```js
 /(?=(a))\1/.test("a")
@@ -50,8 +51,9 @@ pierden al restaurar el thread principal.
 
 ### B3 — Flags no heredados en constructor con RegExp arg
 
-**Estado**: ❌ Abierto
-**Descripción**: `new RegExp(/foo/gi)` debería heredar flags "gi".
+**Estado**: ✅ Resuelto — el constructor hereda las flags cuando el segundo
+argumento se omite o es `undefined`.
+**Descripción histórica**: `new RegExp(/foo/gi)` perdía las flags "gi".
 
 ```js
 new RegExp(/foo/gi) 

@@ -47,16 +47,14 @@ Cada método tiene dos caminos:
 |-----------|---------|
 | `"str".matchAll("literal")` | ✅ Retorna iterator con match arrays |
 | `"str".matchAll(/regex/)` | ✅ Retorna iterator |
-| Capturas en matchAll | ⚠️ No se incluyen en los match arrays |
-| Named groups | ⚠️ No se incluyen |
+| Capturas en matchAll | ✅ Incluidas en los match arrays |
+| Named groups | ✅ Incluidos en `groups` |
+| `matchAll` sin `/g` | ✅ Lanza `TypeError` |
 
 ### Limitaciones
 
-1. **matchAll requiere /g**: En JS, `matchAll` lanza TypeError si el regexp
-   no tiene flag `g`. Lou no valida esto.
-
-2. **Capturas y named groups**: Los arrays individuales de cada match en el
-   iterador no incluyen los grupos capturados ni named captures.
+1. **No usa `Symbol.matchAll`**: Lou delega directamente en el builtin
+   de RegExp en lugar de invocar `regexp[Symbol.matchAll](str)`.
 
 ## String.prototype.replace
 
@@ -74,24 +72,18 @@ Cada método tiene dos caminos:
 | `$`` en replacement | ✅ Texto antes del match |
 | `$'` en replacement | ✅ Texto después del match |
 | `$1`..`$9` en replacement | ✅ Capturas numeradas |
+| `$<name>` en replacement | ✅ Capturas nombradas |
 | `$$` en replacement | ✅ $ literal |
-| Replacement con function callback | ❌ NO implementado |
+| Replacement con function callback | ✅ `(match, ...captures, offset, input, groups)` |
 
 ### Limitaciones
 
-1. **No acepta callback como replacement**: En JS:
-   ```js
-   "hello".replace(/l/g, (match, offset, str) => match.toUpperCase())
-   // → "heLLo"
-   ```
-   Lou solo acepta strings.
-
-2. **No usa `Symbol.replace`**: En JS, el método primero chequea
+1. **No usa `Symbol.replace`**: En JS, el método primero chequea
    `regexp[Symbol.replace]`. Lou lo ignora.
 
-3. **$` y $'**: Funcionan pero pueden tener bugs con cadenas multi-byte.
+2. **$` y $'**: Funcionan pero pueden tener bugs con cadenas multi-byte.
 
-4. **Capturas no participantes**: En Lou se incluyen como cadenas vacías.
+3. **Capturas no participantes**: En Lou se incluyen como cadenas vacías.
    En JS, se tratan como `undefined`.
 
 ## String.prototype.replaceAll
