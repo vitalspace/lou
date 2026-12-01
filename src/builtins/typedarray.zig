@@ -237,6 +237,24 @@ fn valueToF64(value: Types.Value) ?f64 {
     };
 }
 
+/// ECMAScript ToIntegerOrInfinity for index arguments. Keeps infinities so
+/// callers can clamp them explicitly instead of converting them to an integer.
+fn toIntegerOrInfinity(value: Types.Value) f64 {
+    return switch (value) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| if (std.math.isNan(f)) 0 else @trunc(f),
+        .boolean => |b| if (b) 1 else 0,
+        .null, .void => 0,
+        .string => |s| blk: {
+            const trimmed = std.mem.trim(u8, s, " \t\n\r");
+            if (trimmed.len == 0) break :blk 0;
+            const f = std.fmt.parseFloat(f64, trimmed) catch break :blk 0;
+            break :blk if (std.math.isNan(f)) 0 else @trunc(f);
+        },
+        else => 0,
+    };
+}
+
 fn f64ToU8(f: f64) u8 {
     if (!std.math.isFinite(f)) return 0;
     return @intFromFloat(@mod(f, 256.0));
@@ -923,27 +941,29 @@ fn methodForEach(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .void = {} } };
 }
 
-fn methodPredicate(args: []Types.Value, env: *Environment, mode: enum { find, find_index, some, every }) Types.BuiltinResult {
+fn methodPredicate(args: []Types.Value, env: *Environment, mode: enum { find, find_index, find_last, find_last_index, some, every }) Types.BuiltinResult {
     const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
     if (args.len < 2 or !isTypedArray(args[0])) return fail;
     const target = args[0];
     const len = getLength(target);
-    var i: usize = 0;
-    while (i < len) : (i += 1) {
+    var step: usize = 0;
+    while (step < len) : (step += 1) {
+        const backwards = mode == .find_last or mode == .find_last_index;
+        const i = if (backwards) len - 1 - step else step;
         const item = getElement(target, i, env);
         var cb_args = [_]Types.Value{ item, .{ .integer = @intCast(i) }, target };
         const result = callCallback(args[1], cb_args[0..], if (args.len > 2) args[2] else null, env) catch return fail;
         const yes = truthy(result);
         switch (mode) {
-            .find => if (yes) return .{ .value = item },
-            .find_index => if (yes) return .{ .value = .{ .integer = @intCast(i) } },
+            .find, .find_last => if (yes) return .{ .value = item },
+            .find_index, .find_last_index => if (yes) return .{ .value = .{ .integer = @intCast(i) } },
             .some => if (yes) return .{ .value = .{ .boolean = true } },
             .every => if (!yes) return .{ .value = .{ .boolean = false } },
         }
     }
     return switch (mode) {
-        .find => .{ .value = .{ .void = {} } },
-        .find_index => .{ .value = .{ .integer = -1 } },
+        .find, .find_last => .{ .value = .{ .void = {} } },
+        .find_index, .find_last_index => .{ .value = .{ .integer = -1 } },
         .some => .{ .value = .{ .boolean = false } },
         .every => .{ .value = .{ .boolean = true } },
     };
@@ -977,11 +997,42 @@ fn methodIncludes(args: []Types.Value, env: *Environment, index_of: bool) Types.
     return .{ .value = if (index_of) .{ .integer = -1 } else .{ .boolean = false } };
 }
 
-fn methodJoin(args: []Types.Value, env: *Environment) Types.BuiltinResult {
-    if (args.len < 1 or !isTypedArray(args[0])) return .{ .value = .{ .void = {} } };
+fn methodLastIndexOf(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const not_found: Types.BuiltinResult = .{ .value = .{ .integer = -1 } };
+    if (args.len < 2 or !isTypedArray(args[0])) return not_found;
     const target = args[0];
     const len = getLength(target);
-    const sep: []const u8 = if (args.len > 1 and args[1] == .string) args[1].string else ",";
+    if (len == 0) return not_found;
+
+    var from: i64 = @intCast(len - 1);
+    if (args.len > 2) {
+        const n = toIntegerOrInfinity(args[2]);
+        if (std.math.isNan(n)) {
+            from = 0;
+        } else if (n >= @as(f64, @floatFromInt(len))) {
+            from = @as(i64, @intCast(len)) - 1;
+        } else if (n >= 0) {
+            from = @intFromFloat(@trunc(n));
+        } else {
+            const adjusted = @as(f64, @floatFromInt(len)) + n;
+            if (adjusted < 0) return not_found;
+            from = @intFromFloat(@trunc(adjusted));
+        }
+    }
+
+    var i: usize = @intCast(from);
+    while (true) {
+        if (strictEqual(getElement(target, i, env), args[1])) {
+            return .{ .value = .{ .integer = @intCast(i) } };
+        }
+        if (i == 0) break;
+        i -= 1;
+    }
+    return not_found;
+}
+
+fn joinElements(target: Types.Value, sep: []const u8, env: *Environment) Types.BuiltinResult {
+    const len = getLength(target);
     var buf = std.ArrayList(u8).empty;
     defer buf.deinit(env.allocator);
     var i: usize = 0;
@@ -992,6 +1043,17 @@ fn methodJoin(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     const owned = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .void = {} } };
     env.owned_strings.append(env.allocator, owned) catch {};
     return .{ .value = .{ .string = owned } };
+}
+
+fn methodJoin(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    if (args.len < 1 or !isTypedArray(args[0])) return .{ .value = .{ .void = {} } };
+    const sep: []const u8 = if (args.len > 1 and args[1] == .string) args[1].string else ",";
+    return joinElements(args[0], sep, env);
+}
+
+fn methodToLocaleString(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    if (args.len < 1 or !isTypedArray(args[0])) return .{ .value = .{ .void = {} } };
+    return joinElements(args[0], ",", env);
 }
 
 fn methodReverse(args: []Types.Value, env: *Environment) Types.BuiltinResult {
@@ -1026,37 +1088,92 @@ fn compareNumbers(a: Types.Value, b: Types.Value) i8 {
     return 0;
 }
 
-fn methodSort(args: []Types.Value, env: *Environment) Types.BuiltinResult {
-    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
-    if (args.len < 1 or !isTypedArray(args[0])) return fail;
-    const target = args[0];
+fn collectElements(target: Types.Value, env: *Environment) !std.ArrayList(Types.Value) {
     const len = getLength(target);
-    var values = std.ArrayList(Types.Value).initCapacity(env.allocator, len) catch return fail;
-    defer values.deinit(env.allocator);
+    var values = std.ArrayList(Types.Value).empty;
+    errdefer values.deinit(env.allocator);
+    try values.ensureTotalCapacity(env.allocator, len);
     var i: usize = 0;
     while (i < len) : (i += 1) values.appendAssumeCapacity(getElement(target, i, env));
+    return values;
+}
 
+fn sortValues(values: []Types.Value, compare: ?Types.Value, env: *Environment) !void {
     var j: usize = 1;
-    while (j < len) : (j += 1) {
+    while (j < values.len) : (j += 1) {
         var k = j;
         while (k > 0) {
-            const order: i8 = if (args.len > 1 and args[1] != .void) blk: {
-                var cb_args = [_]Types.Value{ values.items[k - 1], values.items[k] };
-                const res = callCallback(args[1], cb_args[0..], null, env) catch return fail;
+            const order: i8 = if (compare) |cb| blk: {
+                if (cb == .void) break :blk compareNumbers(values[k - 1], values[k]);
+                var cb_args = [_]Types.Value{ values[k - 1], values[k] };
+                const res = try callCallback(cb, cb_args[0..], null, env);
                 const f = valueToF64(res) orelse 0;
                 if (f > 0) break :blk 1;
                 if (f < 0) break :blk -1;
                 break :blk 0;
-            } else compareNumbers(values.items[k - 1], values.items[k]);
+            } else compareNumbers(values[k - 1], values[k]);
             if (order <= 0) break;
-            const tmp = values.items[k - 1];
-            values.items[k - 1] = values.items[k];
-            values.items[k] = tmp;
+            const tmp = values[k - 1];
+            values[k - 1] = values[k];
+            values[k] = tmp;
             k -= 1;
         }
     }
+}
+
+fn methodSort(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or !isTypedArray(args[0])) return fail;
+    const target = args[0];
+    var values = collectElements(target, env) catch return fail;
+    defer values.deinit(env.allocator);
+    sortValues(values.items, if (args.len > 1) args[1] else null, env) catch return fail;
     for (values.items, 0..) |item, idx| writeElement(target, idx, item, env) catch return fail;
     return .{ .value = target };
+}
+
+fn methodToReversed(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or !isTypedArray(args[0])) return fail;
+    const kind = getKind(args[0]) orelse return fail;
+    var values = collectElements(args[0], env) catch return fail;
+    defer values.deinit(env.allocator);
+    var i: usize = 0;
+    while (i < values.items.len / 2) : (i += 1) {
+        const tmp = values.items[i];
+        values.items[i] = values.items[values.items.len - 1 - i];
+        values.items[values.items.len - 1 - i] = tmp;
+    }
+    return .{ .value = constructFromValues(kind, values.items, env) catch return fail };
+}
+
+fn methodToSorted(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or !isTypedArray(args[0])) return fail;
+    const kind = getKind(args[0]) orelse return fail;
+    var values = collectElements(args[0], env) catch return fail;
+    defer values.deinit(env.allocator);
+    sortValues(values.items, if (args.len > 1) args[1] else null, env) catch return fail;
+    return .{ .value = constructFromValues(kind, values.items, env) catch return fail };
+}
+
+fn methodWith(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 2 or !isTypedArray(args[0])) return fail;
+    const target = args[0];
+    const kind = getKind(target) orelse return fail;
+    const len = getLength(target);
+    const n = toIntegerOrInfinity(args[1]);
+    const normalized = if (n < 0) @as(f64, @floatFromInt(len)) + n else n;
+    if (normalized < 0 or normalized >= @as(f64, @floatFromInt(len))) {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid typed array index" });
+        return fail;
+    }
+    const idx: usize = @intFromFloat(normalized);
+    var values = collectElements(target, env) catch return fail;
+    defer values.deinit(env.allocator);
+    values.items[idx] = if (args.len > 2) args[2] else .{ .void = {} };
+    return .{ .value = constructFromValues(kind, values.items, env) catch return fail };
 }
 
 fn methodAt(args: []Types.Value, env: *Environment) Types.BuiltinResult {
@@ -1124,13 +1241,20 @@ const MethodOp = enum {
     for_each,
     find,
     find_index,
+    find_last,
+    find_last_index,
     some,
     every,
     includes,
     index_of,
+    last_index_of,
     join,
+    to_locale_string,
     reverse,
     sort,
+    to_reversed,
+    to_sorted,
+    with,
     at,
     keys,
     values,
@@ -1152,13 +1276,20 @@ fn typedMethod(comptime op: MethodOp, args: []Types.Value, env: *Environment) Ty
         .for_each => methodForEach(args, env),
         .find => methodPredicate(args, env, .find),
         .find_index => methodPredicate(args, env, .find_index),
+        .find_last => methodPredicate(args, env, .find_last),
+        .find_last_index => methodPredicate(args, env, .find_last_index),
         .some => methodPredicate(args, env, .some),
         .every => methodPredicate(args, env, .every),
         .includes => methodIncludes(args, env, false),
         .index_of => methodIncludes(args, env, true),
+        .last_index_of => methodLastIndexOf(args, env),
         .join, .to_string => methodJoin(args, env),
+        .to_locale_string => methodToLocaleString(args, env),
         .reverse => methodReverse(args, env),
         .sort => methodSort(args, env),
+        .to_reversed => methodToReversed(args, env),
+        .to_sorted => methodToSorted(args, env),
+        .with => methodWith(args, env),
         .at => methodAt(args, env),
         .keys => snapshotIterator(args, env, .keys),
         .values => snapshotIterator(args, env, .values),
@@ -1200,13 +1331,20 @@ pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "forEach", .func = makeTypedMethod(.for_each) },
         .{ .name = "find", .func = makeTypedMethod(.find) },
         .{ .name = "findIndex", .func = makeTypedMethod(.find_index) },
+        .{ .name = "findLast", .func = makeTypedMethod(.find_last) },
+        .{ .name = "findLastIndex", .func = makeTypedMethod(.find_last_index) },
         .{ .name = "some", .func = makeTypedMethod(.some) },
         .{ .name = "every", .func = makeTypedMethod(.every) },
         .{ .name = "includes", .func = makeTypedMethod(.includes) },
         .{ .name = "indexOf", .func = makeTypedMethod(.index_of) },
+        .{ .name = "lastIndexOf", .func = makeTypedMethod(.last_index_of) },
         .{ .name = "join", .func = makeTypedMethod(.join) },
+        .{ .name = "toLocaleString", .func = makeTypedMethod(.to_locale_string) },
         .{ .name = "reverse", .func = makeTypedMethod(.reverse) },
         .{ .name = "sort", .func = makeTypedMethod(.sort) },
+        .{ .name = "toReversed", .func = makeTypedMethod(.to_reversed) },
+        .{ .name = "toSorted", .func = makeTypedMethod(.to_sorted) },
+        .{ .name = "with", .func = makeTypedMethod(.with) },
         .{ .name = "at", .func = makeTypedMethod(.at) },
         .{ .name = "keys", .func = makeTypedMethod(.keys) },
         .{ .name = "values", .func = makeTypedMethod(.values) },
@@ -1655,4 +1793,47 @@ test "BigInt typed arrays preserve signed values" {
     defer env.allocator.free(second_text);
     try testing.expectEqualStrings("1", first_text);
     try testing.expectEqualStrings("-2", second_text);
+}
+
+test "typed array lastIndexOf and copy-changing methods" {
+    var env = try Environment.init(testing.allocator, null);
+    defer env.deinit();
+
+    const source = try constructFromValues(.uint8, &.{
+        .{ .integer = 1 },
+        .{ .integer = 2 },
+        .{ .integer = 3 },
+        .{ .integer = 2 },
+    }, &env);
+
+    var index_args = [_]Types.Value{ source, .{ .integer = 2 }, .{ .integer = -2 } };
+    const index_result = methodLastIndexOf(&index_args, &env);
+    try testing.expect(index_result == .value);
+    try testing.expectEqual(@as(i64, 1), index_result.value.integer);
+
+    var reverse_args = [_]Types.Value{source};
+    const reversed = methodToReversed(&reverse_args, &env);
+    try testing.expect(reversed == .value);
+    try testing.expectEqual(@as(i64, 2), getElement(reversed.value, 0, &env).integer);
+    try testing.expectEqual(@as(i64, 1), getElement(reversed.value, 3, &env).integer);
+    try writeElement(reversed.value, 0, .{ .integer = 99 }, &env);
+    try testing.expectEqual(@as(i64, 1), getElement(source, 0, &env).integer);
+
+    var sorted_args = [_]Types.Value{source};
+    const sorted = methodToSorted(&sorted_args, &env);
+    try testing.expect(sorted == .value);
+    try testing.expectEqual(@as(i64, 1), getElement(sorted.value, 0, &env).integer);
+    try testing.expectEqual(@as(i64, 2), getElement(sorted.value, 1, &env).integer);
+    try testing.expectEqual(@as(i64, 2), getElement(sorted.value, 2, &env).integer);
+    try testing.expectEqual(@as(i64, 3), getElement(sorted.value, 3, &env).integer);
+
+    var with_args = [_]Types.Value{ source, .{ .integer = -1 }, .{ .integer = 7 } };
+    const replaced = methodWith(&with_args, &env);
+    try testing.expect(replaced == .value);
+    try testing.expectEqual(@as(i64, 7), getElement(replaced.value, 3, &env).integer);
+    try testing.expectEqual(@as(i64, 2), getElement(source, 3, &env).integer);
+
+    const joined = methodToLocaleString(&reverse_args, &env);
+    try testing.expect(joined == .value);
+    try testing.expectEqualStrings("1,2,3,2", joined.value.string);
 }

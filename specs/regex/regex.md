@@ -233,9 +233,12 @@ El lexer de Lou soporta los escapes de strings JS relevantes:
 | `\uXXXX` en template strings | ✅ | ✅ |
 | `\u{XXXXX}` en strings | ✅ | ✅ |
 
-### 4.8 `matchAll()` como método directo de RegExp
+### 4.8 `matchAll()` vía símbolo
 
-`RegExp.prototype.matchAll()` no existe como método. Solo funciona `String.matchAll(regexp)` como builtin. En ECMAScript, `matchAll` también es invocable como `regexp[Symbol.matchAll](string)`.
+ECMAScript no define `RegExp.prototype.matchAll()`: el método es
+`RegExp.prototype[Symbol.matchAll]`. Lou expone el símbolo y
+`String.prototype.matchAll(regexp)` lo usa; no agregar un `.matchAll` directo
+es el comportamiento correcto.
 
 ### 4.9 `dotAll` property
 
@@ -257,7 +260,7 @@ El lexer de Lou soporta los escapes de strings JS relevantes:
 | 8 | `RegExp.prototype[@@replace]()` | ❌ | 🟡 Media | Integración Symbol |
 | 9 | `RegExp.prototype[@@search]()` | ❌ | 🟡 Media | Integración Symbol |
 | 10 | `RegExp.prototype[@@split]()` | ❌ | 🟡 Media | Integración Symbol |
-| 11 | `RegExp.prototype.matchAll()` | ❌ | 🟡 Media | Método directo |
+| 11 | `RegExp.prototype[Symbol.matchAll]()` | ✅ | 🟡 Media | Símbolo; no existe método directo |
 | 12 | Empty regex literal `//` | ❌ | ⚪ Baja | Parser fix |
 | 13 | `\B` correcto (full ECMAScript) | ✅ | 🟡 Media | Resuelto en VM |
 | 14 | Cuantificadores sobre zero-width | ❌ | ⚪ Baja | VM fix |
@@ -318,9 +321,9 @@ Lookahead (+/-), lookbehind (+/-), flag `d` (parcial), exec integration.
 - Propiedad `dotAll` faltante
 - `toString()` en RegExp
 
-### Milestone 6 — Features Avanzadas ⏳ PLANIFICADO
+### Milestone 6 — Features Avanzadas ✅ COMPLETED
 - Protocolo Symbol (`@@match`, `@@replace`, `@@search`, `@@split`)
-- `RegExp.prototype.matchAll()`
+- `RegExp.prototype[Symbol.matchAll]()`
 - Flag `v` (unicode sets)
 
 ***

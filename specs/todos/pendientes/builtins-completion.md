@@ -1,9 +1,10 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter` y
-`Number.prototype.toLocaleString` listos; faltan métodos genéricos de typed
-arrays y otras APIs Intl.
+🟡 PARCIAL — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
+`Number.prototype.toLocaleString` y los métodos genéricos de typed arrays
+listos; quedan `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, el
+`DataView` avanzado y otras APIs Intl.
 
 ## Problema
 
@@ -30,9 +31,9 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 | `typeof Object.defineProperties` | `function` | `function` |
 | `typeof Promise.try` | `function` | `function` |
 | `typeof String.raw` | `function` | `function` |
-| `Number.prototype.toLocaleString` | ausente | `function` |
-| `Intl.PluralRules` | `undefined` | `function` |
-| `Intl.Segmenter` | `undefined` | `function` |
+| `Number.prototype.toLocaleString` | `function` | `function` |
+| `Intl.PluralRules` | `function` | `function` |
+| `Intl.Segmenter` | `function` | `function` |
 
 ## Bloques de trabajo
 
@@ -65,7 +66,9 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
   sitio y descriptores congelados.
 
 ### E. Typed arrays, ArrayBuffer y structuredClone
-- Métodos faltantes de `%TypedArray%.prototype`.
+- ✅ `%TypedArray%.prototype`: `findLast`, `findLastIndex`, `lastIndexOf`,
+  `toReversed`, `toSorted`, `with` y `toLocaleString` (separador por defecto).
+- `toLocaleString` aún no negocia locale/separador con `Intl`.
 - `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, `DataView` completo.
 - `structuredClone`: tipos soportados, transferencia y errores.
 
@@ -81,6 +84,9 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `tests/compat/es2025-builtins.js` / `.lou` cubre statics y `Set`.
 - `tests/compat/builtins-arrays.js` / `.lou`.
 - `tests/compat/builtins-typedarrays.js` / `.lou`.
+- ✅ `tests/compat/typed-array-copy-methods.js` / `.lou` cubre `findLast`,
+  `findLastIndex`, `lastIndexOf`, `toReversed`, `toSorted`, `with` y
+  `toLocaleString`.
 - Unit tests por builtin en `src/builtins/`.
 
 ## Criterio de aceptación
