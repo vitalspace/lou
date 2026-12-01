@@ -2,7 +2,9 @@
 
 ## status
 🟡 PARCIAL — `process`, `Buffer` y streams Web están disponibles; faltan
-`require`, `fs`, `path`, `http` y resolución de packages.
+`require`, `fs`, `path`, `os`, `events`, `http` y resolución completa de
+packages. El contrato ejecutable del primer corte está en
+[`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
 
 ## Problema
 
@@ -18,16 +20,23 @@ typeof Buffer;  // function
 typeof require; // undefined
 ```
 
-- Implementados: `process` (`argv`, `env`, `exit`, `nextTick`, `cwd`, streams
-  `stdout`/`stderr`), `Buffer`, `ReadableStream`/`WritableStream` y
-  `TransformStream`.
-- Pendiente: `require`, `fs`, `path`, `http`/`https`, `node_modules`.
+- Implementados: `process` (`argv`, `env`, `exit`, `nextTick`, `cwd`,
+  `platform`, `arch`, `version`, `exitCode`, streams `stdout`/`stderr`),
+  `Buffer`, `ReadableStream`/`WritableStream` y `TransformStream`.
+- El loader ESM ya resuelve bare specifiers dentro de `node_modules` y
+  extensiones `.ts`, pero no lee `package.json#main`/`exports`.
+- Pendiente: `require` CommonJS, `fs`, `path`, `os`, `events`,
+  `http`/`https` y paquetes con `package.json`.
 
 ## Alcance por etapas
 
 ### P0 — Runtime mínimo
+
+Contrato detallado, resolución y matriz de tests:
+[`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
+
 - `process`: `argv`, `env`, `cwd()`, `exit()`, `platform`, `version`,
-  `stdout`/`stderr` (write), `nextTick`.
+  `stdout`/`stderr` (write), `nextTick`, `arch`, `exitCode`.
 - `Buffer`: alias de `Uint8Array` con `from`, `alloc`, `toString`,
   `concat`, `byteLength`.
 - `require`: loader CommonJS básico, `.js`/`.json`, `module.exports`,

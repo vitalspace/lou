@@ -2,12 +2,15 @@
 
 ## status
 🟡 PARCIAL — loader relativo/absoluto con caché, ciclos, re-exports,
-`import()`, `import.meta` y top-level await; faltan packages/`node_modules`.
+`import()`, `import.meta` y top-level await; la búsqueda en `node_modules`
+funciona a nivel de directorio, pero falta leer `package.json#main`/`exports`.
 
 ## Problema
 
 El loader resuelve módulos relativos/absolutos, cachea por ruta canónica y
-soporta ciclos, pero todavía no resuelve packages de `node_modules`.
+soporta ciclos. También busca bare specifiers dentro de `node_modules` y
+reconoce extensiones `.ts`; lo que falta es interpretar `package.json`
+(`main`/`exports`), subpaths y condiciones.
 
 ## Baseline
 
@@ -17,8 +20,9 @@ soporta ciclos, pero todavía no resuelve packages de `node_modules`.
 - `src/parser.zig` tiene `parseImportStatement` y `parseExportStatement`.
 - `tests/modules/` cubre `basic`, `cycle` y `reexport`; `tests/modules/run.sh`
   compara Lou contra Node.
-- Pendiente: resolución de `node_modules`, `package.json#exports` y extensión
-  `.ts`.
+- Implementado: búsqueda en `node_modules`, extensiones `.ts`/`.mts`/`.cts` y
+  `index.ts`.
+- Pendiente: `package.json#main`/`exports`, scoped packages y subpaths.
 
 ## Objetivo
 
@@ -79,7 +83,8 @@ ModuleRecord {
 - `import "./missing.js"` produce un error capturable con ruta. ✅
 - Test262 `language/module-code` seleccionados pasan. 🟡 (runner ya no los
   marca SKIP; faltan resultados estables).
-- Pendiente: packages/`node_modules` y resolución `.ts`.
+- Pendiente: bare specifiers con `package.json#main`/`exports`, subpaths y
+  condiciones.
 
 ## Dependencias
 

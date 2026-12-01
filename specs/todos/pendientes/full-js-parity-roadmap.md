@@ -13,8 +13,8 @@ mida el progreso.
 
 ## Baseline actual
 
-- **143** fixtures de compatibilidad (`tests/compat/`).
-- **1,188** tests Zig, 0 skipped.
+- **144** fixtures de compatibilidad (`tests/compat/`).
+- **1,197** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **50 PASS / 0 FAIL / 0 CRASH**.
 - Suite completa `language/expressions/array`: **52 PASS / 0 FAIL**.
@@ -22,8 +22,8 @@ mida el progreso.
 - Suite `language/expressions/assignment` (485 tests): **485 PASS / 0 FAIL**.
   IteratorClose y `yield` dentro de patrones de destructuring están cubiertos.
 - Prototipos observables, descriptores, `instanceof` de usuario, `Function`,
-  `new.target`, `Symbol` y `arguments` implementados; faltan los métodos
-  genéricos de los prototipos de typed arrays.
+  `new.target`, `Symbol`, `arguments` y los métodos de los prototipos de typed
+  arrays implementados.
 - `Array.of`, `String.raw`, `Promise.try` y los siete métodos de composición
   de `Set` (ES2025) implementados con `SameValueZero`.
 - Template literals anidados y tagged templates implementados; la suite
@@ -31,7 +31,8 @@ mida el progreso.
   (faltan caché por sitio y congelado/descriptores del template object).
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
 - Event loop, timers, `process`, `Buffer` y streams implementados; faltan
-  `require`, `fs`, `path`, `http` y packages.
+  `require`, `fs`, `path`, `os`, `events`, `http` y packages. El contrato del
+  primer corte está en [`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
 - Loader de módulos con ciclos, `import()`, `import.meta` y top-level await;
   faltan packages de `node_modules`.
 - Web APIs sin red (`URL`, texto, Abort, Blob/FormData) y TypeScript type
@@ -68,7 +69,8 @@ Sin completar eso, agregar métodos no alcanza para correr librerías reales.
 ### Fase 3 — Runtime Node
 - `runtime-event-loop.md`: microtasks, macrotasks, timers, unhandled rejections.
 - `node-platform-apis.md`: `process`, `Buffer`, `require`, `fs`, `path`,
-  `events`, `stream`, `http`.
+  `os`, `events`, `stream`, `http`. Contrato ejecutable P0:
+  [`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
 
 ### Fase 4 — Web platform y tooling
 - `web-platform-apis.md`: URL, TextEncoder, Blob, AbortController, fetch.
