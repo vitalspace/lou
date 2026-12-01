@@ -1,8 +1,7 @@
 # Logical Assignment Operators (&&=, ||=, ??=)
 
 ## status
-
-**pendiente (drift corrected 2026-07-30)** — `tests/compat/logical-assignment.lou` FAILs per compat baseline (43P/39F/1S)
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 Los operadores de asignación lógica (`&&=`, `||=`, `??=`) no están implementados.

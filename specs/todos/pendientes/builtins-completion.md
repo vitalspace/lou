@@ -1,7 +1,9 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL — statics básicos y composición de `Set` completos; faltan `Array.fromAsync`, métodos genéricos de typed arrays y APIs Intl.
+🟡 PARCIAL — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter` y
+`Number.prototype.toLocaleString` listos; faltan métodos genéricos de typed
+arrays y otras APIs Intl.
 
 ## Problema
 
@@ -15,7 +17,12 @@ de métodos de alto uso que se puede cerrar con tests concretos.
 |---|---|---|
 | `typeof Function` | `function` | `function` |
 | `typeof Array.of` | `function` | `function` |
-| `typeof Array.fromAsync` | `undefined` | `function` |
+| `typeof Array.fromAsync` | `function` | `function` |
+| `typeof Intl.PluralRules` | `function` | `function` |
+| `typeof Intl.Segmenter` | `function` | `function` |
+| `(1234.5).toLocaleString("en-US")` | `1,234.5` | `1,234.5` |
+
+Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 | `typeof Symbol.for` | `function` | `function` |
 | `typeof Symbol.keyFor` | `function` | `function` |
 | `Set.prototype.union` | `function` | `function` |

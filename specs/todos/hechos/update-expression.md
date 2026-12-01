@@ -1,7 +1,7 @@
 # Update Expressions on MemberAccess/ArrayIndex
 
 ## status
-pendiente
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 `tests/compat/update-expression-lhs.lou` falla. Output actual:

@@ -1,19 +1,22 @@
 # Language semantics: strict mode, ASI, eval and edges
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — strict mode, ASI y labels funcionan; quedan bordes de `eval`,
+`with`, regexp y semántica fina de declaraciones.
 
 ## Problema
 
-Lou acepta una parte amplia de la sintaxis, pero no garantiza las reglas
-semánticas de ECMAScript. Faltan strict mode, `with`, `debugger`, casos de ASI,
-reglas de `eval` y varios bordes de sintaxis/regexp. Test262 los va a exponer.
+Lou acepta una parte amplia de la sintaxis y ya cubre strict mode, ASI,
+labels y `debugger`; quedan bordes de `with`, `eval` directo/indirecto y
+regexp. Test262 los expone.
 
 ## Baseline
 
 ```js
 "use strict";
-x = 1; // debe lanzar ReferenceError; hoy probablemente crea global
+try { x = 1; } catch (e) { console.log(e.name); } // ReferenceError
+const f = () => { return 1 }
+console.log(f()); // 1 (ASI)
 ```
 
 ```js

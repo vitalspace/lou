@@ -1,4 +1,5 @@
 # Intl (Internationalization)
 
 ## status
-pendiente (drift corrected 2026-06-30; test FAILs per compat baseline 30P/50F/1S)
+✅ COMPLETADO — `NumberFormat`, `DateTimeFormat`, `Collator`, `PluralRules`
+y `Segmenter`; verificado con `tests/compat/intl.lou` e `intl-expanded.lou`.

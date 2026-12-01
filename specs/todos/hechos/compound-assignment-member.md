@@ -1,10 +1,7 @@
 # Compound Assignment on MemberAccess
 
 ## status
-
-pendiente (drift corrected 2026-06-29; previously falsely marked implementado)
-
-`tests/compat/compound-assignment-member.lou` currently FAILs per the compat baseline (30 PASS / 50 FAIL / 1 SKIP). The spec body claims the stack-underflow bug was fixed via VM + evaluator refactor, but the compat test still produces a diff against Node. Reverted status.
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 `tests/compat/compound-assignment-member.lou` falla con `STACK UNDERFLOW` panic:

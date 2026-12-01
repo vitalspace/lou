@@ -1,4 +1,5 @@
 # import.meta y Dynamic Import
 
 ## status
-pendiente (drift corrected 2026-06-30; test FAILs per compat baseline 30P/50F/1S)
+✅ COMPLETADO — `import.meta.url`/`resolve` y `await import()` funcionan.
+Verificado con `tests/compat/import-meta.lou` y `tests/modules/basic`.

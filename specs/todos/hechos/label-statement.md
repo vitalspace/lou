@@ -1,10 +1,23 @@
 # Label Statements
 
 ## status
-pendiente
+✅ COMPLETADO — `break label` y `continue label` funcionan. El bug estaba en
+`Compiler.forStmt`: el fast path de loops simples no llamaba a `pushLoop` y
+dejaba el label pegado al loop interno. Ahora los loops etiquetados se registran
+en `loop_stack`. Verificado contra Node (2026-12-01).
+
+```js
+outer: for (let i = 0; i < 3; i++) {
+  for (let j = 0; j < 3; j++) {
+    if (j === 1) break outer;
+    console.log(i, j);
+  }
+}
+// Lou y Node: 0 0
+```
 
 ## Problema
-Las etiquetas (labels) para `break` y `continue` no están implementadas.
+Histórico: `break label` salía solo del loop interno.
 ## Contexto
 
 Lou es un intérprete JavaScript escrito en Zig. Los labels permiten `break`/`continue` de loops anidados específicos.

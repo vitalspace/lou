@@ -1,9 +1,7 @@
 # Number
 
 ## status
-
-implementado
-pendiente
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 El objeto `Number` no está implementado como constructor. Faltan métodos estáticos y de prototipo.

@@ -1,8 +1,7 @@
 # UpdateExpression (`++`/`--`) en LeftHandSideExpression
 
 ## status
-
-**pendiente (drift corrected 2026-07-30)** — previously marked `IMPLEMENTED` but `tests/compat/update-expression-lhs.lou` FAILs per compat baseline (43P/39F/1S)
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Resumen
 

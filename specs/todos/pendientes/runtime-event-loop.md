@@ -1,7 +1,9 @@
 # Event loop, timers y microtasks
 
 ## status
-❌ PENDIENTE
+✅ IMPLEMENTADO — `src/event_loop.zig`, timers, microtasks y
+`process.nextTick`; verificado con `tests/compat/event-loop-order`, `timers`
+y `next-tick`.
 
 ## Problema
 
@@ -12,13 +14,16 @@ completo. No hay `setTimeout`, `setInterval`, `setImmediate` ni
 ## Baseline
 
 ```js
-console.log(typeof setTimeout);     // undefined
-console.log(typeof queueMicrotask); // undefined
+console.log(typeof setTimeout);     // function
+console.log(typeof queueMicrotask); // function
+console.log(typeof setImmediate);   // function
 ```
 
-- `src/builtins/promise/` implementa la promesa, pero el orden de jobs no está
-  integrado con un scheduler de macrotareas.
-- `src/main.zig` evalúa el programa y termina; no drena una cola de eventos.
+- `src/builtins/promise/` encola reacciones en la cola de microtareas.
+- `src/event_loop.zig` drena microtasks, timers e immediates hasta quedar sin
+  trabajo; `main.zig` lo ejecuta al terminar el script.
+- `clearTimeout`/`clearInterval`, `process.nextTick` y handles de Node
+  (`ref`/`unref`) están integrados.
 
 ## Objetivo
 
@@ -60,10 +65,13 @@ EventLoop {
 
 ## Criterio de aceptación
 
-- El orden coincide con Node para el fixture de referencia.
-- `setTimeout` no bloquea el hilo.
-- `await` dentro de una función async funciona con el loop.
-- No hay hangs cuando no quedan tareas pendientes.
+- El orden coincide con Node para el fixture de referencia. ✅
+- `setTimeout` no bloquea el hilo. ✅
+- `await` dentro de una función async funciona con el loop. ✅
+- No hay hangs cuando no quedan tareas pendientes. ✅
+
+Pendiente fuera de este spec: unhandled rejections con exit code configurable y
+el orden exacto de `setImmediate` vs timers en todos los bordes.
 
 ## Dependencias
 

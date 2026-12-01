@@ -1,4 +1,4 @@
 # BigInt.asIntN / BigInt.asUintN
 
 ## status
-pendiente (drift corrected 2026-06-30; test FAILs per compat baseline 30P/50F/1S)
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).

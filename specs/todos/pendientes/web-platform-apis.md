@@ -1,21 +1,25 @@
 # Web platform APIs
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData);
+faltan fetch, WebSocket, `performance` y `crypto`.
 
 ## Problema
 
-Lou no tiene APIs Web básicas: `URL`, `URLSearchParams`, `TextEncoder`,
-`TextDecoder`, `atob`/`btoa`, `AbortController`, `Blob`, `FormData`, `fetch`.
-Esto bloquea scripts modernos y buena parte de Node (que ya las incluye).
+Lou ya tiene las APIs Web sin red; falta la capa de red y algunos extras.
 
 ## Baseline
 
 ```js
-typeof URL;          // undefined
-typeof TextEncoder;  // undefined
+typeof URL;          // function
+typeof TextEncoder;  // function
 typeof fetch;        // undefined
 ```
+
+- Implementados: `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`,
+  `atob`/`btoa`, `AbortController`/`AbortSignal`, `Blob`/`File`/`FormData`
+  (`src/builtins/web_*.zig`).
+- Fixtures: `tests/compat/web-apis`, `web-blob`, `web-url`, `web-text`.
 
 ## Alcance
 
@@ -54,10 +58,10 @@ typeof fetch;        // undefined
 
 ## Criterio de aceptación
 
-- `new URL("https://x.test/a?b=1").searchParams.get("b") === "1"`.
-- `new TextDecoder().decode(new TextEncoder().encode("ñ")) === "ñ"`.
-- `fetch` contra servidor local devuelve status/body correctos y respeta abort.
-- Sin tests que dependan de Internet.
+- `new URL("https://x.test/a?b=1").searchParams.get("b") === "1"`. ✅
+- `new TextDecoder().decode(new TextEncoder().encode("ñ")) === "ñ"`. ✅
+- `fetch` contra servidor local devuelve status/body correctos y respeta abort. ❌
+- Sin tests que dependan de Internet. ✅
 
 ## Dependencias
 

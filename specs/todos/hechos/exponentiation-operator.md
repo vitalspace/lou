@@ -1,10 +1,7 @@
 # Operador de exponenciación (`**`)
 
 ## status
-
-pendiente (drift corrected 2026-06-29; previously falsely marked COMPLETADO)
-
-`tests/compat/exponentiation-operator.lou` currently FAILs per the compat baseline (30 PASS / 50 FAIL / 1 SKIP). The spec body's `Estado del test` claim was based on an earlier run; the current compat baseline shows the test FAILing. Reverted status to reflect open follow-up work.
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema (resuelto)
 El operador `**` (exponenciación) y `**=` (asignación de exponenciación) ahora están implementados. Compat test pasa byte-idéntico contra Node.

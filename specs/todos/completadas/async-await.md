@@ -49,10 +49,17 @@ Lou es un intérprete JavaScript escrito en Zig. `async`/`await` y `Promise` son
 - `main.zig` usa el evaluator (no la VM) para programas que mencionan `async`, `await` o `Promise`, y drena la cola al final.
 
 ## Limitaciones conocidas
-- No hay event loop ni timers; todo ocurre en el mismo tick.
-- `await` sobre una promesa pendiente que no puede resolverse durante el drenado no suspende realmente la función; no hay continuaciones guardadas. Los casos con resolución síncrona, encadenada o por trabajos ya encolados funcionan.
-- Los cuerpos `async` continúan de forma síncrona después de un `await` ya resuelto, por lo que programas con varios awaits intercalados pueden diferir del orden exacto de microtareas de Node. El fixture mantiene la salida dentro de una sola función `main` para que el orden sea determinista.
-- No hay integración de Promise con la VM; el intérprete usa el evaluator para estos programas.
+- El event loop y los timers ya existen (`src/event_loop.zig`), pero `await`
+  sobre una promesa pendiente todavía puede reanudar la función inline en vez
+  de ceder el turno a las microtareas. Ejemplo: `f(); console.log("c")` con
+  `await new Promise(r => setTimeout(r, 0))` imprime `a b c` en Lou y `a c b`
+  en Node.
+- No hay continuaciones guardadas para una promesa pendiente; los casos con
+  resolución síncrona, encadenada o por trabajos ya encolados funcionan.
+- No hay integración de Promise con la VM; el intérprete usa el evaluator para
+  estos programas.
+- Pendiente: suspensión real de `async`/`await` y orden exacto de microtareas
+  cuando hay timers.
 
 ## Verificación
 
@@ -66,8 +73,8 @@ zig test src/main.zig
 
 Resultados:
 - `tests/compat/async-await.lou` idéntico a Node.
-- `PASS=101 FAIL=0 SKIP=0`.
-- `All 1112 tests passed.`
+- `PASS=143 FAIL=0 SKIP=0`.
+- `zig test src/main.zig` verde.
 
 ### Tests unitarios añadidos
 - Parser: `async function` con `await`, arrow async, `async` como identificador.

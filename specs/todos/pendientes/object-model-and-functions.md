@@ -140,7 +140,7 @@ Pendiente:
 - `Object.getPrototypeOf([]) === Array.prototype`.
 - `new Function("a", "return a + 1")(2) === 3`.
 - `instanceof` funciona con prototypes modificados.
-- Sin regresiones en `zig test` ni en los 126 fixtures.
+- Sin regresiones en `zig test` ni en los 143 fixtures.
 
 ## Archivos de referencia
 

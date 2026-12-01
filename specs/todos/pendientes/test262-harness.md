@@ -1,18 +1,19 @@
 # Test262 conformance harness
 
 ## status
-🟡 PARCIAL — runner funcional con smoke test, cache, agrupación por feature y baseline real; falta soporte module/async.
+🟡 PARCIAL — runner funcional con smoke test, cache, agrupación por feature
+y baseline real; async y module ya se ejecutan (sin SKIP automático).
 
 ## Problema
 
-Los 126 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
+Los 143 fixtures de `tests/compat/` fueron elegidos a mano y no cubren la
 especificación. Sin Test262 no se puede decir cuánto falta ni evitar
 regresiones semánticas. El runner ya existe; falta convertirlo en una señal
 de CI más amplia y estable.
 
 ## Baseline
 
-- `tests/compat/`: 126 PASS, 0 FAIL, 0 SKIP.
+- `tests/compat/`: 143 PASS, 0 FAIL, 0 SKIP.
 - `zig test`: 1,174 tests.
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
 - Primer baseline real (`language/expressions`, 50 tests):
@@ -81,12 +82,13 @@ python3 scripts/test262.py --test262-dir /tmp/test262-src \
 
 - Test262 espera prototipos y `Function`; el primer baseline va a fallar masivamente.
   Eso es esperado: sirve para ordenar el trabajo, no para bloquear el merge.
-- Los tests `module` necesitan un loader real; contarlos como SKIP con causa.
+- Los tests `module` usan el loader real; los imports relativos que el runner
+  no copia al directorio temporal pueden fallar y deben reportarse como FAIL.
 - `$DONOTEVALUATE` y tests negativos son parte del contrato; no ignorarlos.
 - No "arreglar" el runner para que un test pase: el runner no debe tener
   semántica de JS.
-- Los tests de `async` requieren event loop; al principio se pueden marcar como
-  no soportados con una razón.
+- Los tests de `async` requieren event loop (`src/event_loop.zig`); ya está
+  disponible y se drenan microtasks/timers al terminar.
 
 ## Tests del harness
 
@@ -104,7 +106,8 @@ python3 scripts/test262.py --test262-dir /tmp/test262-src \
   más un `$262` mínimo.
 - Verifica negativos de parse y runtime; detecta crashes por señal.
 - Salida de consola por test y `--json` estable (sin timings).
-- SKIP explícito para `module`, `async` y flags no soportadas.
+- `async` y `module` se ejecutan; el runner solo marca SKIP por flags no
+  soportadas o harness ausente.
 - Baseline real documentado en README y en este spec.
 
 ## Criterio de aceptación

@@ -1,7 +1,7 @@
 # eval()
 
 ## status
-pendiente
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 La función global `eval()` no está implementada.

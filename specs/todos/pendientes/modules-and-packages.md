@@ -1,20 +1,24 @@
 # Módulos reales: import/export y packages
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — loader relativo/absoluto con caché, ciclos, re-exports,
+`import()`, `import.meta` y top-level await; faltan packages/`node_modules`.
 
 ## Problema
 
-El parser reconoce `import`/`export` y existe `DynamicImportExpression`, pero
-`import()` devuelve un objeto vacío en `src/evaluator.zig` y no hay un loader de
-módulos con resolución, caché ni ciclos. Esto impide correr proyectos reales.
+El loader resuelve módulos relativos/absolutos, cachea por ruta canónica y
+soporta ciclos, pero todavía no resuelve packages de `node_modules`.
 
 ## Baseline
 
 - `src/ast.zig` tiene `DynamicImportExpression`.
-- `src/evaluator.zig` lo evalúa como `ObjectValue.init(...)` vacío.
+- `src/evaluator.zig` implementa el Module Record: enlace de imports, exports
+  vivos, namespace, re-exports, ciclos y `import()` como promesa.
 - `src/parser.zig` tiene `parseImportStatement` y `parseExportStatement`.
-- No hay resolución relativa/paquetes ni `export *`.
+- `tests/modules/` cubre `basic`, `cycle` y `reexport`; `tests/modules/run.sh`
+  compara Lou contra Node.
+- Pendiente: resolución de `node_modules`, `package.json#exports` y extensión
+  `.ts`.
 
 ## Objetivo
 
@@ -69,11 +73,13 @@ ModuleRecord {
 
 ## Criterio de aceptación
 
-- `import { x } from "./dep.js"` funciona con rutas relativas.
-- Un ciclo A↔B termina y expone los bindings esperados.
-- `const m = await import("./dep.js")` devuelve el namespace.
-- `import "./missing.js"` produce un error capturable con ruta.
-- Test262 `language/module-code` seleccionados pasan.
+- `import { x } from "./dep.js"` funciona con rutas relativas. ✅
+- Un ciclo A↔B termina y expone los bindings esperados. ✅
+- `const m = await import("./dep.js")` devuelve el namespace. ✅
+- `import "./missing.js"` produce un error capturable con ruta. ✅
+- Test262 `language/module-code` seleccionados pasan. 🟡 (runner ya no los
+  marca SKIP; faltan resultados estables).
+- Pendiente: packages/`node_modules` y resolución `.ts`.
 
 ## Dependencias
 

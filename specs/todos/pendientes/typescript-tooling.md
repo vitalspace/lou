@@ -1,7 +1,8 @@
 # TypeScript tooling y source maps
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — type stripping, checker básico e imports `.ts` listos; faltan
+`enum`, `tsconfig.json`, `.tsx`, source maps y debugger.
 
 ## Problema
 
@@ -11,7 +12,13 @@ definir el subconjunto y medirlo.
 
 ## Baseline
 
-- `src/type_checker.zig` corre para `.lou`/`.ts` antes de evaluar.
+- `src/type_checker.zig` corre para `.lou`/`.ts` antes de evaluar y sale con
+  código 1 ante un error.
+- El parser borra anotaciones, `interface`, `type`, `declare`, `namespace`,
+  genéricos básicos, `as`, `satisfies`, `!`, modificadores de clase e imports
+  type-only.
+- `src/ast.zig` guarda `type_annotation`, `param_types`, `return_type` y línea
+  para el checker; no se emite JS.
 - No hay `tsconfig.json`, source maps ni debugger.
 - `.ts` se ejecuta con el mismo parser/evaluador que `.js`.
 
@@ -38,11 +45,26 @@ No reimplementar `tsc` completo. Definir:
 - `tests/compat/ts-types.js` no aplica: el runner es JS. Usar un runner TS.
 - Verificar que un error de tipo no ejecuta efectos secundarios.
 
+## Progreso
+
+- `tests/ts/run.sh`: fixtures válidos comparan stdout; inválidos exigen exit
+  distinto de 0 y diagnóstico `archivo:línea`.
+- Soportado: anotaciones de variables/parámetros/retorno, interfaces, type
+  aliases, `Array<T>`/`T[]`, uniones, genéricos básicos en funciones/clases y
+  llamadas, `as`, `satisfies`, non-null, clases con campos/métodos y
+  `implements`.
+- El checker valida literales asignados a anotaciones primitivas, retornos y
+  reasignaciones. Tipos nombrados/estructurales se aceptan sin resolver.
+- Resolución de imports `.ts`/`.mts`/`.cts` desde módulos (incluye
+  `index.ts`); fixture `tests/ts/valid/module-types.ts` con `import type`.
+- `tests/ts/run.sh`: **4 PASS / 0 FAIL** (3 válidos + 1 inválido).
+- Pendiente: `enum`, `tsconfig.json`, `.tsx`, source maps y debugger.
+
 ## Criterio de aceptación
 
-- Un archivo `.ts` con anotaciones corre igual que su versión JS.
-- Un error de tipo reporta archivo/línea y exit code distinto de 0.
-- Los stack traces muestran la línea TS original (source map).
+- Un archivo `.ts` con anotaciones corre igual que su versión JS. ✅
+- Un error de tipo reporta archivo/línea y exit code distinto de 0. ✅
+- Los stack traces muestran la línea TS original (source map). ❌
 
 ## Dependencias
 

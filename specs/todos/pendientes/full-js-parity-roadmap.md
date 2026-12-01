@@ -1,7 +1,8 @@
 # Full JavaScript/Node parity roadmap
 
 ## status
-❌ PENDIENTE
+🟡 EN PROGRESO — fases 0, 1 (parcial), 3 (parcial) y 4 (parcial) avanzadas;
+ver el estado por spec al final.
 
 ## Objetivo
 
@@ -12,7 +13,7 @@ mida el progreso.
 
 ## Baseline actual
 
-- **128** fixtures de compatibilidad (`tests/compat/`).
+- **143** fixtures de compatibilidad (`tests/compat/`).
 - **1,188** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **50 PASS / 0 FAIL / 0 CRASH**.
@@ -29,7 +30,13 @@ mida el progreso.
   `language/expressions/template-literal` pasa 57/57 y tagged-template 18/27
   (faltan caché por sitio y congelado/descriptores del template object).
 - `Date` y `Temporal` son UTC-only; no hay base IANA.
-- No hay event loop, timers ni APIs de plataforma.
+- Event loop, timers, `process`, `Buffer` y streams implementados; faltan
+  `require`, `fs`, `path`, `http` y packages.
+- Loader de módulos con ciclos, `import()`, `import.meta` y top-level await;
+  faltan packages de `node_modules`.
+- Web APIs sin red (`URL`, texto, Abort, Blob/FormData) y TypeScript type
+  stripping con checker básico; faltan `fetch`/`crypto`/`performance`, source
+  maps y `enum`/`tsconfig`.
 
 ## Diagnóstico
 
@@ -91,6 +98,21 @@ interno ni de todos los tests de host.
 6. Node core APIs.
 7. Intl/timezones y Web APIs.
 8. TypeScript/tooling.
+
+## Estado por spec (2026-11-29)
+
+| Spec | Estado |
+|---|---|
+| test262-harness | 🟡 async/module ejecutan; falta baseline amplio |
+| runtime-event-loop | ✅ timers, microtasks, `nextTick` |
+| modules-and-packages | 🟡 loader listo; faltan packages |
+| builtins-completion | 🟡 `fromAsync`, `PluralRules`, `Segmenter` |
+| intl-and-timezones | 🟡 PluralRules/Segmenter; falta IANA |
+| node-platform-apis | 🟡 `process`/`Buffer`/streams; faltan fs/path/require |
+| web-platform-apis | 🟡 P0; falta fetch/WebSocket/crypto/performance |
+| typescript-tooling | 🟡 stripping + checker; faltan source maps/tsconfig |
+| language-semantics | 🟡 strict/ASI/labels; faltan bordes de eval/with/regex |
+| object-model-and-functions | 🟡 typed arrays genéricos y `setPrototypeOf` restantes |
 
 ## Specs
 

@@ -1,10 +1,7 @@
 # Method call sobre no-callable (TypeError)
 
 ## status
-
-implementado
-
-pendiente
+✅ COMPLETADO — comportamiento verificado contra Node y fixture de compatibilidad PASS (2026-12-01).
 
 ## Problema
 

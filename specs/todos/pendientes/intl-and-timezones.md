@@ -1,21 +1,25 @@
 # Intl completo y timezones IANA
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — `PluralRules` y `Segmenter` agregados; siguen pendientes IANA
+real, `Date` con timezone local y el resto de Intl.
 
 ## Problema
 
-`Intl` solo expone `NumberFormat`, `DateTimeFormat` y `Collator`. `Date` es
-UTC-only y `Temporal` es un subconjunto UTC-only. Sin base IANA no hay paridad
-con Node para fechas, locales ni zonas horarias.
+`Intl` expone `NumberFormat`, `DateTimeFormat`, `Collator`, `PluralRules` y
+`Segmenter`. `Date` es UTC-only y `Temporal` es un subconjunto UTC-only. Sin
+base IANA no hay paridad con Node para fechas, locales ni zonas horarias.
 
 ## Baseline
 
 ```js
-typeof Intl.PluralRules;    // Lou: undefined, Node: function
-typeof Intl.Segmenter;      // Lou: undefined, Node: function
+typeof Intl.PluralRules;    // Lou: function, Node: function
+typeof Intl.Segmenter;      // Lou: function, Node: function
 new Date(0).getHours();     // depende de TZ; Lou usa UTC
 ```
+
+Ver `tests/compat/intl-expanded.lou` (plurales en/es/fr, segmentación de
+palabras/graphemes/oraciones y `toLocaleString`).
 
 - `src/builtins/intl/` registra tres constructores.
 - `src/builtins/date/` usa UTC para getters/setters locales.

@@ -1,21 +1,27 @@
 # Node core APIs
 
 ## status
-❌ PENDIENTE
+🟡 PARCIAL — `process`, `Buffer` y streams Web están disponibles; faltan
+`require`, `fs`, `path`, `http` y resolución de packages.
 
 ## Problema
 
-Lou no tiene APIs de Node. Un script que usa `process`, `Buffer`, `require`,
-`fs` o `path` no corre. Esta es la brecha más grande si "paridad JS" significa
-correr programas Node reales.
+Lou tiene las APIs de proceso y buffers, pero no el sistema de módulos CommonJS
+ni filesystem/red. Esta es la brecha principal para correr programas Node
+reales.
 
 ## Baseline
 
 ```js
-typeof process; // undefined
-typeof Buffer;  // undefined
+typeof process; // object
+typeof Buffer;  // function
 typeof require; // undefined
 ```
+
+- Implementados: `process` (`argv`, `env`, `exit`, `nextTick`, `cwd`, streams
+  `stdout`/`stderr`), `Buffer`, `ReadableStream`/`WritableStream` y
+  `TransformStream`.
+- Pendiente: `require`, `fs`, `path`, `http`/`https`, `node_modules`.
 
 ## Alcance por etapas
 
