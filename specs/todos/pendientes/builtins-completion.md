@@ -49,8 +49,8 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Set.prototype.union`, `intersection`, `difference`, `symmetricDifference`,
   `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`, con `SameValueZero` y
   set-like objects (`size`/`has`/`keys`).
+- ✅ `WeakMap`/`WeakSet`: claves válidas (objetos y symbols no registrados), rechazo de primitives/entradas inválidas, iteración y `size` ausentes; falta verificar semántica de GC.
 - `Map.groupBy` ya existe; revisar `Map.prototype.getOrInsert` si se apunta a ES2026.
-- `WeakMap`/`WeakSet`: validar claves, iteración ausente y GC.
 
 ### C. Objetos y funciones
 - Depende de `object-model-and-functions.md`: `Object.getPrototypeOf`,

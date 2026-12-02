@@ -4,9 +4,11 @@ const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const throwError = @import("../error.zig").throwError;
 
-fn isWeakKey(v: Types.Value) bool {
+fn isWeakKey(env: *Types.Environment, v: Types.Value) bool {
     return switch (v) {
         .js_object, .array, .function, .closure, .generator, .iterator, .array_iterator, .regexp => true,
+        // Non-registered symbols are valid weak keys (ES2023).
+        .symbol => |sym| env.getRegisteredSymbolKey(sym) == null,
         else => false,
     };
 }
@@ -22,6 +24,7 @@ fn sameKey(a: Types.Value, b: Types.Value) bool {
         .iterator => a.iterator == b.iterator,
         .array_iterator => a.array_iterator == b.array_iterator,
         .regexp => a.regexp == b.regexp,
+        .symbol => a.symbol == b.symbol,
         else => false,
     };
 }
@@ -67,7 +70,7 @@ pub fn WeakSetConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
 
     if (args.len >= 1 and args[0] == .array) {
         for (args[0].array.elements.items) |item| {
-            if (!isWeakKey(item)) {
+            if (!isWeakKey(env, item)) {
                 _ = throwError(env, "TypeError", .{ .string = "Invalid value used in weak set" });
                 return .{ .value = .{ .void = {} } };
             }
@@ -81,7 +84,7 @@ pub fn WeakSetConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
 pub fn WeakSetAdd(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const this = getWeakSet(args) orelse return .{ .value = .{ .void = {} } };
     const values = getValues(this) orelse return .{ .value = .{ .void = {} } };
-    if (args.len < 2 or !isWeakKey(args[1])) {
+    if (args.len < 2 or !isWeakKey(env, args[1])) {
         _ = throwError(env, "TypeError", .{ .string = "Invalid value used in weak set" });
         return .{ .value = .{ .void = {} } };
     }
