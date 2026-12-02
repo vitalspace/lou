@@ -38,6 +38,7 @@ const typed = @import("./typedarray.zig");
 const temporal = @import("./temporal.zig");
 const platform = @import("../platform.zig");
 const eventLoop = @import("../event_loop.zig");
+const PATH_OBJECT = @import("./path.zig").PATH_OBJECT;
 
 pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &CONSOLE_OBJECT,
@@ -113,4 +114,5 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &temporal.NOW_OBJECT,
     &platform.BUFFER_OBJECT,
     &eventLoop.TIMEOUT_OBJECT,
+    &PATH_OBJECT,
 };

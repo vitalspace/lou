@@ -158,8 +158,10 @@ Objeto único, con `path.posix === path` y `path.sep === "/"`,
 | `format(obj)` | Inverso de `parse` para `root`/`dir`/`base`/`name`/`ext`. |
 | `toNamespacedPath(p)` | Devuelve `p` en POSIX. |
 
-Todos los argumentos se convierten con `String(value)`; `null`/`undefined`
-lanzan `TypeError`. Un byte NUL en una ruta lanza `TypeError`.
+Todos los argumentos deben ser strings (como Node); cualquier otro valor,
+incluidos `null`/`undefined`, lanza `TypeError` (`ERR_INVALID_ARG_TYPE`). En
+`basename(path, ext)` el `ext` opcional puede omitirse o ser `undefined`. Un
+byte NUL en una ruta lanza `TypeError` (`ERR_INVALID_ARG_VALUE`).
 
 ### 5. `fs` síncrono
 

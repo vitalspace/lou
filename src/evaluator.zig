@@ -5048,6 +5048,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return .{ .void = {} };
             } else if (value == .object) {
                 const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+                if (std.mem.eql(u8, bObjPtr.name, "path") and std.mem.eql(u8, m.property, "posix")) {
+                    return value;
+                }
                 if (env.isBuiltinPropertyDeleted(bObjPtr.name, m.property)) return .{ .void = {} };
                 if (std.mem.eql(u8, bObjPtr.name, "RegExp")) {
                     if (env.getRegExpLegacyProperty(m.property)) |legacy| return legacy;
@@ -7942,6 +7945,10 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
     }
     if (value == .object) {
         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+        // `path.posix` is the same namespace object on POSIX hosts.
+        if (std.mem.eql(u8, bObjPtr.name, "path") and std.mem.eql(u8, property, "posix")) {
+            return value;
+        }
         if (std.mem.eql(u8, property, "prototype")) {
             if (std.mem.eql(u8, bObjPtr.name, "Object")) {
                 if (env.objectPrototype()) |proto| return .{ .js_object = proto };

@@ -2675,7 +2675,9 @@ pub const VM = struct {
                         }
                     } else if (obj == .object) {
                         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
-                        if (self.env.isBuiltinPropertyDeleted(bObjPtr.name, p)) {
+                        if (std.mem.eql(u8, bObjPtr.name, "path") and std.mem.eql(u8, p, "posix")) {
+                            self.push(obj);
+                        } else if (self.env.isBuiltinPropertyDeleted(bObjPtr.name, p)) {
                             self.push(.{ .void = {} });
                         } else if (std.mem.eql(u8, bObjPtr.name, "RegExp") and self.env.getRegExpLegacyProperty(p) != null) {
                             self.push(self.env.getRegExpLegacyProperty(p).?);
