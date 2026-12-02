@@ -240,6 +240,10 @@ pub fn main(init: std.process.Init) !void {
         proto.prototype = typed_array_proto;
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &typed_array_methods);
     }
+    if (env_.getBuiltinPrototype("Uint8Array")) |proto| {
+        const methods = [_][]const u8{ "toHex", "setFromHex" };
+        try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &methods);
+    }
     if (env_.getBuiltinPrototype("ArrayBuffer")) |proto| {
         const methods = [_][]const u8{"slice"};
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);

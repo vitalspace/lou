@@ -649,12 +649,17 @@ fn makeOf(comptime kind: Kind) Types.BuiltinFn {
 
 fn makeConstructorObject(comptime kind: Kind) Types.BuiltinObjectImpl {
     const info = kindInfo(kind);
+    const methods: []const Types.BuiltinMethod = if (kind == .uint8) &[_]Types.BuiltinMethod{
+        .{ .name = "from", .func = makeFrom(kind) },
+        .{ .name = "of", .func = makeOf(kind) },
+        .{ .name = "fromHex", .func = staticFromHex },
+    } else &[_]Types.BuiltinMethod{
+        .{ .name = "from", .func = makeFrom(kind) },
+        .{ .name = "of", .func = makeOf(kind) },
+    };
     return .{
         .name = info.name,
-        .methods = &[_]Types.BuiltinMethod{
-            .{ .name = "from", .func = makeFrom(kind) },
-            .{ .name = "of", .func = makeOf(kind) },
-        },
+        .methods = methods,
         .properties = &[_]Types.BuiltinProperty{
             .{ .name = "BYTES_PER_ELEMENT", .value = .{ .integer = @intCast(info.bpe) } },
             .{ .name = "name", .value = .{ .string = info.name } },
@@ -1334,6 +1339,91 @@ fn typedVirtualAccessor(args: []Types.Value, env: *Environment) Types.BuiltinRes
     return .{ .value = getMember(args[0], name) };
 }
 
+fn hexDigit(c: u8) ?u8 {
+    return switch (c) {
+        '0'...'9' => c - '0',
+        'a'...'f' => c - 'a' + 10,
+        'A'...'F' => c - 'A' + 10,
+        else => null,
+    };
+}
+
+fn uint8Receiver(args: []Types.Value, env: *Environment) ?[]u8 {
+    if (args.len < 1 or getKind(args[0]) != .uint8) {
+        _ = throwError(env, "TypeError", .{ .string = "Receiver is not a Uint8Array" });
+        return null;
+    }
+    return rawBytes(args[0]);
+}
+
+const HexDecode = struct { read: usize, written: usize };
+
+fn decodeHex(input: []const u8, dest: []u8) !HexDecode {
+    var read: usize = 0;
+    var written: usize = 0;
+    while (written < dest.len and read + 2 <= input.len) {
+        const hi = hexDigit(input[read]) orelse return error.InvalidHex;
+        const lo = hexDigit(input[read + 1]) orelse return error.InvalidHex;
+        dest[written] = hi * 16 + lo;
+        read += 2;
+        written += 1;
+    }
+    if ((input.len - read) % 2 == 1) return error.InvalidHex;
+    return .{ .read = read, .written = written };
+}
+
+fn throwInvalidHex(env: *Environment) void {
+    _ = throwError(env, "SyntaxError", .{ .string = "Input string must contain hex characters in even length" });
+}
+
+fn methodToHex(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const bytes = uint8Receiver(args, env) orelse return .{ .value = .{ .void = {} } };
+    const out = env.allocator.alloc(u8, bytes.len * 2) catch return .{ .value = .{ .void = {} } };
+    const digits = "0123456789abcdef";
+    for (bytes, 0..) |b, i| {
+        out[i * 2] = digits[b >> 4];
+        out[i * 2 + 1] = digits[b & 0xF];
+    }
+    env.owned_strings.append(env.allocator, out) catch {};
+    return .{ .value = .{ .string = out } };
+}
+
+fn staticFromHex(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or args[0] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "Input must be a string" });
+        return fail;
+    }
+    const input = args[0].string;
+    const len = input.len / 2;
+    const buffer_obj = allocateBuffer(env, len, false) catch return fail;
+    const view = createView(env, .uint8, .{ .js_object = buffer_obj }, 0, len) catch return fail;
+    const dest = rawBytes(view) orelse return fail;
+    _ = decodeHex(input, dest) catch {
+        throwInvalidHex(env);
+        return fail;
+    };
+    return .{ .value = view };
+}
+
+fn methodSetFromHex(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    const dest = uint8Receiver(args, env) orelse return fail;
+    if (args.len < 2 or args[1] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "Input must be a string" });
+        return fail;
+    }
+    const decoded = decodeHex(args[1].string, dest) catch {
+        throwInvalidHex(env);
+        return fail;
+    };
+    const result = Ast.ObjectValue.init(env.allocator) catch return fail;
+    env.objects.append(env.allocator, result) catch return fail;
+    result.properties.put("read", .{ .integer = @intCast(decoded.read) }) catch {};
+    result.properties.put("written", .{ .integer = @intCast(decoded.written) }) catch {};
+    return .{ .value = .{ .js_object = result } };
+}
+
 pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
     .name = "TypedArray",
     .methods = &[_]Types.BuiltinMethod{
@@ -1368,6 +1458,8 @@ pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "toSorted", .func = makeTypedMethod(.to_sorted) },
         .{ .name = "with", .func = makeTypedMethod(.with) },
         .{ .name = "at", .func = makeTypedMethod(.at) },
+        .{ .name = "toHex", .func = methodToHex },
+        .{ .name = "setFromHex", .func = methodSetFromHex },
         .{ .name = "keys", .func = makeTypedMethod(.keys) },
         .{ .name = "values", .func = makeTypedMethod(.values) },
         .{ .name = "entries", .func = makeTypedMethod(.entries) },

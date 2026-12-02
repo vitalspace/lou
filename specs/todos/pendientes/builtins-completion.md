@@ -70,6 +70,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `%TypedArray%.prototype`: `findLast`, `findLastIndex`, `lastIndexOf`,
   `toReversed`, `toSorted`, `with` y `toLocaleString` (separador por defecto).
 - `toLocaleString` aún no negocia locale/separador con `Intl`.
+- ✅ `Uint8Array` `toHex`/`fromHex`/`setFromHex` (ES2025).
 - `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, `DataView` completo.
 - `structuredClone`: tipos soportados, transferencia y errores.
 
