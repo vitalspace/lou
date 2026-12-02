@@ -371,7 +371,7 @@ fn valueToF64(v: ast.Value) !f64 {
 
 fn appendRegExpString(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), re: *const ast.RegExpValue) !void {
     try buf.append(allocator, '/');
-    try buf.appendSlice(allocator, re.pattern);
+    try buf.appendSlice(allocator, re.source);
     try buf.append(allocator, '/');
     const flags = [_]struct { on: bool, ch: u8 }{
         .{ .on = re.has_indices, .ch = 'd' },
@@ -818,15 +818,30 @@ fn tryResolvedModuleFile(env: *Environment, path: []const u8) !?[]u8 {
 
 fn resolveBareModule(env: *Environment, specifier: []const u8) ![]u8 {
     const allocator = env.allocator;
-    var search_dir: []const u8 = env.module_dir orelse ".";
-    while (true) {
-        const candidate = try std.fmt.allocPrint(allocator, "{s}/node_modules/{s}", .{ search_dir, specifier });
-        defer allocator.free(candidate);
-        if (try tryResolvedModuleFile(env, candidate)) |resolved| return resolved;
-        const parent = std.fs.path.dirname(search_dir) orelse return error.ModuleNotFound;
-        if (std.mem.eql(u8, parent, search_dir)) return error.ModuleNotFound;
-        search_dir = parent;
+    const split = splitPackageSpecifier(specifier);
+    const base = env.module_dir orelse ".";
+    const package_dir = (try findNodeModulesPackage(env, base, split.name)) orelse return error.ModuleNotFound;
+    defer allocator.free(package_dir);
+
+    if (try resolvePackageExports(env, package_dir, split.subpath, .esm)) |resolved| return resolved;
+
+    if (split.subpath.len > 0) {
+        const joined = try std.fs.path.resolve(allocator, &.{ package_dir, split.subpath });
+        defer allocator.free(joined);
+        if (try tryResolvedModuleFile(env, joined)) |resolved| return resolved;
+        return error.ModuleNotFound;
     }
+    // No `exports`: legacy `main`, then directory index.
+    if (try readPackageInfo(env, package_dir)) |info| {
+        defer if (info.main) |main| allocator.free(main);
+        if (info.main) |main| {
+            const main_path = try std.fs.path.resolve(allocator, &.{ package_dir, main });
+            defer allocator.free(main_path);
+            if (try tryResolvedModuleFile(env, main_path)) |resolved| return resolved;
+        }
+    }
+    if (try tryResolvedModuleFile(env, package_dir)) |resolved| return resolved;
+    return error.ModuleNotFound;
 }
 
 pub fn resolveModuleSpecifier(env: *Environment, specifier: []const u8) ![]u8 {
@@ -976,6 +991,186 @@ fn packageTypeIsModule(env: *Environment, filename: []const u8) !bool {
     }
 }
 
+const ModuleKind = enum { esm, cjs };
+
+const PackageSpecifier = struct { name: []const u8, subpath: []const u8 };
+
+fn splitPackageSpecifier(specifier: []const u8) PackageSpecifier {
+    var name_end = std.mem.indexOfScalar(u8, specifier, '/') orelse specifier.len;
+    if (specifier.len > 0 and specifier[0] == '@') {
+        const rest = specifier[1..];
+        const first = std.mem.indexOfScalar(u8, rest, '/') orelse
+            return .{ .name = specifier, .subpath = "" };
+        const after = rest[first + 1 ..];
+        if (std.mem.indexOfScalar(u8, after, '/')) |second| {
+            name_end = 1 + first + 1 + second;
+        } else {
+            name_end = specifier.len;
+        }
+    }
+    return .{
+        .name = specifier[0..name_end],
+        .subpath = if (name_end < specifier.len) specifier[name_end + 1 ..] else "",
+    };
+}
+
+/// Walks up from `base_dir` looking for `node_modules/<name>`. The returned
+/// directory is owned by the caller.
+fn findNodeModulesPackage(env: *Environment, base_dir: []const u8, name: []const u8) !?[]u8 {
+    const allocator = env.allocator;
+    var dir: []const u8 = base_dir;
+    while (true) {
+        const candidate = try std.fs.path.resolve(allocator, &.{ dir, "node_modules", name });
+        if (cjsPathKind(env, candidate) == .directory) return candidate;
+        allocator.free(candidate);
+        const parent = std.fs.path.dirname(dir) orelse return null;
+        if (std.mem.eql(u8, parent, dir)) return null;
+        dir = parent;
+    }
+}
+
+fn exportsConditionApplies(key: []const u8, kind: ModuleKind) bool {
+    if (std.mem.eql(u8, key, "default") or std.mem.eql(u8, key, "node")) return true;
+    return switch (kind) {
+        .esm => std.mem.eql(u8, key, "import") or std.mem.eql(u8, key, "module"),
+        .cjs => std.mem.eql(u8, key, "require"),
+    };
+}
+
+fn substituteExportsStar(allocator: std.mem.Allocator, target: []const u8, match: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (target) |c| {
+        if (c == '*') {
+            try out.appendSlice(allocator, match);
+        } else {
+            try out.append(allocator, c);
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+fn resolveTargetPathForKind(env: *Environment, path: []const u8, kind: ModuleKind) !?[]u8 {
+    return switch (kind) {
+        .esm => try tryResolvedModuleFile(env, path),
+        .cjs => try resolveCjsPath(env, path),
+    };
+}
+
+fn resolveExportsTarget(
+    env: *Environment,
+    package_dir: []const u8,
+    target: std.json.Value,
+    match: ?[]const u8,
+    kind: ModuleKind,
+) anyerror!?[]u8 {
+    const allocator = env.allocator;
+    switch (target) {
+        .string => |s| {
+            const expanded = if (match) |m|
+                try substituteExportsStar(allocator, s, m)
+            else
+                try allocator.dupe(u8, s);
+            defer allocator.free(expanded);
+            if (!std.mem.startsWith(u8, expanded, "./")) return null;
+            const joined = try std.fs.path.resolve(allocator, &.{ package_dir, expanded });
+            defer allocator.free(joined);
+            if (try resolveTargetPathForKind(env, joined, kind)) |resolved| return resolved;
+            return error.ModuleNotFound;
+        },
+        .object => |obj| {
+            var it = obj.iterator();
+            while (it.next()) |entry| {
+                if (!exportsConditionApplies(entry.key_ptr.*, kind)) continue;
+                if (try resolveExportsTarget(env, package_dir, entry.value_ptr.*, match, kind)) |resolved| {
+                    return resolved;
+                }
+            }
+            return null;
+        },
+        .array => |arr| {
+            for (arr.items) |item| {
+                if (resolveExportsTarget(env, package_dir, item, match, kind) catch null) |resolved| {
+                    return resolved;
+                }
+            }
+            return null;
+        },
+        .null => return null,
+        else => return null,
+    }
+}
+
+/// Resolves `package.json#exports` for a package-relative subpath ("" = the
+/// package root). Returns null when the package has no `exports` field, so the
+/// caller can fall back to `main`/`index`; errors when `exports` exists but
+/// does not expose the requested subpath.
+fn resolvePackageExports(
+    env: *Environment,
+    package_dir: []const u8,
+    subpath: []const u8,
+    kind: ModuleKind,
+) anyerror!?[]u8 {
+    const allocator = env.allocator;
+    const package_path = try std.fs.path.resolve(allocator, &.{ package_dir, "package.json" });
+    defer allocator.free(package_path);
+    const content = readFileMaybe(env, package_path) orelse return null;
+    defer allocator.free(content);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const exports = parsed.value.object.get("exports") orelse return null;
+
+    const request = if (subpath.len == 0)
+        try allocator.dupe(u8, ".")
+    else
+        try std.fmt.allocPrint(allocator, "./{s}", .{subpath});
+    defer allocator.free(request);
+
+    var target: ?std.json.Value = null;
+    var match: ?[]const u8 = null;
+    if (exports == .object) {
+        const obj = exports.object;
+        var has_subpath_keys = false;
+        var key_it = obj.iterator();
+        while (key_it.next()) |entry| {
+            if (entry.key_ptr.*.len > 0 and entry.key_ptr.*[0] == '.') {
+                has_subpath_keys = true;
+                break;
+            }
+        }
+        if (!has_subpath_keys) {
+            // A bare conditions object only describes the package root.
+            if (std.mem.eql(u8, request, ".")) target = exports;
+        } else if (obj.get(request)) |exact| {
+            target = exact;
+        } else {
+            // Longest matching wildcard pattern wins.
+            var best_prefix: usize = 0;
+            var value_it = obj.iterator();
+            while (value_it.next()) |entry| {
+                const key = entry.key_ptr.*;
+                const star = std.mem.indexOfScalar(u8, key, '*') orelse continue;
+                const prefix = key[0..star];
+                const suffix = key[star + 1 ..];
+                if (request.len < prefix.len + suffix.len) continue;
+                if (!std.mem.startsWith(u8, request, prefix)) continue;
+                if (!std.mem.endsWith(u8, request, suffix)) continue;
+                if (prefix.len < best_prefix) continue;
+                best_prefix = prefix.len;
+                target = entry.value_ptr.*;
+                match = request[prefix.len .. request.len - suffix.len];
+            }
+        }
+    } else if (std.mem.eql(u8, request, ".")) {
+        // String/array/conditions form of `exports` is the root target.
+        target = exports;
+    }
+
+    const t = target orelse return error.ModuleNotFound;
+    return resolveExportsTarget(env, package_dir, t, match, kind);
+}
+
 fn canonicalCjsPath(env: *Environment, path: []const u8) ![]u8 {
     return std.fs.path.resolve(env.allocator, &.{path});
 }
@@ -1038,37 +1233,20 @@ fn callerModuleEnvironment(env: *Environment) *Environment {
 
 fn resolveBareCjs(env: *Environment, specifier: []const u8) anyerror!?[]u8 {
     const allocator = env.allocator;
-    var name_end = std.mem.indexOfScalar(u8, specifier, '/') orelse specifier.len;
-    if (specifier.len > 0 and specifier[0] == '@') {
-        const rest = specifier[1..];
-        const first = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
-        const after = rest[first + 1 ..];
-        if (std.mem.indexOfScalar(u8, after, '/')) |second| {
-            name_end = 1 + first + 1 + second;
-        } else {
-            name_end = specifier.len;
-        }
-    }
-    const package_name = specifier[0..name_end];
-    const subpath = if (name_end < specifier.len) specifier[name_end + 1 ..] else "";
-
+    const split = splitPackageSpecifier(specifier);
     const base = callerModuleEnvironment(env).module_dir orelse ".";
-    const base_abs = try std.fs.path.resolve(allocator, &.{base});
-    defer allocator.free(base_abs);
-    var dir: []const u8 = base_abs;
-    while (true) {
-        const package_dir = try std.fs.path.resolve(allocator, &.{ dir, "node_modules", package_name });
-        defer allocator.free(package_dir);
-        const target = if (subpath.len > 0)
-            try std.fs.path.resolve(allocator, &.{ package_dir, subpath })
-        else
-            try allocator.dupe(u8, package_dir);
-        defer allocator.free(target);
-        if (try resolveCjsPath(env, target)) |resolved| return resolved;
-        const parent = std.fs.path.dirname(dir) orelse return null;
-        if (std.mem.eql(u8, parent, dir)) return null;
-        dir = parent;
-    }
+    const package_dir = (try findNodeModulesPackage(env, base, split.name)) orelse return null;
+    defer allocator.free(package_dir);
+
+    if (try resolvePackageExports(env, package_dir, split.subpath, .cjs)) |resolved| return resolved;
+
+    const target = if (split.subpath.len > 0)
+        try std.fs.path.resolve(allocator, &.{ package_dir, split.subpath })
+    else
+        try allocator.dupe(u8, package_dir);
+    defer allocator.free(target);
+    if (try resolveCjsPath(env, target)) |resolved| return resolved;
+    return null;
 }
 
 fn resolveCjsSpecifier(env: *Environment, specifier: []const u8) anyerror!CjsResolution {
@@ -7788,11 +7966,8 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             env.throw_value = func_env.throw_value;
         };
         func_env.tail_func_node = func_node;
-        if (func.body.* == .BlockStatement and func.body.BlockStatement.statements.len > 0) {
-            const first = func.body.BlockStatement.statements[0];
-            if (first.* == .StringLiteral and std.mem.eql(u8, first.StringLiteral.value, "use strict")) {
-                func_env.strict = true;
-            }
+        if (func.body.* == .BlockStatement and bodyHasUseStrict(func.body)) {
+            func_env.strict = true;
         }
         var has_param_expressions = false;
         for (func.param_defaults) |default_expr| {
@@ -7828,6 +8003,14 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
                     .null, .void => if (func_env.isStrict()) tv else if (env.globalObject()) |g| ast.Value{ .js_object = g } else tv,
                     else => tv,
                 };
+                try func_env.set("this", bound_this);
+            } else {
+                // Plain call: strict functions see `undefined`, sloppy ones the
+                // global object (ES 10.2.1.2, OrdinaryCallBindThis).
+                const this_arg: ast.Value = .{ .void = {} };
+                const bound_this: ast.Value = if (func_env.isStrict())
+                    this_arg
+                else if (env.globalObject()) |g| .{ .js_object = g } else this_arg;
                 try func_env.set("this", bound_this);
             }
             for (func.parameters, 0..) |param, idx| {
@@ -8079,7 +8262,7 @@ fn setAccessorProperty(env: *Environment, obj: *ast.ObjectValue, key: []const u8
 
 /// [[CanPut]] must consult an inherited data property before creating an
 /// own property on the receiver.
-fn canPutProperty(obj: *ast.ObjectValue, key: []const u8) bool {
+pub fn canPutProperty(obj: *ast.ObjectValue, key: []const u8) bool {
     var cur: ?*ast.ObjectValue = obj;
     while (cur) |o| {
         if (o.properties.get(key)) |v| {
@@ -8589,6 +8772,17 @@ fn tryPrepareTailCall(node: *ast.Node, env: *Environment) anyerror!bool {
         },
         else => return false,
     }
+}
+
+/// True when a function body's directive prologue contains `"use strict"`.
+/// Used by both the AST evaluator and the VM to decide `this` binding.
+pub fn bodyHasUseStrict(body: *const ast.Node) bool {
+    if (body.* != .BlockStatement) return false;
+    for (body.BlockStatement.statements) |stmt| {
+        if (stmt.* != .StringLiteral) break;
+        if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) return true;
+    }
+    return false;
 }
 
 pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, this_val: ?ast.Value) anyerror!ast.Value {
@@ -9274,26 +9468,26 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
     var eval_vars: std.ArrayList([]const u8) = .empty;
     defer eval_vars.deinit(env.allocator);
     collectEvalVarNames(program, &eval_vars, env.allocator) catch {};
-    for (eval_vars.items) |name| {
-        var scope: *Environment = scope_caller;
-        while (true) {
-            if (scope.lexical_names.contains(name) or
-                (scope.is_parameter_scope and scope.values.contains(name)))
-            {
-                _ = throwError(caller, "SyntaxError", .{ .string = "Identifier has already been declared" });
-                return .{ .void = {} };
+    // Sloppy direct eval hoists `var`/function declarations into the caller;
+    // strict eval gets its own variable environment and must not leak them.
+    if (!source_strict) {
+        for (eval_vars.items) |name| {
+            var scope: *Environment = scope_caller;
+            while (true) {
+                if (scope.lexical_names.contains(name) or
+                    (scope.is_parameter_scope and scope.values.contains(name)))
+                {
+                    _ = throwError(caller, "SyntaxError", .{ .string = "Identifier has already been declared" });
+                    return .{ .void = {} };
+                }
+                if (scope.scope_kind == .function) break;
+                scope = scope.outer orelse break;
             }
-            if (scope.scope_kind == .function) break;
-            scope = scope.outer orelse break;
         }
     }
     if (source_strict) {
         for (program) |stmt| {
             switch (stmt.*) {
-                .VariableDeclaration, .FunctionDeclaration => {
-                    _ = throwError(caller, "SyntaxError", .{ .string = "Unexpected var or function declaration in strict eval" });
-                    return .{ .void = {} };
-                },
                 .WithStatement => {
                     _ = throwError(caller, "SyntaxError", .{ .string = "Strict mode code may not include a with statement" });
                     return .{ .void = {} };
@@ -9306,6 +9500,9 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
         return .{ .value = .{ .void = {} } };
     };
     defer eval_env.deinit();
+    // A strict eval is a variable-environment boundary: its `var` bindings
+    // stay inside the eval instead of hoisting to the caller.
+    if (source_strict) eval_env.scope_kind = .function;
     eval_env.strict = source_strict;
 
     var result: ast.Value = .{ .void = {} };
@@ -9329,11 +9526,14 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
     }
     // A direct eval in a function body with non-simple parameters declares
     // vars in the body environment. Parameter-default closures capture the
-    // sibling parameter environment, so mirror the bindings there.
-    if (scope_caller.outer) |outer| {
-        if (outer.is_parameter_scope) {
-            for (eval_vars.items) |name| {
-                if (caller.values.get(name)) |value| outer.setVar(name, value) catch {};
+    // sibling parameter environment, so mirror the bindings there. Strict
+    // eval keeps its own environment, so there is nothing to mirror.
+    if (!source_strict) {
+        if (scope_caller.outer) |outer| {
+            if (outer.is_parameter_scope) {
+                for (eval_vars.items) |name| {
+                    if (caller.values.get(name)) |value| outer.setVar(name, value) catch {};
+                }
             }
         }
     }

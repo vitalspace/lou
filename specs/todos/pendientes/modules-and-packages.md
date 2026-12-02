@@ -1,9 +1,12 @@
 # Módulos reales: import/export y packages
 
 ## status
-🟡 PARCIAL — loader relativo/absoluto con caché, ciclos, re-exports,
-`import()`, `import.meta` y top-level await; la búsqueda en `node_modules`
-funciona a nivel de directorio, pero falta leer `package.json#main`/`exports`.
+🟡 PARCIAL (2026-12-02) — loader relativo/absoluto con caché, ciclos,
+re-exports, `import()`, `import.meta` y top-level await; `package.json`
+`main`/`exports` con subpaths, wildcards, condiciones `import`/`require`/`node`/
+`default` y scoped packages funcionan tanto en ESM como en CommonJS. Falta
+`types`/`browser` y otras condiciones menos comunes, JSON modules y resultados
+estables de Test262 `language/module-code`.
 
 ## Problema
 
@@ -21,8 +24,10 @@ reconoce extensiones `.ts`; lo que falta es interpretar `package.json`
 - `tests/modules/` cubre `basic`, `cycle` y `reexport`; `tests/modules/run.sh`
   compara Lou contra Node.
 - Implementado: búsqueda en `node_modules`, extensiones `.ts`/`.mts`/`.cts` y
-  `index.ts`.
-- Pendiente: `package.json#main`/`exports`, scoped packages y subpaths.
+  `index.ts`, `package.json#main` y `exports` (string, mapa de subpaths,
+  wildcards, condiciones `import`/`require`/`node`/`default`) y scoped packages.
+- Tests: `tests/modules/package-exports` (ESM: exports, subpath, wildcard,
+  main legacy, scoped) y `tests/modules/package-exports-cjs` (require).
 
 ## Objetivo
 
@@ -83,8 +88,8 @@ ModuleRecord {
 - `import "./missing.js"` produce un error capturable con ruta. ✅
 - Test262 `language/module-code` seleccionados pasan. 🟡 (runner ya no los
   marca SKIP; faltan resultados estables).
-- Pendiente: bare specifiers con `package.json#main`/`exports`, subpaths y
-  condiciones.
+- Pendiente: condiciones adicionales (`types`, `browser`), JSON modules y
+  `exports` con patrones más complejos.
 
 ## Dependencias
 

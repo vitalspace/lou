@@ -61,6 +61,8 @@ pub const Parser = struct {
     pending_function_expression: bool = false,
     /// Strict-mode parser validation (used by direct eval).
     strict_mode: bool = false,
+    /// Outcome of the most recently parsed function body's directive prologue.
+    last_function_body_strict: bool = false,
     /// True when the primary just parsed was a grouped expression.
     last_primary_parenthesized: bool = false,
     /// Line of the most recently consumed token; used to enforce the
@@ -90,7 +92,7 @@ pub const Parser = struct {
     fn isPropertyName(tok_type: TokenType) bool {
         return switch (tok_type) {
             .Identifier => true,
-            .Const, .Var, .Let, .Null, .Undefined, .True, .False, .Fn, .Return, .If, .Else, .For, .While, .With, .Do, .In, .Of, .Break, .Continue, .Switch, .Case, .Default, .Match, .Import, .From, .As, .Export, .TypeOf, .Yield, .New, .Delete, .InstanceOf, .Void, .Try, .Catch, .Finally, .Throw, .Using, .Await, .Async, .Class, .Extends, .Super, .Static, .Get, .Set => true,
+            .Const, .Var, .Let, .Null, .Undefined, .True, .False, .Fn, .Return, .If, .Else, .For, .While, .With, .Debugger, .Do, .In, .Of, .Break, .Continue, .Switch, .Case, .Default, .Match, .Import, .From, .As, .Export, .TypeOf, .Yield, .New, .Delete, .InstanceOf, .Void, .Try, .Catch, .Finally, .Throw, .Using, .Await, .Async, .Class, .Extends, .Super, .Static, .Get, .Set => true,
             else => false,
         };
     }
@@ -127,11 +129,21 @@ pub const Parser = struct {
     }
 
     pub fn parseProgram(this: *Parser) ![]*ast.Node {
+        const saved_strict = this.strict_mode;
+        defer this.strict_mode = saved_strict;
         var statements = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 16);
         defer statements.deinit(this.allocator);
 
+        var in_prologue = true;
         while (this.current_token.type != .EOF) {
             const stmt = try this.parseStatement();
+            if (in_prologue) {
+                if (stmt.* == .StringLiteral) {
+                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) this.strict_mode = true;
+                } else {
+                    in_prologue = false;
+                }
+            }
             try statements.append(this.allocator, stmt);
             if (this.current_token.type == .Semicolon) {
                 this.nextToken();
@@ -150,6 +162,7 @@ pub const Parser = struct {
                 .For => break :stmt try this.parseForLoop(),
                 .While => break :stmt try this.parseWhileLoop(),
                 .With => break :stmt try this.parseWithStatement(),
+                .Debugger => break :stmt try this.parseDebuggerStatement(),
                 .Do => break :stmt try this.parseDoWhileLoop(),
                 .Switch => break :stmt try this.parseSwitchStatement(),
                 .If => break :stmt try this.parseIfStatement(),
@@ -208,6 +221,9 @@ pub const Parser = struct {
                         break :stmt node;
                     } else if (this.peek_token.type == .Assign) {
                         const name = this.current_token.literal;
+                        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+                            return error.InvalidAssignmentTarget;
+                        }
                         const assignment_line = this.current_token.line;
                         this.nextToken(); // consume identifier
                         this.nextToken(); // consume =
@@ -1047,6 +1063,9 @@ pub const Parser = struct {
             else => return error.ExpectedIdentifier,
         }
         const name = this.current_token.literal;
+        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+            return error.InvalidBindingName;
+        }
         this.nextToken(); // consume identifier
         var type_annotation: ?[]const u8 = null;
         var type_line: usize = 0;
@@ -1071,12 +1090,29 @@ pub const Parser = struct {
     }
 
     fn parseBlockStatement(this: *Parser) !*ast.Node {
+        return this.parseBlockBody(false);
+    }
+
+    /// Parses `{ ... }`. When `allow_directives` is set (function bodies) the
+    /// directive prologue can turn on strict mode for the rest of the block,
+    /// and the resulting mode is reported through `last_function_body_strict`.
+    fn parseBlockBody(this: *Parser, allow_directives: bool) !*ast.Node {
+        const saved_strict = this.strict_mode;
+        defer this.strict_mode = saved_strict;
         this.nextToken(); // consume '{'
         var statements = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 8);
         defer statements.deinit(this.allocator);
 
+        var in_prologue = allow_directives;
         while (this.current_token.type != .RBrace and this.current_token.type != .EOF) {
             const stmt = try this.parseStatement();
+            if (in_prologue) {
+                if (stmt.* == .StringLiteral) {
+                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) this.strict_mode = true;
+                } else {
+                    in_prologue = false;
+                }
+            }
             try statements.append(this.allocator, stmt);
             // Consume semicolon if present
             if (this.current_token.type == .Semicolon) {
@@ -1085,6 +1121,8 @@ pub const Parser = struct {
         }
 
         this.nextToken(); // consume '}'
+
+        if (allow_directives) this.last_function_body_strict = this.strict_mode;
 
         const node = try this.allocator.create(ast.Node);
         node.* = .{ .BlockStatement = .{
@@ -1107,6 +1145,10 @@ pub const Parser = struct {
                 next_precedence = @fromBackingInt(@intCast(@backingInt(next_precedence) - 1));
             }
             const right = try this.parsePrecedece(next_precedence);
+
+            if (@backingInt(ast.getTokenPrecedence(op)) == @backingInt(ast.Precedence.Assign) and this.isRestrictedStrictName(left)) {
+                return error.InvalidAssignmentTarget;
+            }
 
             const node = try this.allocator.create(ast.Node);
             node.* = .{ .BinaryExpression = .{
@@ -1425,6 +1467,7 @@ pub const Parser = struct {
                 // Handle pre-increment operator like ++i, ++obj.x, ++arr[0]
                 this.nextToken(); // consume '++'
                 const operand = try this.parsePrimary();
+                if (this.isRestrictedStrictName(operand)) return error.InvalidAssignmentTarget;
                 const node = try this.allocator.create(ast.Node);
                 node.* = .{ .UpdateExpression = .{
                     .operand = operand,
@@ -1476,6 +1519,7 @@ pub const Parser = struct {
                 // Handle pre-decrement operator like --i, --obj.x, --arr[0]
                 this.nextToken(); // consume '--'
                 const operand = try this.parsePrimary();
+                if (this.isRestrictedStrictName(operand)) return error.InvalidAssignmentTarget;
                 const node = try this.allocator.create(ast.Node);
                 node.* = .{ .UpdateExpression = .{
                     .operand = operand,
@@ -1534,6 +1578,9 @@ pub const Parser = struct {
                 // Handle delete operator: delete obj.prop
                 this.nextToken(); // consume 'delete'
                 const expr = try this.parsePrimary();
+                // `delete x` on an unqualified binding is a strict-mode
+                // SyntaxError (ES 13.5.1.1).
+                if (this.strict_mode and expr.* == .Identifier) return error.InvalidDeleteOperand;
                 const node = try this.allocator.create(ast.Node);
                 node.* = .{ .DeleteExpression = .{ .operand = expr } };
                 return node;
@@ -1612,6 +1659,7 @@ pub const Parser = struct {
         // between the operand and ++ makes it a prefix operator on the
         // next statement instead (ASI restriction, ES 12.4).
         if (this.current_token.type == .Increment and isValidLhs(base) and this.current_token.line == this.last_token_line) {
+            if (this.isRestrictedStrictName(base)) return error.InvalidAssignmentTarget;
             this.nextToken(); // consume ++
             const node = try this.allocator.create(ast.Node);
             node.* = .{ .UpdateExpression = .{
@@ -1624,6 +1672,7 @@ pub const Parser = struct {
 
         // Post-decrement: i--, obj.x--, arr[0]--
         if (this.current_token.type == .Decrement and isValidLhs(base) and this.current_token.line == this.last_token_line) {
+            if (this.isRestrictedStrictName(base)) return error.InvalidAssignmentTarget;
             this.nextToken(); // consume --
             const node = try this.allocator.create(ast.Node);
             node.* = .{ .UpdateExpression = .{
@@ -1635,6 +1684,14 @@ pub const Parser = struct {
         }
 
         return base;
+    }
+
+    /// `eval` and `arguments` may not be assigned to, updated, or used as
+    /// binding names in strict mode.
+    fn isRestrictedStrictName(this: *Parser, node: *ast.Node) bool {
+        if (!this.strict_mode or node.* != .Identifier) return false;
+        return std.mem.eql(u8, node.Identifier.name, "eval") or
+            std.mem.eql(u8, node.Identifier.name, "arguments");
     }
 
     fn isValidLhs(node: *const ast.Node) bool {
@@ -1659,6 +1716,18 @@ pub const Parser = struct {
     fn parseIntegerLiteral(this: *Parser) !*ast.Node {
         const node = try this.allocator.create(ast.Node);
         const literal = this.current_token.literal;
+        // Legacy octal (`010`) and non-octal decimal (`08`) literals are
+        // Annex B syntax: allowed in sloppy mode, rejected in strict mode.
+        if (literal.len > 1 and literal[0] == '0' and literal[1] >= '0' and literal[1] <= '9') {
+            if (this.strict_mode) return error.InvalidNumericLiteral;
+            const all_octal = for (literal[1..]) |c| {
+                if (c < '0' or c > '7') break false;
+            } else true;
+            const value = try std.fmt.parseInt(i64, literal, if (all_octal) 8 else 10);
+            node.* = .{ .IntegerLiteral = .{ .value = value } };
+            this.nextToken();
+            return node;
+        }
         // Detect base from prefix: 0x=hex, 0o=octal, 0b=binary, otherwise decimal
         const base: u8 = if (literal.len >= 2 and literal[0] == '0') switch (literal[1]) {
             'x', 'X' => 16,
@@ -2698,7 +2767,18 @@ pub const Parser = struct {
         return node;
     }
 
+    fn parseDebuggerStatement(this: *Parser) !*ast.Node {
+        // `debugger;` is a valid no-op statement. There is no real debugger in
+        // this runtime, so it parses to the same empty node as a lone `;`.
+        this.nextToken(); // consume 'debugger'
+        if (this.current_token.type == .Semicolon) this.nextToken();
+        const node = try this.allocator.create(ast.Node);
+        node.* = .{ .VoidLiteral = .{} };
+        return node;
+    }
+
     fn parseWithStatement(this: *Parser) !*ast.Node {
+        if (this.strict_mode) return error.InvalidWithInStrictMode;
         this.nextToken(); // consume 'with'
         if (this.current_token.type != .LParen) return error.ExpectedLParen;
         this.nextToken(); // consume '('
@@ -2882,7 +2962,8 @@ pub const Parser = struct {
         const line = this.current_token.line;
         this.nextToken(); // consume 'break'
         var label: ?[]const u8 = null;
-        if (this.current_token.type == .Identifier) {
+        // No LineTerminator is allowed between `break` and its label.
+        if (this.current_token.type == .Identifier and this.current_token.line == line) {
             label = this.current_token.literal;
             this.nextToken(); // consume label
         }
@@ -2895,7 +2976,8 @@ pub const Parser = struct {
         const line = this.current_token.line;
         this.nextToken(); // consume 'continue'
         var label: ?[]const u8 = null;
-        if (this.current_token.type == .Identifier) {
+        // No LineTerminator is allowed between `continue` and its label.
+        if (this.current_token.type == .Identifier and this.current_token.line == line) {
             label = this.current_token.literal;
             this.nextToken(); // consume label
         }
@@ -2936,6 +3018,11 @@ pub const Parser = struct {
                     this.nextToken(); // consume ')'
                 }
             }
+            if (catch_param) |cp| {
+                if (this.strict_mode and (std.mem.eql(u8, cp, "eval") or std.mem.eql(u8, cp, "arguments"))) {
+                    return error.InvalidCatchParameter;
+                }
+            }
             catch_body = try this.parseBlockStatement();
         }
 
@@ -2965,7 +3052,34 @@ pub const Parser = struct {
     fn parseFunctionBody(this: *Parser) !*ast.Node {
         this.function_depth += 1;
         defer this.function_depth -= 1;
-        return if (this.current_token.type == .LBrace) this.parseBlockStatement() else this.parseExpression();
+        if (this.current_token.type == .LBrace) return this.parseBlockBody(true);
+        this.last_function_body_strict = false;
+        return this.parseExpression();
+    }
+
+    /// Early errors that only apply to strict functions: restricted binding
+    /// names and duplicate parameter names.
+    fn validateStrictParameters(this: *Parser, name: []const u8, params: [][]const u8, rest_param: ?[]const u8) !void {
+        if (!(this.strict_mode or this.last_function_body_strict)) return;
+        if (name.len > 0 and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+            return error.InvalidFunctionName;
+        }
+        for (params, 0..) |param, i| {
+            if (std.mem.eql(u8, param, "eval") or std.mem.eql(u8, param, "arguments")) {
+                return error.InvalidParameterName;
+            }
+            for (params[i + 1 ..]) |other| {
+                if (std.mem.eql(u8, param, other)) return error.DuplicateParameterName;
+            }
+        }
+        if (rest_param) |rest| {
+            if (std.mem.eql(u8, rest, "eval") or std.mem.eql(u8, rest, "arguments")) {
+                return error.InvalidParameterName;
+            }
+            for (params) |param| {
+                if (std.mem.eql(u8, param, rest)) return error.DuplicateParameterName;
+            }
+        }
     }
 
     /// Parse parameter list for functions/arrows/generators.
@@ -3422,6 +3536,7 @@ pub const Parser = struct {
                 break :blk wrapped;
             }
         } else body;
+        try this.validateStrictParameters(name, params.names, params.rest_param);
 
         if (is_generator) {
             const node = try this.allocator.create(ast.Node);
@@ -3468,6 +3583,7 @@ pub const Parser = struct {
         this.nextToken(); // consume '=>'
 
         const body = try this.parseFunctionBody();
+        try this.validateStrictParameters("", params.names, params.rest_param);
         const final_body = if (params.destructured_preamble) |preamble| blk: {
             // Prepend destructured bindings to the function body
             if (body.* == .BlockStatement) {
@@ -4882,4 +4998,89 @@ test "plain for-of loops are not marked await" {
     const node = try parser.parseStatement();
     try std.testing.expect(node.* == .ForOfLoop);
     try std.testing.expect(!node.ForOfLoop.is_await);
+}
+
+test "debugger statement parses as a no-op" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("debugger; 1;");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const program = try parser.parseProgram();
+    try std.testing.expectEqual(@as(usize, 2), program.len);
+    try std.testing.expect(program[0].* == .VoidLiteral);
+    try std.testing.expect(program[1].* == .IntegerLiteral);
+}
+
+test "with is rejected in strict mode" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("\"use strict\"; with ({}) {}");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.InvalidWithInStrictMode, parser.parseProgram());
+}
+
+test "with is accepted in sloppy mode" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("with ({ x: 1 }) { x; }");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const program = try parser.parseProgram();
+    try std.testing.expectEqual(@as(usize, 1), program.len);
+    try std.testing.expect(program[0].* == .WithStatement);
+}
+
+test "duplicate parameters are rejected in strict functions" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("function f(a, a) { \"use strict\"; }");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.DuplicateParameterName, parser.parseProgram());
+}
+
+test "duplicate parameters are allowed in sloppy functions" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("function f(a, a) { return a; }");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const program = try parser.parseProgram();
+    try std.testing.expectEqual(@as(usize, 1), program.len);
+}
+
+test "delete of an identifier is rejected in strict mode" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("\"use strict\"; delete x;");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.InvalidDeleteOperand, parser.parseProgram());
+}
+
+test "legacy octal literals are rejected in strict mode" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("\"use strict\"; 010;");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    try std.testing.expectError(error.InvalidNumericLiteral, parser.parseProgram());
+}
+
+test "legacy octal literals parse as octal in sloppy mode" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("010; 08;");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const program = try parser.parseProgram();
+    try std.testing.expectEqual(@as(i64, 8), program[0].IntegerLiteral.value);
+    try std.testing.expectEqual(@as(i64, 8), program[1].IntegerLiteral.value);
+}
+
+test "break does not consume a label after a line terminator" {
+    const allocator = std.testing.allocator;
+    var lexer = Lexer.init("while (true) { break\nlabel; }");
+    var parser = try Parser.init(&lexer, allocator);
+    defer parser.deinit();
+    const program = try parser.parseProgram();
+    const loop = program[0].WhileLoop;
+    try std.testing.expect(loop.body.* == .BlockStatement);
+    const brk = loop.body.BlockStatement.statements[0];
+    try std.testing.expect(brk.* == .BreakStatement);
+    try std.testing.expect(brk.BreakStatement.label == null);
 }

@@ -21,7 +21,7 @@ const Types = @import("../../types/types.zig");
 /// All other `RegExp.prototype` slots are methods (registered as builtins in
 /// `regexp.zig` via `REGEXP_OBJECT.methods`), not properties.
 pub fn resolveProperty(prop_name: []const u8, regexp: *const Types.RegExpValue) ?Types.Value {
-    if (std.mem.eql(u8, prop_name, "source")) return .{ .string = regexp.pattern };
+    if (std.mem.eql(u8, prop_name, "source")) return .{ .string = regexp.source };
     if (std.mem.eql(u8, prop_name, "flags")) return .{ .string = regexp.flags_str };
     if (std.mem.eql(u8, prop_name, "global")) return .{ .boolean = regexp.global };
     if (std.mem.eql(u8, prop_name, "ignoreCase")) return .{ .boolean = regexp.ignore_case };

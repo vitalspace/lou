@@ -1,7 +1,7 @@
 # Object model, prototypes and Function
 
 ## status
-🟡 PARCIAL — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target`, `Symbol` y `arguments` listos; faltan métodos genéricos en los prototipos de typed arrays y `setPrototypeOf` sobre arrays/funciones.
+🟡 PARCIAL (2026-12-02) — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target`, `Symbol` y `arguments` listos; los métodos genéricos de typed arrays/ArrayBuffer/DataView ahora son first-class y `Object.setPrototypeOf` funciona sobre arrays/funciones. Falta sustituir el despacho `@@type` restante por métodos en prototypes.
 
 ## Problema
 
@@ -62,9 +62,18 @@ Implementado en esta etapa:
 
 Pendiente:
 
-- Métodos genéricos sobre prototipos de typed arrays (`Uint8Array.prototype.slice`, etc.).
-- `Object.setPrototypeOf` sobre arrays/funciones (hoy solo `js_object`).
 - Sustituir el despacho `@@type` restante por métodos en prototypes.
+
+Hecho el 2026-12-02:
+
+- Métodos genéricos sobre prototipos de typed arrays, `ArrayBuffer` y
+  `DataView` (`Uint8Array.prototype.slice.call(...)`, etc.). El objeto
+  `TypedArray` de métodos no estaba registrado entre los builtins, así que la
+  llamada se abortaba en silencio; además faltaban los stubs en
+  `ArrayBuffer.prototype`/`DataView.prototype`.
+- `Object.setPrototypeOf` sobre arrays y funciones verificado (ya funcionaba a
+  través de los extras/propiedades); fixtures `object-set-prototype` y
+  `typed-array-generic-methods`.
 
 ## Objetivo
 

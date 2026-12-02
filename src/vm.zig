@@ -13,6 +13,8 @@ const evaluateGeneratorNext = @import("evaluator.zig").evaluateGeneratorNext;
 const evaluateGeneratorReturn = @import("evaluator.zig").evaluateGeneratorReturn;
 const evaluateGeneratorThrow = @import("evaluator.zig").evaluateGeneratorThrow;
 const callFunctionValue = @import("evaluator.zig").callFunctionValue;
+const bodyHasUseStrict = @import("evaluator.zig").bodyHasUseStrict;
+const canPutProperty = @import("evaluator.zig").canPutProperty;
 const toPrimitiveForAddition = @import("evaluator.zig").toPrimitiveForAddition;
 const bindArgumentsObject = @import("evaluator.zig").bindArgumentsObject;
 const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
@@ -1849,6 +1851,7 @@ pub const VM = struct {
                 }
                 try bindRestParam(&func_env, rest_param, params, args);
                 try bindArgumentsObject(&func_env, params, rest_param, args.items);
+                try self.bindCallThis(&func_env, funcNode, body);
                 if (body.* == .BlockStatement) predeclareLexicals(&func_env, body.BlockStatement.statements);
                 var sub_vm = VM.init(&func_env);
                 sub_vm.compiled_chunks = self.compiled_chunks; // inherit parent's chunks
@@ -1890,6 +1893,7 @@ pub const VM = struct {
         }
         try bindRestParam(&func_env, rest_param, params, args);
         if (funcNode.* != .ArrowFunction) try bindArgumentsObject(&func_env, params, rest_param, args.items);
+        try self.bindCallThis(&func_env, funcNode, body);
         if (body.* == .BlockStatement) predeclareLexicals(&func_env, body.BlockStatement.statements);
         const r = evaluate(body, &func_env) catch |err| {
             if (func_env.throw_hit) {
@@ -1903,6 +1907,15 @@ pub const VM = struct {
             return;
         }
         self.push(r);
+    }
+
+    fn bindCallThis(self: *VM, func_env: *Environment, funcNode: *ast.Node, body: *ast.Node) !void {
+        if (funcNode.* == .ArrowFunction or funcNode.* == .GeneratorDeclaration) return;
+        const strict = self.env.isStrict() or bodyHasUseStrict(body);
+        const this_val: Value = if (strict)
+            .{ .void = {} }
+        else if (self.env.globalObject()) |g| .{ .js_object = g } else .{ .void = {} };
+        try func_env.set("this", this_val);
     }
 
     fn push(self: *VM, v: Value) void {
@@ -2760,9 +2773,28 @@ pub const VM = struct {
                                     }
                                     return err;
                                 };
+                            } else if (self.env.isStrict()) {
+                                _ = throwError(self.env, "TypeError", .{ .string = "Cannot set property which has only a getter" });
+                                if (try self.deliverBuiltinThrow()) continue;
                             }
                             self.push(val);
                         } else {
+                            if (!obj.js_object.extensible and obj.js_object.properties.get(p) == null) {
+                                if (self.env.isStrict()) {
+                                    _ = throwError(self.env, "TypeError", .{ .string = "Cannot add property to non-extensible object" });
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                }
+                                self.push(val);
+                                continue;
+                            }
+                            if (!canPutProperty(obj.js_object, p)) {
+                                if (self.env.isStrict()) {
+                                    _ = throwError(self.env, "TypeError", .{ .string = "Cannot assign to read only property" });
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                }
+                                self.push(val);
+                                continue;
+                            }
                             const attrs = obj.js_object.descriptorOf(p);
                             if (attrs.writable) obj.js_object.properties.put(p, val) catch {};
                             if (self.env.globalObject()) |g| {

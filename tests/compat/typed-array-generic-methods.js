@@ -1,0 +1,10 @@
+var a = new Uint8Array([1, 2, 3]);
+var slice = Uint8Array.prototype.slice;
+console.log(slice.call(a, 1).join(','), slice.apply(a, [0, 2]).join(','));
+console.log(Uint8Array.prototype.map.call(a, function (x) { return x + 1; }).join(','));
+console.log(Uint8Array.prototype.at.call(a, -1), Uint8Array.prototype.indexOf.call(a, 2));
+console.log(ArrayBuffer.prototype.slice.call(new ArrayBuffer(4), 1).byteLength);
+var dv = new DataView(new ArrayBuffer(2));
+console.log(DataView.prototype.getUint8.call(dv, 0));
+dv.setUint8(0, 255);
+console.log(DataView.prototype.getUint8.call(dv, 0));

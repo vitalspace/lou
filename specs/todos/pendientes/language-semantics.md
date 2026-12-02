@@ -1,8 +1,33 @@
 # Language semantics: strict mode, ASI, eval and edges
 
 ## status
-🟡 PARCIAL — strict mode, ASI y labels funcionan; quedan bordes de `eval`,
-`with`, regexp y semántica fina de declaraciones.
+🟢 CRITERIOS DE ACEPTACIÓN CUMPLIDOS (2026-12-02) — strict mode real en el
+parser, `with`/`debugger`, ASI restringido en `break`/`continue`, eval directo
+vs. indirecto con scope estricto aislado y bordes de RegExp (unicode, `source`,
+`split`). Queda pendiente correr Test262 completo (no hay checkout local) y
+pulir casos unicode avanzados del motor RegExp (word boundaries y case folding
+no-ASCII).
+
+## Implementado
+
+- `src/lexer.zig`: token `debugger`.
+- `src/parser.zig`: `debugger;` se parsea como no-op; prólogo de directivas
+  activa `strict_mode` en script y cuerpos de función; errores tempranos para
+  `with`, `delete x`, octales legacy, parámetros duplicados, `eval`/`arguments`
+  como binding, parámetro, `catch` o destino de asignación/update; ASI
+  restringido en `break`/`continue`.
+- `src/evaluator.zig` / `src/vm.zig`: `this` es `undefined` en funciones strict
+  (global en sloppy), incluidas llamadas simples; asignación a propiedades no
+  escribibles/no extensibles lanza `TypeError` en strict; eval estricto usa su
+  propio environment (los `var` no escapan).
+- `src/environment.zig`: los `RegExp` creados en scopes internos sobreviven a
+  la desaparición del scope.
+- `src/types/runtime.zig` y `src/builtins/regex/`: `source` escapado,
+  `.`/clases/literales unicode por code point y `String.prototype.split` con
+  capturas y casos de cadena vacía.
+- Tests: `tests/compat/{strict-mode,strict-assign,asi,eval-scope,with-sem,
+  regexp-unicode-edges,regexp-split}.{js,lou}` y casos unitarios en
+  `src/lexer.zig`/`src/parser.zig`.
 
 ## Problema
 

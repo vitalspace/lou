@@ -6,6 +6,8 @@ const Instruction = compiler.Instruction;
 const Opcode = compiler.Opcode;
 
 const SAVE_SLOTS: u32 = 64;
+/// A decoded input code point and the number of bytes it occupies.
+const Decoded = struct { cp: u21, len: u32 };
 /// Marks a capture slot that has not been written. Zero cannot be used because
 /// a group can legitimately match an empty string at input position 0.
 const SAVE_UNSET: u32 = std.math.maxInt(u32);
@@ -170,55 +172,54 @@ pub const Vm = struct {
                 .char => {
                     const cp = inst.operand1;
                     if (thread.input_pos >= input.len) return .failed;
-                    const ch = input[thread.input_pos];
                     const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
-                    if (charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) {
+                    if (flags.unicode or flags.unicode_sets) {
+                        const d = decodeAt(input, thread.input_pos);
+                        const matches = if (ignore_case and cp <= 127 and d.cp <= 127)
+                            std.ascii.toLower(@as(u8, @intCast(d.cp))) == std.ascii.toLower(@as(u8, @intCast(cp)))
+                        else
+                            d.cp == cp;
+                        if (!matches) return .failed;
+                        pc += 1;
+                        thread.input_pos += d.len;
+                    } else {
+                        const ch = input[thread.input_pos];
+                        if (!charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) return .failed;
                         pc += 1;
                         thread.input_pos += 1;
-                    } else {
-                        return .failed;
                     }
                 },
                 .any => {
                     if (thread.input_pos >= input.len) return .failed;
-                    const ch = input[thread.input_pos];
-                    if (ch == '\n' or ch == '\r') {
-                        if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) return .failed;
+                    if (flags.unicode or flags.unicode_sets) {
+                        const d = decodeAt(input, thread.input_pos);
+                        if (isLineTerminator(d.cp) and !effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) return .failed;
+                        pc += 1;
+                        thread.input_pos += d.len;
+                    } else {
+                        const ch = input[thread.input_pos];
+                        if (ch == '\n' or ch == '\r') {
+                            if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) return .failed;
+                        }
+                        pc += 1;
+                        thread.input_pos += 1;
                     }
-                    pc += 1;
-                    thread.input_pos += 1;
                 },
                 .class => {
                     if (thread.input_pos >= input.len) return .failed;
                     const class_idx = inst.operand1;
                     if (class_idx >= self.program.class_data.items.len) return .failed;
                     const class_info = self.program.class_data.items[class_idx];
-                    const ch = input[thread.input_pos];
                     const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
-                    var in_class = false;
-                    for (class_info.ranges) |r| {
-                        if (ignore_case) {
-                            const lower_ch = std.ascii.toLower(ch);
-                            const lower_start = std.ascii.toLower(@as(u8, @intCast(r.start)));
-                            const lower_end = std.ascii.toLower(@as(u8, @intCast(r.end)));
-                            if (lower_ch >= lower_start and lower_ch <= lower_end) {
-                                in_class = true;
-                                break;
-                            }
-                        } else {
-                            if (ch >= r.start and ch <= r.end) {
-                                in_class = true;
-                                break;
-                            }
-                        }
-                    }
+                    const d: Decoded = if (flags.unicode or flags.unicode_sets)
+                        decodeAt(input, thread.input_pos)
+                    else
+                        .{ .cp = @as(u21, input[thread.input_pos]), .len = 1 };
+                    var in_class = classContains(class_info, d.cp, ignore_case);
                     if (class_info.negated) in_class = !in_class;
-                    if (in_class) {
-                        pc += 1;
-                        thread.input_pos += 1;
-                    } else {
-                        return .failed;
-                    }
+                    if (!in_class) return .failed;
+                    pc += 1;
+                    thread.input_pos += d.len;
                 },
                 .jmp => {
                     if (inst.operand1 <= pc) {
@@ -407,55 +408,54 @@ pub const Vm = struct {
                     .char => {
                         const cp = inst.operand1;
                         if (thread.input_pos >= input.len) break;
-                        const ch = input[thread.input_pos];
                         const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
-                        if (charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) {
+                        if (flags.unicode or flags.unicode_sets) {
+                            const d = decodeAt(input, thread.input_pos);
+                            const matches = if (ignore_case and cp <= 127 and d.cp <= 127)
+                                std.ascii.toLower(@as(u8, @intCast(d.cp))) == std.ascii.toLower(@as(u8, @intCast(cp)))
+                            else
+                                d.cp == cp;
+                            if (!matches) break;
+                            pc += 1;
+                            thread.input_pos += d.len;
+                        } else {
+                            const ch = input[thread.input_pos];
+                            if (!charsEqual(ch, @as(u21, @intCast(cp)), ignore_case)) break;
                             pc += 1;
                             thread.input_pos += 1;
-                        } else {
-                            break;
                         }
                     },
                     .any => {
                         if (thread.input_pos >= input.len) break;
-                        const ch = input[thread.input_pos];
-                        if (ch == '\n' or ch == '\r') {
-                            if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) break;
+                        if (flags.unicode or flags.unicode_sets) {
+                            const d = decodeAt(input, thread.input_pos);
+                            if (isLineTerminator(d.cp) and !effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) break;
+                            pc += 1;
+                            thread.input_pos += d.len;
+                        } else {
+                            const ch = input[thread.input_pos];
+                            if (ch == '\n' or ch == '\r') {
+                                if (!effectiveFlag(flags.dot_all, inst.operand2, INLINE_S_ON, INLINE_S_OFF)) break;
+                            }
+                            pc += 1;
+                            thread.input_pos += 1;
                         }
-                        pc += 1;
-                        thread.input_pos += 1;
                     },
                     .class => {
                         if (thread.input_pos >= input.len) break;
                         const class_idx = inst.operand1;
                         if (class_idx >= self.program.class_data.items.len) break;
                         const class_info = self.program.class_data.items[class_idx];
-                        const ch = input[thread.input_pos];
                         const ignore_case = effectiveFlag(flags.ignore_case, inst.operand2, INLINE_I_ON, INLINE_I_OFF);
-                        var in_class = false;
-                        for (class_info.ranges) |r| {
-                            if (ignore_case) {
-                                const lower_ch = std.ascii.toLower(ch);
-                                const lower_start = std.ascii.toLower(@as(u8, @intCast(r.start)));
-                                const lower_end = std.ascii.toLower(@as(u8, @intCast(r.end)));
-                                if (lower_ch >= lower_start and lower_ch <= lower_end) {
-                                    in_class = true;
-                                    break;
-                                }
-                            } else {
-                                if (ch >= r.start and ch <= r.end) {
-                                    in_class = true;
-                                    break;
-                                }
-                            }
-                        }
+                        const d: Decoded = if (flags.unicode or flags.unicode_sets)
+                            decodeAt(input, thread.input_pos)
+                        else
+                            .{ .cp = @as(u21, input[thread.input_pos]), .len = 1 };
+                        var in_class = classContains(class_info, d.cp, ignore_case);
                         if (class_info.negated) in_class = !in_class;
-                        if (in_class) {
-                            pc += 1;
-                            thread.input_pos += 1;
-                        } else {
-                            break;
-                        }
+                        if (!in_class) break;
+                        pc += 1;
+                        thread.input_pos += d.len;
                     },
                     .jmp => {
                         if (inst.operand1 <= pc) {
@@ -601,6 +601,33 @@ pub const Vm = struct {
             .named = named,
             .indices = indices,
         };
+    }
+
+    fn decodeAt(input: []const u8, pos: u32) Decoded {
+        const b = input[pos];
+        const len = std.unicode.utf8ByteSequenceLength(b) catch 1;
+        if (len <= 1 or pos + len > input.len) return .{ .cp = b, .len = 1 };
+        const cp = std.unicode.utf8Decode(input[pos..][0..len]) catch return .{ .cp = b, .len = 1 };
+        return .{ .cp = cp, .len = len };
+    }
+
+    fn isLineTerminator(cp: u21) bool {
+        return cp == '\n' or cp == '\r' or cp == 0x2028 or cp == 0x2029;
+    }
+
+    fn classContains(class_info: compiler.Program.ClassInfo, cp: u21, ignore_case: bool) bool {
+        for (class_info.ranges) |r| {
+            if (ignore_case) {
+                if (cp <= 127 and r.start <= 127 and r.end <= 127) {
+                    const lower = std.ascii.toLower(@as(u8, @intCast(cp)));
+                    if (lower >= std.ascii.toLower(@as(u8, @intCast(r.start))) and
+                        lower <= std.ascii.toLower(@as(u8, @intCast(r.end)))) return true;
+                    continue;
+                }
+            }
+            if (cp >= r.start and cp <= r.end) return true;
+        }
+        return false;
     }
 
     fn isWordChar(ch: u8) bool {

@@ -180,18 +180,24 @@ pub fn findMatch(input: []const u8, start: usize, regexp: *Types.RegExpValue) ?s
 }
 
 pub fn execMatchAt(input: []const u8, start: usize, regexp: *Types.RegExpValue) ?ExecResult {
+    return execAt(input, start, regexp, false);
+}
+
+/// Runs `regexp` at exactly `start` when `anchored` is set (used by split,
+/// whose SplitMatcher is sticky), otherwise searches forward.
+fn execAt(input: []const u8, start: usize, regexp: *Types.RegExpValue, anchored: bool) ?ExecResult {
     var re = getOrCompile(regexp) catch return null;
 
     var state = RegexEngine.ExecState{};
     state.last_index = @as(u32, @intCast(start));
     const flags = RegexEngine.Flags{
-        .global = true,
+        .global = !anchored,
         .ignore_case = regexp.ignore_case,
         .multiline = regexp.multiline,
         .dot_all = regexp.dot_all,
         .unicode = regexp.unicode,
         .unicode_sets = regexp.unicode_sets,
-        .sticky = regexp.sticky,
+        .sticky = anchored or regexp.sticky,
         .has_indices = regexp.has_indices,
     };
     const vm_flags = vmFlagsFrom(flags);
@@ -297,7 +303,7 @@ fn flagsString(re: *Types.RegExpValue) []const u8 {
 /// Get a RegExp property value (source, flags, global, lastIndex, etc.)
 pub fn getProperty(regexp: *Types.RegExpValue, prop: []const u8) Types.Value {
     if (std.mem.eql(u8, prop, "source")) {
-        return .{ .string = regexp.pattern };
+        return .{ .string = regexp.source };
     }
     if (std.mem.eql(u8, prop, "flags")) {
         return .{ .string = flagsString(regexp) };
@@ -346,14 +352,14 @@ pub fn setProperty(regexp: *Types.RegExpValue, prop: []const u8, val: Types.Valu
     return error.InvalidAssignment;
 }
 
-/// RegExp.prototype.toString() — returns "/pattern/flags"
+/// RegExp.prototype.toString() — returns "/source/flags"
 pub fn toString(regexp: *Types.RegExpValue, allocator: std.mem.Allocator, env: *Environment) Types.Value {
-    const total = 1 + regexp.pattern.len + 1 + regexp.flags.len;
-    const buf = allocator.alloc(u8, total) catch return .{ .string = regexp.pattern };
+    const total = 1 + regexp.source.len + 1 + regexp.flags.len;
+    const buf = allocator.alloc(u8, total) catch return .{ .string = regexp.source };
     buf[0] = '/';
-    @memcpy(buf[1..][0..regexp.pattern.len], regexp.pattern);
-    buf[1 + regexp.pattern.len] = '/';
-    @memcpy(buf[2 + regexp.pattern.len ..], regexp.flags);
+    @memcpy(buf[1..][0..regexp.source.len], regexp.source);
+    buf[1 + regexp.source.len] = '/';
+    @memcpy(buf[2 + regexp.source.len ..], regexp.flags);
     env.owned_strings.append(allocator, buf) catch {};
     return .{ .string = buf };
 }
@@ -847,35 +853,75 @@ pub fn RegExpSplit(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
         return .{ .value = .{ .array = arr } };
     }
 
-    var start: usize = 0;
-    while (start <= input.len) {
-        if (limit) |lim| { if (arr.elements.items.len >= lim) break; }
-        const match = findMatch(input, start, re) orelse break;
-        if (match.len == 0) {
-            // Zero-width match: emit the segment including one byte and
-            // advance so the loop always makes progress.
-            if (match.idx >= input.len) break;
-            const segment = input[start .. match.idx + 1];
-            const owned = env.allocator.dupe(u8, segment) catch return .{ .value = .{ .array = arr } };
-            env.owned_strings.append(env.allocator, owned) catch {};
-            arr.elements.append(env.allocator, .{ .string = owned }) catch {};
-            start = match.idx + 1;
+    // ES 22.2.6.14 step 11: on an empty string, a matching separator yields
+    // an empty array; a non-matching one yields [""].
+    if (input.len == 0) {
+        if (execAt(input, 0, re, false)) |match0| {
+            var m = match0;
+            m.deinit(env.allocator);
+            return .{ .value = .{ .array = arr } };
+        }
+        if (limit == null or limit.? > 0) _ = appendSplitPart(env, arr, "");
+        return .{ .value = .{ .array = arr } };
+    }
+
+    var p: usize = 0;
+    var q: usize = 0;
+    while (q < input.len) {
+        var match = execAt(input, q, re, true) orelse {
+            q += 1;
+            continue;
+        };
+        defer match.deinit(env.allocator);
+        const e = @min(q + match.len, input.len);
+        if (e == p) {
+            // Empty match at the current split position: advance the search.
+            q += 1;
             continue;
         }
-        const segment = input[start..match.idx];
-        const owned = env.allocator.dupe(u8, segment) catch return .{ .value = .{ .array = arr } };
-        env.owned_strings.append(env.allocator, owned) catch {};
-        arr.elements.append(env.allocator, .{ .string = owned }) catch {};
-        start = match.idx + match.len;
+        // Segment before the match.
+        if (limit) |lim| {
+            if (arr.elements.items.len >= lim) break;
+        }
+        if (!appendSplitPart(env, arr, input[p..q])) return .{ .value = .{ .array = arr } };
+        // Capturing groups are inserted after the segment (ES 22.1.3.23).
+        var limit_hit = false;
+        for (match.captures) |cap| {
+            if (limit) |lim| {
+                if (arr.elements.items.len >= lim) {
+                    limit_hit = true;
+                    break;
+                }
+            }
+            if (cap.matched) {
+                if (!appendSplitPart(env, arr, input[cap.idx .. cap.idx + cap.len])) {
+                    return .{ .value = .{ .array = arr } };
+                }
+            } else {
+                arr.elements.append(env.allocator, .{ .void = {} }) catch {};
+            }
+        }
+        if (limit_hit) return .{ .value = .{ .array = arr } };
+        p = e;
+        q = p;
     }
-    if (limit == null or arr.elements.items.len < limit.?) {
-        const segment = input[start..];
-        const owned = env.allocator.dupe(u8, segment) catch return .{ .value = .{ .array = arr } };
-        env.owned_strings.append(env.allocator, owned) catch {};
-        arr.elements.append(env.allocator, .{ .string = owned }) catch {};
+    if (input.len != 0) {
+        if (limit == null or arr.elements.items.len < limit.?) {
+            _ = appendSplitPart(env, arr, input[p..]);
+        }
     }
 
     return .{ .value = .{ .array = arr } };
+}
+
+fn appendSplitPart(env: *Types.Environment, arr: *Ast.ArrayObject, s: []const u8) bool {
+    const owned = env.allocator.dupe(u8, s) catch return false;
+    env.owned_strings.append(env.allocator, owned) catch {
+        env.allocator.free(owned);
+        return false;
+    };
+    arr.elements.append(env.allocator, .{ .string = owned }) catch return false;
+    return true;
 }
 
 /// RegExp.prototype[@@matchAll](string) — returns an iterator over all matches

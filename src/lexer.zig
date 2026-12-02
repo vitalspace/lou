@@ -83,6 +83,7 @@ pub const TokenType = enum {
     For,
     While,
     With,
+    Debugger,
     Do,
     In,
     Of,
@@ -965,6 +966,7 @@ fn getKeywordType(literal: []const u8) TokenType {
         .{ "for", .For },
         .{ "while", .While },
         .{ "with", .With },
+        .{ "debugger", .Debugger },
         .{ "do", .Do },
         .{ "in", .In },
         .{ "of", .Of },
@@ -2434,4 +2436,12 @@ test "numeric separators: leading-dot float" {
         try std.testing.expectEqual(exp.type, tok.type);
         try std.testing.expectEqualSlices(u8, exp.literal, tok.literal);
     }
+}
+
+test "debugger is a keyword token" {
+    var lexer = Lexer.init("debugger;");
+    const tok = lexer.nextToken();
+    try std.testing.expectEqual(TokenType.Debugger, tok.type);
+    try std.testing.expectEqualSlices(u8, "debugger", tok.literal);
+    try std.testing.expectEqual(TokenType.Semicolon, lexer.nextToken().type);
 }

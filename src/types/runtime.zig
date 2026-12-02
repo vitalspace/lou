@@ -392,9 +392,56 @@ pub fn symbolPropertyName(allocator: std.mem.Allocator, description: []const u8)
     return full;
 }
 
+/// Builds the `RegExp.prototype.source` string: the pattern with `/` and
+/// line terminators escaped, or `(?:)` for the empty pattern (ES 22.2.6.13).
+fn escapeRegExpSource(allocator: std.mem.Allocator, pattern: []const u8) ![]const u8 {
+    if (pattern.len == 0) return allocator.dupe(u8, "(?:)");
+    var out = try std.ArrayList(u8).initCapacity(allocator, pattern.len);
+    errdefer out.deinit(allocator);
+    var i: usize = 0;
+    while (i < pattern.len) {
+        const c = pattern[i];
+        switch (c) {
+            '/' => {
+                // Only add a backslash when the slash is not already escaped.
+                var backslashes: usize = 0;
+                var j = i;
+                while (j > 0 and pattern[j - 1] == '\\') : (j -= 1) backslashes += 1;
+                if (backslashes % 2 == 0) try out.append(allocator, '\\');
+                try out.append(allocator, '/');
+                i += 1;
+            },
+            '\n' => {
+                try out.appendSlice(allocator, "\\n");
+                i += 1;
+            },
+            '\r' => {
+                try out.appendSlice(allocator, "\\r");
+                i += 1;
+            },
+            0xE2 => {
+                if (i + 2 < pattern.len and pattern[i + 1] == 0x80 and (pattern[i + 2] == 0xA8 or pattern[i + 2] == 0xA9)) {
+                    try out.appendSlice(allocator, if (pattern[i + 2] == 0xA8) "\\u2028" else "\\u2029");
+                    i += 3;
+                } else {
+                    try out.append(allocator, c);
+                    i += 1;
+                }
+            },
+            else => {
+                try out.append(allocator, c);
+                i += 1;
+            },
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 pub const RegExpValue = struct {
     allocator: std.mem.Allocator,
     pattern: []const u8,
+    /// Escaped `RegExp.prototype.source` form of `pattern`.
+    source: []const u8,
     flags: []const u8,
     global: bool,
     ignore_case: bool,
@@ -413,8 +460,11 @@ pub const RegExpValue = struct {
 
     pub fn init(allocator: std.mem.Allocator, pattern: []const u8, flags_str: []const u8) !*RegExpValue {
         const obj = try allocator.create(RegExpValue);
+        errdefer allocator.destroy(obj);
         const pattern_dup = try allocator.dupe(u8, pattern);
         errdefer allocator.free(pattern_dup);
+        const source = try escapeRegExpSource(allocator, pattern);
+        errdefer allocator.free(source);
         var canonical: [8]u8 = undefined;
         var canonical_len: usize = 0;
         const canonical_flags = [_]struct { ch: u8 }{
@@ -431,6 +481,7 @@ pub const RegExpValue = struct {
         obj.* = .{
             .allocator = allocator,
             .pattern = pattern_dup,
+            .source = source,
             .flags = flags_dup,
             .global = std.mem.indexOfScalar(u8, flags_str, 'g') != null,
             .ignore_case = std.mem.indexOfScalar(u8, flags_str, 'i') != null,
@@ -449,6 +500,7 @@ pub const RegExpValue = struct {
 
     pub fn deinit(this: *RegExpValue) void {
         this.allocator.free(this.pattern);
+        this.allocator.free(this.source);
         this.allocator.free(this.flags);
         if (this.cached) |c| {
             if (this.cached_deinit) |cleanup| {

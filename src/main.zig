@@ -240,6 +240,20 @@ pub fn main(init: std.process.Init) !void {
         proto.prototype = typed_array_proto;
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &typed_array_methods);
     }
+    if (env_.getBuiltinPrototype("ArrayBuffer")) |proto| {
+        const methods = [_][]const u8{"slice"};
+        try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);
+    }
+    if (env_.getBuiltinPrototype("SharedArrayBuffer")) |proto| {
+        const methods = [_][]const u8{"slice"};
+        try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);
+    }
+    if (env_.getBuiltinPrototype("DataView")) |proto| {
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(allocator);
+        for (typedarrayMod.DATAVIEW_METHODS_OBJECT.methods) |m| try names.append(allocator, m.name);
+        try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "DataViewPrototype", names.items);
+    }
     defer env_.deinit();
 
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -295,9 +309,13 @@ pub fn main(init: std.process.Init) !void {
     try env_.builtins.put("require.resolve", @import("evaluator.zig").requireResolveFn);
     try @import("evaluator.zig").installRequire(&env_);
 
-    // Script-level strict mode directive.
-    if (program.len > 0 and program[0].* == .StringLiteral and std.mem.eql(u8, program[0].StringLiteral.value, "use strict")) {
-        env_.strict = true;
+    // Script-level strict mode directive (directive prologue).
+    for (program) |stmt| {
+        if (stmt.* != .StringLiteral) break;
+        if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) {
+            env_.strict = true;
+            break;
+        }
     }
 
     // Reserve top-level lexical bindings and instantiate `var`/function

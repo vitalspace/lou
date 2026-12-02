@@ -971,8 +971,14 @@ pub const Environment = struct {
             }
         }
         self.bigints.deinit(self.allocator);
-        for (self.regexp_objects.items) |r| {
-            r.deinit();
+        if (self.outer) |outer| {
+            for (self.regexp_objects.items) |r| {
+                outer.regexp_objects.append(outer.allocator, r) catch {};
+            }
+        } else {
+            for (self.regexp_objects.items) |r| {
+                r.deinit();
+            }
         }
         self.regexp_objects.deinit(self.allocator);
         if (self.regexp_cache) |cache| {
