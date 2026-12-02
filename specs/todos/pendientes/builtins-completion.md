@@ -43,6 +43,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Symbol.for`, `Symbol.keyFor`, registro global, símbolos well-known y
   `Symbol.prototype.toString/valueOf` (fixture `symbols`).
 - ✅ `Promise.try`.
+- ✅ `RegExp.escape` (ES2025), con escapes hex para el primer carácter alfanumérico, sintaxis, `/` y whitespace.
 - `Number.prototype.toLocaleString` (puede delegar en `Intl.NumberFormat`).
 
 ### B. Colecciones

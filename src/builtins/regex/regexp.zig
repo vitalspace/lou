@@ -967,6 +967,71 @@ pub fn RegExpMatchAll(args: []Types.Value, env: *Types.Environment) Types.Builti
     return .{ .value = .{ .iterator = iter } };
 }
 
+fn isRegExpEscapeSpace(cp: u21) bool {
+    return switch (cp) {
+        ' ', '\t', '\n', 0x0B, 0x0C, '\r',
+        0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => true,
+        else => false,
+    };
+}
+
+/// `RegExp.escape(string)` (ES2025): makes a string safe to embed in a
+/// RegExp pattern.
+fn RegExpEscape(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .string) {
+        _ = errorMod.throwError(env, "TypeError", .{ .string = "input argument must be a string" });
+        return .{ .value = .{ .void = {} } };
+    }
+    const input = args[0].string;
+    const allocator = env.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    var first = true;
+    var i: usize = 0;
+    while (i < input.len) {
+        const len = std.unicode.utf8ByteSequenceLength(input[i]) catch 1;
+        const cp: u21 = if (len > 1 and i + len <= input.len)
+            std.unicode.utf8Decode(input[i..][0..len]) catch input[i]
+        else
+            input[i];
+        var buf: [8]u8 = undefined;
+        switch (cp) {
+            '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => {
+                out.append(allocator, '\\') catch {};
+                out.append(allocator, @intCast(cp)) catch {};
+            },
+            '\n' => out.appendSlice(allocator, "\\n") catch {},
+            '\r' => out.appendSlice(allocator, "\\r") catch {},
+            '\t' => out.appendSlice(allocator, "\\t") catch {},
+            0x0B => out.appendSlice(allocator, "\\v") catch {},
+            0x0C => out.appendSlice(allocator, "\\f") catch {},
+            else => {
+                const ascii: u8 = if (cp < 128) @intCast(cp) else 0;
+                if (first and cp < 128 and std.ascii.isAlphanumeric(ascii)) {
+                    out.appendSlice(allocator, std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{cp}) catch "") catch {};
+                } else if (cp < 128 and (std.ascii.isAlphanumeric(ascii) or ascii == '_')) {
+                    out.append(allocator, ascii) catch {};
+                } else if (isRegExpEscapeSpace(cp)) {
+                    if (cp <= 0xFF) {
+                        out.appendSlice(allocator, std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{cp}) catch "") catch {};
+                    } else {
+                        out.appendSlice(allocator, std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{cp}) catch "") catch {};
+                    }
+                } else if (cp < 128) {
+                    out.appendSlice(allocator, std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{cp}) catch "") catch {};
+                } else {
+                    out.appendSlice(allocator, input[i .. i + len]) catch {};
+                }
+            },
+        }
+        first = false;
+        i += len;
+    }
+    const owned = out.toOwnedSlice(allocator) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(allocator, owned) catch {};
+    return .{ .value = .{ .string = owned } };
+}
+
 const REGEXP_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "test", .func = RegExpTest },
     .{ .name = "exec", .func = RegExpExec },
@@ -981,6 +1046,9 @@ const REGEXP_METHODS = [_]Types.BuiltinMethod{
 pub const REGEXP_OBJECT = Types.BuiltinObjectImpl{
     .name = "RegExp",
     .methods = &REGEXP_METHODS,
+    .statics = &[_]Types.BuiltinMethod{
+        .{ .name = "escape", .func = RegExpEscape },
+    },
 };
 
 const testing = std.testing;
