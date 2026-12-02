@@ -66,6 +66,17 @@ pub const ModuleCacheEntry = struct {
     }
 };
 
+pub const CjsStatus = enum { loading, loaded };
+
+/// One CommonJS module record. The cache owns the canonical filename key and
+/// the record; `module` is owned by the root object list like every other
+/// runtime object.
+pub const CjsRecord = struct {
+    filename: []const u8,
+    module: *ast.ObjectValue,
+    status: CjsStatus = .loading,
+};
+
 pub const Environment = struct {
     allocator: std.mem.Allocator,
     io: ?std.Io,
@@ -232,6 +243,12 @@ pub const Environment = struct {
     module_contents: std.ArrayList([]const u8),
     module_arenas: std.ArrayList(*std.heap.ArenaAllocator),
     module_cache: std.StringHashMap(ModuleCacheEntry),
+    /// Root-only: CommonJS module registry, separate from the ESM cache.
+    cjs_cache: std.StringHashMap(*CjsRecord),
+    /// Root-only: the object exposed as `require.cache`.
+    cjs_cache_view: ?*ast.ObjectValue = null,
+    /// Root-only: memoized Node builtin namespace objects (`require("fs")`).
+    node_module_cache: std.StringHashMap(ast.Value),
     /// Heap-allocated ClosureValue objects created by the per-iteration
     /// closure-capture logic. Each ClosureValue wraps an AST function node
     /// together with its captured environment. Tracked here so they are
@@ -329,6 +346,8 @@ pub const Environment = struct {
             .module_contents = try std.ArrayList([]const u8).initCapacity(allocator, 0),
             .module_arenas = try std.ArrayList(*std.heap.ArenaAllocator).initCapacity(allocator, 0),
             .module_cache = std.StringHashMap(ModuleCacheEntry).init(allocator),
+            .cjs_cache = std.StringHashMap(*CjsRecord).init(allocator),
+            .node_module_cache = std.StringHashMap(ast.Value).init(allocator),
         };
 
         return env;
@@ -428,6 +447,10 @@ pub const Environment = struct {
         while (cit.next()) |entry| {
             heap.constants.put(entry.key_ptr.*, {}) catch {};
         }
+        // A captured module scope must keep resolving relative requires from
+        // the module's directory, not from the caller's cwd.
+        heap.module_path = self.module_path;
+        heap.module_dir = self.module_dir;
         return heap;
     }
 
@@ -558,6 +581,8 @@ pub const Environment = struct {
             .module_contents = try std.ArrayList([]const u8).initCapacity(allocator, 0),
             .module_arenas = try std.ArrayList(*std.heap.ArenaAllocator).initCapacity(allocator, 0),
             .module_cache = std.StringHashMap(ModuleCacheEntry).init(allocator),
+            .cjs_cache = std.StringHashMap(*CjsRecord).init(allocator),
+            .node_module_cache = std.StringHashMap(ast.Value).init(allocator),
         };
         return env;
     }
@@ -1012,6 +1037,14 @@ pub const Environment = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.module_cache.deinit();
+
+        var cjs_it = self.cjs_cache.iterator();
+        while (cjs_it.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            self.allocator.destroy(entry.value_ptr.*);
+        }
+        self.cjs_cache.deinit();
+        self.node_module_cache.deinit();
     }
 
     pub fn markBuiltinPropertyDeleted(self: *Environment, builtin_name: []const u8, property: []const u8) !void {

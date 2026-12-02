@@ -2,9 +2,10 @@
 
 ## status
 
-📝 CONTRATO — todavía no implementado. Esta spec define el primer corte
-ejecutable de `require`, `path`, `fs`, `os` y `events` para que un script Node
-común corra sin cambios. No reemplaza el roadmap de `node-platform-apis.md`;
+🟡 PARCIAL — `path` y `require`/CommonJS implementados. Faltan `fs`, `os`,
+`events` y la resolución de paquetes con `exports`. Esta spec define el primer
+corte ejecutable de `require`, `path`, `fs`, `os` y `events` para que un script
+Node común corra sin cambios. No reemplaza el roadmap de `node-platform-apis.md`;
 lo hace verificable.
 
 ## Objetivo
@@ -46,6 +47,22 @@ sandbox de filesystem.
   `initWithIo`; el evaluador ya sabe parsear y ejecutar statements en un
   `Environment` hijo (`loadModule`).
 - Suite actual: 144 fixtures compat, 1.197 tests Zig.
+
+## Estado de implementación
+
+- ✅ `path` POSIX (`join`, `resolve`, `normalize`, `dirname`, `basename`,
+  `extname`, `parse`, `format`, `relative`, `isAbsolute`, `sep`, `delimiter`,
+  `posix`).
+- ✅ `require` CommonJS para `.js`, `.cjs` y `.json`, cache, ciclos,
+  `module.exports` reasignable, `__filename`, `__dirname`,
+  `require.resolve`, `require.cache` (incluido `delete`) y búsqueda en
+  `node_modules` con `package.json#main`, paquetes con scope y subrutas.
+- ✅ Errores `MODULE_NOT_FOUND`, `ERR_REQUIRE_ESM`,
+  `ERR_INVALID_ARG_TYPE` y `ERR_UNKNOWN_FILE_EXTENSION` con `.code`.
+- ✅ Builtins mínimos por `require`: `path`, `process` y `buffer`; `fs`, `os` y
+  `events` existen como namespaces vacíos hasta la etapa 3.
+- ⏳ `fs` sync, `os`, `events` y `package.json#exports`.
+- Tests de integración: `tests/node/run.sh`.
 
 ## Decisiones de alcance
 

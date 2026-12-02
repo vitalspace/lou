@@ -286,6 +286,9 @@ pub fn main(init: std.process.Init) !void {
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });
     try platform.installGlobals(&env_, argv.items, init.environ_map);
+    try env_.builtins.put("require", @import("evaluator.zig").requireFn);
+    try env_.builtins.put("require.resolve", @import("evaluator.zig").requireResolveFn);
+    try @import("evaluator.zig").installRequire(&env_);
 
     // Script-level strict mode directive.
     if (program.len > 0 and program[0].* == .StringLiteral and std.mem.eql(u8, program[0].StringLiteral.value, "use strict")) {

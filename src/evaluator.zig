@@ -17,6 +17,8 @@ const dateMethods = @import("./builtins/date/methods.zig");
 const symbolMod = @import("./builtins/symbol.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
 const builtinProperties = @import("./builtins/properties.zig");
+const jsonMod = @import("./builtins/json/parse.zig");
+const CjsRecord = env_mod.CjsRecord;
 
 pub const Environment = env_mod.Environment;
 
@@ -917,6 +919,450 @@ pub fn loadModule(env: *Environment, specifier: []const u8) anyerror![]const u8 
     }
     entry.status = .evaluated;
     return cache_key;
+}
+
+const CjsResolution = union(enum) {
+    builtin: []const u8,
+    file: []u8,
+};
+
+const PackageInfo = struct {
+    main: ?[]u8 = null,
+    type_module: bool = false,
+};
+
+fn cjsPathKind(env: *Environment, path: []const u8) ?std.Io.File.Kind {
+    const io = env.io orelse return null;
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    return stat.kind;
+}
+
+fn readFileMaybe(env: *Environment, path: []const u8) ?[]u8 {
+    const io = env.io orelse return null;
+    return std.Io.Dir.cwd().readFileAlloc(io, path, env.allocator, std.Io.Limit.limited(10 * 1024 * 1024)) catch null;
+}
+
+fn readPackageInfo(env: *Environment, dir: []const u8) !?PackageInfo {
+    const allocator = env.allocator;
+    const package_path = try std.fs.path.resolve(allocator, &.{ dir, "package.json" });
+    defer allocator.free(package_path);
+    const content = readFileMaybe(env, package_path) orelse return null;
+    defer allocator.free(content);
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, content, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    var info = PackageInfo{};
+    if (parsed.value.object.get("main")) |main| {
+        if (main == .string and main.string.len > 0) info.main = try allocator.dupe(u8, main.string);
+    }
+    if (parsed.value.object.get("type")) |kind| {
+        if (kind == .string and std.mem.eql(u8, kind.string, "module")) info.type_module = true;
+    }
+    return info;
+}
+
+fn packageTypeIsModule(env: *Environment, filename: []const u8) !bool {
+    var dir = std.fs.path.dirname(filename) orelse return false;
+    while (true) {
+        if (try readPackageInfo(env, dir)) |info| {
+            const mod = info.type_module;
+            if (info.main) |main| env.allocator.free(main);
+            return mod;
+        }
+        const parent = std.fs.path.dirname(dir) orelse return false;
+        if (std.mem.eql(u8, parent, dir)) return false;
+        dir = parent;
+    }
+}
+
+fn canonicalCjsPath(env: *Environment, path: []const u8) ![]u8 {
+    return std.fs.path.resolve(env.allocator, &.{path});
+}
+
+fn resolveCjsPathDepth(env: *Environment, path: []const u8, depth: u32) anyerror!?[]u8 {
+    if (depth > 8) return error.ModuleNotFound;
+    const allocator = env.allocator;
+    if (cjsPathKind(env, path)) |kind| {
+        switch (kind) {
+            .file => {
+                const ext = std.fs.path.extension(path);
+                if (std.mem.eql(u8, ext, ".mjs")) return error.RequireEsm;
+                if (std.mem.eql(u8, ext, ".node")) return error.UnknownFileExtension;
+                return try canonicalCjsPath(env, path);
+            },
+            .directory => {
+                if (try readPackageInfo(env, path)) |info| {
+                    if (info.main) |main| {
+                        defer allocator.free(main);
+                        const main_path = try std.fs.path.resolve(allocator, &.{ path, main });
+                        defer allocator.free(main_path);
+                        if (try resolveCjsPathDepth(env, main_path, depth + 1)) |resolved| return resolved;
+                    }
+                }
+                for ([_][]const u8{ "index.js", "index.json", "index.cjs" }) |index| {
+                    const candidate = try std.fs.path.resolve(allocator, &.{ path, index });
+                    defer allocator.free(candidate);
+                    if (cjsPathKind(env, candidate) == .file) return try canonicalCjsPath(env, candidate);
+                }
+            },
+            else => {},
+        }
+    }
+    for ([_][]const u8{ ".js", ".json", ".cjs" }) |ext| {
+        const candidate = try std.fmt.allocPrint(allocator, "{s}{s}", .{ path, ext });
+        defer allocator.free(candidate);
+        if (cjsPathKind(env, candidate) == .file) return try canonicalCjsPath(env, candidate);
+    }
+    return null;
+}
+
+fn resolveCjsPath(env: *Environment, path: []const u8) !?[]u8 {
+    return resolveCjsPathDepth(env, path, 0);
+}
+
+fn isNodeBuiltin(name: []const u8) bool {
+    return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "fs") or
+        std.mem.eql(u8, name, "os") or std.mem.eql(u8, name, "events") or
+        std.mem.eql(u8, name, "buffer") or std.mem.eql(u8, name, "process");
+}
+
+fn callerModuleEnvironment(env: *Environment) *Environment {
+    var cur: ?*Environment = env;
+    while (cur) |e| {
+        if (e.module_path != null or e.module_dir != null) return e;
+        cur = e.outer;
+    }
+    return env.root();
+}
+
+fn resolveBareCjs(env: *Environment, specifier: []const u8) anyerror!?[]u8 {
+    const allocator = env.allocator;
+    var name_end = std.mem.indexOfScalar(u8, specifier, '/') orelse specifier.len;
+    if (specifier.len > 0 and specifier[0] == '@') {
+        const rest = specifier[1..];
+        const first = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+        const after = rest[first + 1 ..];
+        if (std.mem.indexOfScalar(u8, after, '/')) |second| {
+            name_end = 1 + first + 1 + second;
+        } else {
+            name_end = specifier.len;
+        }
+    }
+    const package_name = specifier[0..name_end];
+    const subpath = if (name_end < specifier.len) specifier[name_end + 1 ..] else "";
+
+    const base = callerModuleEnvironment(env).module_dir orelse ".";
+    const base_abs = try std.fs.path.resolve(allocator, &.{base});
+    defer allocator.free(base_abs);
+    var dir: []const u8 = base_abs;
+    while (true) {
+        const package_dir = try std.fs.path.resolve(allocator, &.{ dir, "node_modules", package_name });
+        defer allocator.free(package_dir);
+        const target = if (subpath.len > 0)
+            try std.fs.path.resolve(allocator, &.{ package_dir, subpath })
+        else
+            try allocator.dupe(u8, package_dir);
+        defer allocator.free(target);
+        if (try resolveCjsPath(env, target)) |resolved| return resolved;
+        const parent = std.fs.path.dirname(dir) orelse return null;
+        if (std.mem.eql(u8, parent, dir)) return null;
+        dir = parent;
+    }
+}
+
+fn resolveCjsSpecifier(env: *Environment, specifier: []const u8) anyerror!CjsResolution {
+    const stripped = if (std.mem.startsWith(u8, specifier, "node:")) specifier[5..] else specifier;
+    if (isNodeBuiltin(stripped)) return .{ .builtin = stripped };
+    if (std.fs.path.isAbsolute(stripped)) {
+        if (try resolveCjsPath(env, stripped)) |resolved| return .{ .file = resolved };
+        return error.ModuleNotFound;
+    }
+    const relative = std.mem.eql(u8, stripped, ".") or std.mem.eql(u8, stripped, "..") or
+        std.mem.startsWith(u8, stripped, "./") or std.mem.startsWith(u8, stripped, "../");
+    if (relative) {
+        const base = callerModuleEnvironment(env).module_dir orelse ".";
+        const joined = try std.fs.path.resolve(env.allocator, &.{ base, stripped });
+        defer env.allocator.free(joined);
+        if (try resolveCjsPath(env, joined)) |resolved| return .{ .file = resolved };
+        return error.ModuleNotFound;
+    }
+    if (try resolveBareCjs(env, stripped)) |resolved| return .{ .file = resolved };
+    return error.ModuleNotFound;
+}
+
+fn cjsExports(record: *CjsRecord) ast.Value {
+    return record.module.properties.get("exports") orelse .{ .void = {} };
+}
+
+fn makeCjsArray(env: *Environment) !ast.Value {
+    const arr = try ast.ArrayObject.init(env.allocator);
+    try env.root().arrays.append(env.root().allocator, arr);
+    return .{ .array = arr };
+}
+
+fn makeCjsModule(env: *Environment, filename: []const u8, exports_value: ast.Value) !*ast.ObjectValue {
+    const allocator = env.allocator;
+    const module_obj = try ast.ObjectValue.initWithProto(allocator, env.objectPrototype());
+    try env.root().objects.append(allocator, module_obj);
+    try module_obj.properties.put("exports", exports_value);
+    try module_obj.properties.put("id", .{ .string = filename });
+    try module_obj.properties.put("filename", .{ .string = filename });
+    try module_obj.properties.put("loaded", .{ .boolean = false });
+    try module_obj.properties.put("children", try makeCjsArray(env));
+    try module_obj.properties.put("paths", try makeCjsArray(env));
+    return module_obj;
+}
+
+fn cacheCjsRecord(root: *Environment, record: *CjsRecord) !void {
+    try root.cjs_cache.put(record.filename, record);
+    if (root.cjs_cache_view) |view| {
+        try view.properties.put(record.filename, .{ .js_object = record.module });
+    }
+}
+
+pub fn removeCjsCacheEntry(root: *Environment, filename: []const u8, allow_loading: bool) bool {
+    const record = root.cjs_cache.get(filename) orelse return true;
+    if (!allow_loading and record.status == .loading) return false;
+    const removed = root.cjs_cache.fetchRemove(filename) orelse return true;
+    if (root.cjs_cache_view) |view| _ = view.properties.remove(removed.key);
+    // A module env (and any closure it exported) still points at this key for
+    // `__filename`/`module_path`; keep it alive until the root is torn down.
+    root.owned_strings.append(root.allocator, removed.key) catch {};
+    root.allocator.destroy(removed.value);
+    return true;
+}
+
+fn installCjsRecord(env: *Environment, filename: []u8, exports_value: ast.Value, loaded: bool) !*CjsRecord {
+    const root = env.root();
+    const module_obj = try makeCjsModule(env, filename, exports_value);
+    const record = try root.allocator.create(CjsRecord);
+    record.* = .{ .filename = filename, .module = module_obj, .status = if (loaded) .loaded else .loading };
+    cacheCjsRecord(root, record) catch |err| {
+        root.allocator.destroy(record);
+        return err;
+    };
+    if (loaded) try module_obj.properties.put("loaded", .{ .boolean = true });
+    return record;
+}
+
+fn loadCjsJson(env: *Environment, filename: []const u8, content: []const u8) anyerror!ast.Value {
+    const allocator = env.allocator;
+    const root = env.root();
+    const parsed = jsonMod.Parse(&[_]ast.Value{.{ .string = content }}, root);
+    if (root.throw_hit) {
+        if (env != root) {
+            env.throw_hit = true;
+            env.throw_value = root.throw_value;
+            root.throw_hit = false;
+            root.throw_value = .{ .void = {} };
+        }
+        return error.Thrown;
+    }
+    const value = switch (parsed) {
+        .value => |v| v,
+        .void => ast.Value{ .void = {} },
+    };
+    const cache_key = try allocator.dupe(u8, filename);
+    _ = installCjsRecord(env, cache_key, value, true) catch |err| {
+        allocator.free(cache_key);
+        return err;
+    };
+    return value;
+}
+
+fn loadCjsFile(env: *Environment, filename: []const u8) anyerror!ast.Value {
+    const allocator = env.allocator;
+    const root = env.root();
+    if (root.cjs_cache.get(filename)) |record| return cjsExports(record);
+    const io = env.io orelse return error.NoIo;
+    const ext = std.fs.path.extension(filename);
+    if (std.mem.eql(u8, ext, ".mjs")) return error.RequireEsm;
+    if (!std.mem.eql(u8, ext, ".json") and !std.mem.eql(u8, ext, ".cjs") and try packageTypeIsModule(env, filename)) {
+        return error.RequireEsm;
+    }
+    const content = std.Io.Dir.cwd().readFileAlloc(io, filename, allocator, std.Io.Limit.limited(10 * 1024 * 1024)) catch return error.ModuleNotFound;
+    var content_stored = false;
+    errdefer if (!content_stored) allocator.free(content);
+    if (std.mem.eql(u8, ext, ".json")) {
+        defer allocator.free(content);
+        return try loadCjsJson(env, filename, content);
+    }
+
+    const LexerT = @import("lexer.zig").Lexer;
+    const ParserT = @import("parser.zig").Parser;
+    var lexer = LexerT.init(content);
+    var parser = ParserT.init(&lexer, allocator) catch return error.SyntaxError;
+    var parser_stored = false;
+    errdefer if (!parser_stored) parser.deinit();
+    const statements = parser.parseProgram() catch return error.SyntaxError;
+    try root.module_contents.append(allocator, content);
+    content_stored = true;
+    try root.module_arenas.append(allocator, parser.arena);
+    parser_stored = true;
+
+    const cache_key = try allocator.dupe(u8, filename);
+    var key_stored = false;
+    errdefer if (!key_stored) allocator.free(cache_key);
+    const exports_obj = try ast.ObjectValue.initWithProto(allocator, env.objectPrototype());
+    try root.objects.append(allocator, exports_obj);
+    const record = try installCjsRecord(env, cache_key, .{ .js_object = exports_obj }, false);
+    key_stored = true;
+
+    const module_env = try allocator.create(Environment);
+    module_env.* = try Environment.initWithIo(allocator, root, io);
+    module_env.module_path = cache_key;
+    module_env.module_dir = std.fs.path.dirname(cache_key) orelse ".";
+    try root.module_envs.append(root.allocator, module_env);
+    try module_env.values.put("module", .{ .js_object = record.module });
+    try module_env.values.put("exports", .{ .js_object = exports_obj });
+    try module_env.values.put("__filename", .{ .string = cache_key });
+    try module_env.values.put("__dirname", .{ .string = module_env.module_dir.? });
+    try module_env.values.put("this", .{ .js_object = exports_obj });
+
+    for (statements) |stmt| {
+        _ = evaluate(stmt, module_env) catch |err| {
+            if (module_env.throw_hit and env != module_env) {
+                env.throw_hit = true;
+                env.throw_value = module_env.throw_value;
+                module_env.throw_hit = false;
+                module_env.throw_value = .{ .void = {} };
+            }
+            _ = removeCjsCacheEntry(root, cache_key, true);
+            return err;
+        };
+        if (module_env.throw_hit) {
+            if (env != module_env) {
+                env.throw_hit = true;
+                env.throw_value = module_env.throw_value;
+                module_env.throw_hit = false;
+                module_env.throw_value = .{ .void = {} };
+            }
+            _ = removeCjsCacheEntry(root, cache_key, true);
+            return error.Thrown;
+        }
+    }
+    record.status = .loaded;
+    try record.module.properties.put("loaded", .{ .boolean = true });
+    return cjsExports(record);
+}
+
+fn getNodeBuiltin(env: *Environment, name: []const u8) !?ast.Value {
+    const root = env.root();
+    if (std.mem.eql(u8, name, "path")) {
+        const obj = env.getBuiltinObject("path") orelse return null;
+        return .{ .object = @ptrCast(@alignCast(obj)) };
+    }
+    if (std.mem.eql(u8, name, "process")) {
+        return env.get("process");
+    }
+    if (root.node_module_cache.get(name)) |cached| return cached;
+    const obj = try ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype());
+    try root.objects.append(root.allocator, obj);
+    if (std.mem.eql(u8, name, "buffer")) {
+        if (env.get("Buffer")) |buffer_ctor| try obj.properties.put("Buffer", buffer_ctor);
+        try obj.properties.put("kMaxLength", .{ .integer = 4294967296 });
+    }
+    const value = ast.Value{ .js_object = obj };
+    try root.node_module_cache.put(name, value);
+    return value;
+}
+
+fn requireError(env: *Environment, code: []const u8, message: []const u8, with_stack: bool) builtinsTypes.BuiltinResult {
+    _ = throwError(env, "Error", .{ .string = message });
+    if (env.throw_value == .js_object) {
+        const obj = env.throw_value.js_object;
+        obj.properties.put("code", .{ .string = code }) catch {};
+        if (with_stack) {
+            const caller = callerModuleEnvironment(env);
+            if (caller.module_path) |filename| {
+                const arr = ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+                env.root().arrays.append(env.root().allocator, arr) catch {};
+                arr.elements.append(env.allocator, .{ .string = filename }) catch {};
+                obj.properties.put("requireStack", .{ .array = arr }) catch {};
+            }
+        }
+    }
+    return .{ .value = .{ .void = {} } };
+}
+
+pub fn requireFn(args: []const ast.Value, env: *Environment) builtinsTypes.BuiltinResult {
+    if (args.len < 1 or args[0] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "The \"id\" argument must be of type string" });
+        if (env.throw_value == .js_object) env.throw_value.js_object.properties.put("code", .{ .string = "ERR_INVALID_ARG_TYPE" }) catch {};
+        return .{ .value = .{ .void = {} } };
+    }
+    const specifier = args[0].string;
+    const resolved = resolveCjsSpecifier(env, specifier) catch |err| {
+        if (err == error.RequireEsm) {
+            const message = std.fmt.allocPrint(env.allocator, "require() of ES Module {s} from {s} not supported", .{ specifier, callerModuleEnvironment(env).module_path orelse "<entry>" }) catch "require() of ES Module is not supported";
+            if (message.ptr != specifier.ptr) env.owned_strings.append(env.allocator, message) catch {};
+            return requireError(env, "ERR_REQUIRE_ESM", message, false);
+        }
+        if (err == error.UnknownFileExtension) return requireError(env, "ERR_UNKNOWN_FILE_EXTENSION", "Unknown file extension", false);
+        const message = std.fmt.allocPrint(env.allocator, "Cannot find module '{s}'", .{specifier}) catch "Cannot find module";
+        env.owned_strings.append(env.allocator, message) catch {};
+        return requireError(env, "MODULE_NOT_FOUND", message, true);
+    };
+    switch (resolved) {
+        .builtin => |name| {
+            if (getNodeBuiltin(env, name) catch null) |value| return .{ .value = value };
+            return requireError(env, "MODULE_NOT_FOUND", "Cannot find module", true);
+        },
+        .file => |filename| {
+            defer env.allocator.free(filename);
+            const value = loadCjsFile(env, filename) catch |err| switch (err) {
+                error.Thrown => return .{ .value = .{ .void = {} } },
+                error.RequireEsm => return requireError(env, "ERR_REQUIRE_ESM", "require() of ES Module is not supported", false),
+                error.UnknownFileExtension => return requireError(env, "ERR_UNKNOWN_FILE_EXTENSION", "Unknown file extension", false),
+                error.SyntaxError => {
+                    _ = throwError(env, "SyntaxError", .{ .string = "Unexpected token in CommonJS module" });
+                    return .{ .value = .{ .void = {} } };
+                },
+                else => return requireError(env, "MODULE_NOT_FOUND", "Cannot find module", true),
+            };
+            return .{ .value = value };
+        },
+    }
+}
+
+pub fn requireResolveFn(args: []const ast.Value, env: *Environment) builtinsTypes.BuiltinResult {
+    if (args.len < 1 or args[0] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "The \"id\" argument must be of type string" });
+        if (env.throw_value == .js_object) env.throw_value.js_object.properties.put("code", .{ .string = "ERR_INVALID_ARG_TYPE" }) catch {};
+        return .{ .value = .{ .void = {} } };
+    }
+    const specifier = args[0].string;
+    const resolved = resolveCjsSpecifier(env, specifier) catch |err| {
+        if (err == error.RequireEsm) return requireError(env, "ERR_REQUIRE_ESM", "require() of ES Module is not supported", false);
+        if (err == error.UnknownFileExtension) return requireError(env, "ERR_UNKNOWN_FILE_EXTENSION", "Unknown file extension", false);
+        const message = std.fmt.allocPrint(env.allocator, "Cannot find module '{s}'", .{specifier}) catch "Cannot find module";
+        env.owned_strings.append(env.allocator, message) catch {};
+        return requireError(env, "MODULE_NOT_FOUND", message, true);
+    };
+    return switch (resolved) {
+        .builtin => |name| .{ .value = .{ .string = name } },
+        .file => |filename| blk: {
+            const owned = env.allocator.dupe(u8, filename) catch break :blk .{ .value = .{ .void = {} } };
+            env.allocator.free(filename);
+            env.owned_strings.append(env.allocator, owned) catch {};
+            break :blk .{ .value = .{ .string = owned } };
+        },
+    };
+}
+
+pub fn installRequire(env: *Environment) !void {
+    const root = env.root();
+    if (root.cjs_cache_view != null) return;
+    const view = try ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype());
+    try root.objects.append(root.allocator, view);
+    root.cjs_cache_view = view;
+    const require_stub = try createBuiltinFunctionStub(root, "require");
+    try require_stub.js_object.properties.put("resolve", try createBuiltinFunctionStub(root, "require.resolve"));
+    try require_stub.js_object.properties.put("cache", .{ .js_object = view });
+    try require_stub.js_object.properties.put("main", .{ .void = {} });
+    try root.values.put("require", require_stub);
+    try root.constants.put("require", {});
+    if (root.global_this) |global| try global.properties.put("require", require_stub);
 }
 
 pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
@@ -4011,6 +4457,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         return .{ .boolean = try proxyDelete(env, obj_val, m.property) };
                     }
                     if (obj_val == .js_object) {
+                        if (env.root().cjs_cache_view == obj_val.js_object) {
+                            return .{ .boolean = removeCjsCacheEntry(env.root(), m.property, false) };
+                        }
                         if (!obj_val.js_object.properties.contains(m.property)) return .{ .boolean = true };
                         if (!obj_val.js_object.descriptorOf(m.property).configurable) {
                             if (env.isStrict()) {
@@ -4077,6 +4526,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     if (obj_val == .js_object) {
                         const key = try ocKeyString(idx_val, env);
+                        if (env.root().cjs_cache_view == obj_val.js_object) {
+                            return .{ .boolean = removeCjsCacheEntry(env.root(), key, false) };
+                        }
                         if (!obj_val.js_object.properties.contains(key)) return .{ .boolean = true };
                         if (!obj_val.js_object.descriptorOf(key).configurable) return .{ .boolean = false };
                         _ = obj_val.js_object.properties.remove(key);

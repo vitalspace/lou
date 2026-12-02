@@ -1,0 +1,7 @@
+Error MODULE_NOT_FOUND true
+TypeError ERR_INVALID_ARG_TYPE
+ERR_REQUIRE_ESM
+ERR_REQUIRE_ESM
+boom
+boom
+true
