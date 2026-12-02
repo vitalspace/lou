@@ -48,6 +48,7 @@ const FunctionConstructorFn = @import("./function.zig").FunctionConstructor;
 const ObjectConstructorFn = @import("./object/constructor.zig").ObjectConstructor;
 const eventLoop = @import("../event_loop.zig");
 const platform = @import("../platform.zig");
+const eventEmitter = @import("./events.zig");
 
 fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -144,6 +145,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "process.stdout.write", .func = platform.StdoutWrite },
     .{ .name = "process.stderr.write", .func = platform.StderrWrite },
     .{ .name = "Buffer", .func = platform.BufferConstructor },
+    .{ .name = "EventEmitter", .func = eventEmitter.EventEmitterConstructor },
     .{ .name = "Buffer.from", .func = platform.BufferFrom },
     .{ .name = "Buffer.alloc", .func = platform.BufferAlloc },
     .{ .name = "Buffer.allocUnsafe", .func = platform.BufferAllocUnsafe },

@@ -1,0 +1,28 @@
+const { EventEmitter } = require("events");
+const ee = new EventEmitter();
+const a = function (value) { console.log("a", value, this === ee); };
+const b = function (value) { console.log("b", value); };
+ee.on("x", a);
+ee.once("x", b);
+console.log(ee.listenerCount("x"), ee.listeners("x").length, ee.listeners("x")[1] === b);
+console.log(ee.rawListeners("x").length, ee.rawListeners("x")[1].listener === b);
+console.log(ee.emit("x", 1), ee.listenerCount("x"));
+console.log(ee.emit("x", 2), ee.listenerCount("x"));
+ee.off("x", a);
+console.log(ee.listenerCount("x"));
+const c = function () {};
+ee.on("y", c);
+ee.on("y", c);
+console.log(ee.listenerCount("y"), ee.listenerCount("y", c));
+ee.removeListener("y", c);
+console.log(ee.listenerCount("y"));
+ee.removeAllListeners("y");
+console.log(ee.listenerCount("y"), ee.eventNames().sort().join(","));
+const err = new Error("boom");
+try { ee.emit("error", err); } catch (caught) { console.log("caught", caught === err, caught.message); }
+const ee2 = new EventEmitter();
+ee2.setMaxListeners(3);
+console.log(ee2.getMaxListeners());
+console.log(EventEmitter.defaultMaxListeners);
+EventEmitter.defaultMaxListeners = 25;
+console.log(EventEmitter.defaultMaxListeners, new EventEmitter().getMaxListeners());

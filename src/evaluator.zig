@@ -18,6 +18,7 @@ const symbolMod = @import("./builtins/symbol.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
 const builtinProperties = @import("./builtins/properties.zig");
 const jsonMod = @import("./builtins/json/parse.zig");
+const eventEmitterMod = @import("./builtins/events.zig");
 const CjsRecord = env_mod.CjsRecord;
 
 pub const Environment = env_mod.Environment;
@@ -1255,6 +1256,19 @@ fn getNodeBuiltin(env: *Environment, name: []const u8) !?ast.Value {
     if (std.mem.eql(u8, name, "process")) {
         return env.get("process");
     }
+    if (std.mem.eql(u8, name, "fs") or std.mem.eql(u8, name, "os")) {
+        const obj = env.getBuiltinObject(name) orelse return null;
+        return .{ .object = @ptrCast(@alignCast(obj)) };
+    }
+    if (std.mem.eql(u8, name, "events")) {
+        if (root.node_module_cache.get(name)) |cached| return cached;
+        const obj = try ast.ObjectValue.initWithProto(root.allocator, root.objectPrototype());
+        try root.objects.append(root.allocator, obj);
+        try obj.properties.put("EventEmitter", .{ .object = @ptrCast(&eventEmitterMod.EVENT_EMITTER_OBJECT) });
+        const value = ast.Value{ .js_object = obj };
+        try root.node_module_cache.put(name, value);
+        return value;
+    }
     if (root.node_module_cache.get(name)) |cached| return cached;
     const obj = try ast.ObjectValue.initWithProto(env.allocator, env.objectPrototype());
     try root.objects.append(root.allocator, obj);
@@ -1795,6 +1809,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
             if (object_val == .object) {
+                if (eventEmitterMod.setStaticProperty(env, object_val, p.key, val)) return val;
                 const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(object_val.object));
                 const readonly = impl.getProperty(p.key) != null or
                     std.mem.eql(u8, p.key, "length") or
@@ -2003,6 +2018,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     if (obj_val == .object) {
                         const val = try evaluate(b.right, env);
+                        if (eventEmitterMod.setStaticProperty(env, obj_val, b.left.MemberAccess.property, val)) return val;
                         const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj_val.object));
                         const readonly = impl.getProperty(b.left.MemberAccess.property) != null or
                             std.mem.eql(u8, b.left.MemberAccess.property, "length") or
@@ -5035,6 +5051,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     defer class_args.deinit(env.allocator);
                     return try constructClass(env, callee_val, class_args.items);
                 }
+                if (callee_val == .object) {
+                    const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(callee_val.object));
+                    const ctor = impl.getMethod("constructor") orelse {
+                        _ = throwError(env, "TypeError", .{ .string = "not a constructor" });
+                        return error.Thrown;
+                    };
+                    var ctor_args = try evaluateArgs(ne.arguments, env);
+                    defer ctor_args.deinit(env.allocator);
+                    const result = ctor(ctor_args.items, env);
+                    if (env.throw_hit) return error.Thrown;
+                    return switch (result) {
+                        .value => |val| val,
+                        .void => .{ .void = {} },
+                    };
+                }
             }
 
             const has_spread_args = blk: {
@@ -5283,7 +5314,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 defer expanded.deinit(env.allocator);
                 return try callFunctionValue(callee_val, expanded.items, env, direct_this);
             }
-            if (callee_val == .js_object) {
+            if (callee_val == .js_object or callee_val == .object) {
                 var expanded = try evaluateArgs(dc.arguments, env);
                 defer expanded.deinit(env.allocator);
                 return try callFunctionValue(callee_val, expanded.items, env, direct_this);
@@ -5514,6 +5545,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (bObjPtr.getStaticMethod(m.property) != null) {
                     return try createBuiltinMethodStub(env, bObjPtr.name, m.property);
                 }
+                if (eventEmitterMod.staticProperty(env, value, m.property)) |prop_val| return prop_val;
                 if (bObjPtr.getProperty(m.property)) |prop_val| return prop_val;
                 return .{ .void = {} };
             } else {
@@ -8410,6 +8442,7 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
                 if (env.functionPrototype()) |proto| return .{ .js_object = proto };
             }
         }
+        if (eventEmitterMod.staticProperty(env, value, property)) |prop_val| return prop_val;
         if (bObjPtr.getProperty(property)) |prop_val| return prop_val;
         return .{ .void = {} };
     }

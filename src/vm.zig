@@ -23,6 +23,7 @@ const coercion = @import("coercion.zig");
 const regexpMod = @import("./builtins/regex/regexp.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
 const symbolMod = @import("./builtins/symbol.zig");
+const eventEmitterMod = @import("./builtins/events.zig");
 
 pub const Op = enum(u8) {
     constant,
@@ -2391,6 +2392,8 @@ pub const VM = struct {
                             self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
                         } else if (bObjPtr.getStaticMethod(key) != null) {
                             self.push(try self.createBuiltinMethodStub(bObjPtr.name, key));
+                        } else if (eventEmitterMod.staticProperty(self.env, .{ .object = arr.object }, key)) |prop_val| {
+                            self.push(prop_val);
                         } else if (bObjPtr.getProperty(key)) |prop_val| {
                             self.push(prop_val);
                         } else {
@@ -2688,6 +2691,8 @@ pub const VM = struct {
                         } else if (bObjPtr.getStaticMethod(p) != null) {
                             const stub = try self.createBuiltinMethodStub(bObjPtr.name, p);
                             self.push(stub);
+                        } else if (eventEmitterMod.staticProperty(self.env, .{ .object = obj.object }, p)) |prop_val| {
+                            self.push(prop_val);
                         } else if (bObjPtr.getProperty(p)) |prop_val| {
                             self.push(prop_val);
                         } else {
@@ -2740,6 +2745,9 @@ pub const VM = struct {
                             obj.array.extras = extras;
                         }
                         obj.array.extras.?.properties.put(p, val) catch {};
+                        self.push(val);
+                    } else if (obj == .object) {
+                        _ = eventEmitterMod.setStaticProperty(self.env, obj, p, val);
                         self.push(val);
                     } else if (obj == .js_object) {
                         if (self.findAccessorValue(obj.js_object, p)) |acc| {
@@ -2800,6 +2808,14 @@ pub const VM = struct {
                             self.push(r);
                         } else if (val == .closure) {
                             try self.callClosureValue(val, args);
+                        } else if (val == .object) {
+                            const r = callFunctionValue(val, args.items, self.env, null) catch {
+                                if (try self.deliverBuiltinThrow()) continue;
+                                self.push(.{ .void = {} });
+                                continue;
+                            };
+                            if (try self.deliverBuiltinThrow()) continue;
+                            self.push(r);
                         } else if (val == .js_object and blk: {
                             const native = val.js_object.properties.get("@@native") orelse break :blk false;
                             break :blk native == .string and std.mem.eql(u8, native.string, "BuiltinFunction");
@@ -3071,7 +3087,14 @@ pub const VM = struct {
                                         const r = try dispatchObjectProtoMethod(stub_name, obj, args.items, self.env);
                                         self.push(r);
                                     } else if (runtime.isCallable(prop_val)) {
-                                        const r = try callFunctionValue(prop_val, args.items, self.env, obj);
+                                        const r = callFunctionValue(prop_val, args.items, self.env, obj) catch |err| {
+                                            if (self.env.throw_hit) {
+                                                if (try self.deliverBuiltinThrow()) continue;
+                                                return error.Thrown;
+                                            }
+                                            return err;
+                                        };
+                                        if (try self.deliverBuiltinThrow()) continue;
                                         self.push(r);
                                     } else {
                                         try self.throwTypeError(m);

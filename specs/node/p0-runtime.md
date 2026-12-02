@@ -2,11 +2,12 @@
 
 ## status
 
-🟡 PARCIAL — `path` y `require`/CommonJS implementados. Faltan `fs`, `os`,
-`events` y la resolución de paquetes con `exports`. Esta spec define el primer
-corte ejecutable de `require`, `path`, `fs`, `os` y `events` para que un script
-Node común corra sin cambios. No reemplaza el roadmap de `node-platform-apis.md`;
-lo hace verificable.
+✅ COMPLETO (P0) — `path`, `require`/CommonJS, `fs`, `os` y `events`
+implementados y cubiertos por `tests/node/`. La resolución condicional de
+`package.json#exports` queda fuera de P0 (P1). Esta spec define el primer corte
+ejecutable de `require`, `path`, `fs`, `os` y `events` para que un script Node
+común corra sin cambios. No reemplaza el roadmap de `node-platform-apis.md`; lo
+hace verificable.
 
 ## Objetivo
 
@@ -59,10 +60,11 @@ sandbox de filesystem.
   `node_modules` con `package.json#main`, paquetes con scope y subrutas.
 - ✅ Errores `MODULE_NOT_FOUND`, `ERR_REQUIRE_ESM`,
   `ERR_INVALID_ARG_TYPE` y `ERR_UNKNOWN_FILE_EXTENSION` con `.code`.
-- ✅ Builtins mínimos por `require`: `path`, `process` y `buffer`; `fs`, `os` y
-  `events` existen como namespaces vacíos hasta la etapa 3.
-- ⏳ `fs` sync, `os`, `events` y `package.json#exports`.
-- Tests de integración: `tests/node/run.sh`.
+- ✅ Builtins P0 por `require`: `path`, `fs`, `os`, `events`, `buffer` y
+  `process`.
+- ✅ `fs` sync con errores `.code`, `os` y `events`.
+- ⏳ `package.json#exports` y condiciones: fuera de este corte (P1).
+- ✅ Tests de integración: `tests/node/run.sh` (9 fixtures Node-vs-Lou).
 
 ## Decisiones de alcance
 
@@ -300,10 +302,10 @@ Los fixtures que crean archivos usan `mktemp -d` y limpian con `trap`.
    resolución. Sin `require` todavía.
 2. **CJS mínimo**: `require` relativo, `.js`/`.json`, cache, ciclos,
    `module.exports`, `__dirname`/`__filename`.
-3. **Builtins P0**: `path`, `os`, `events`; luego `fs` sync y errores.
-4. **Packages**: `package.json#main`, scoped packages, subpaths; después
-   `exports` y condiciones.
-5. **Runner y compat**: `tests/node/`, fixtures Node-vs-Lou, documentación.
+3. ✅ **Builtins P0**: `path`, `os`, `events`; luego `fs` sync y errores.
+4. 🟡 **Packages**: `package.json#main`, scoped packages y subpaths ✅;
+   `exports` y condiciones pasan a P1.
+5. ✅ **Runner y compat**: `tests/node/`, fixtures Node-vs-Lou, documentación.
 
 Cada etapa debe cerrar con commit propio y sin romper los suites actuales.
 
@@ -327,8 +329,14 @@ Cada etapa debe cerrar con commit propio y sin romper los suites actuales.
 
 - `src/platform.zig` — `process`/`Buffer`, `installGlobals`.
 - `src/builtins/builtins.zig` — registro de builtins.
+- `src/builtins/path.zig` — `path` POSIX.
+- `src/builtins/fs.zig` — `fs` síncrono y `fs.constants`.
+- `src/builtins/os.zig` — namespace `os`.
+- `src/builtins/events.zig` — `EventEmitter`.
 - `src/environment.zig` — `Environment`, `module_dir`, `module_cache`.
-- `src/evaluator.zig` — `loadModule`, `resolveModuleSpecifier`, parser/eval.
+- `src/evaluator.zig` — `require`, `loadModule`, `resolveModuleSpecifier`,
+  parser/eval.
 - `src/main.zig` — arranque, entrypoint, event loop y exit code.
+- `tests/node/run.sh` — runner Node-vs-Lou.
 - `specs/todos/pendientes/node-platform-apis.md` — alcance por etapas.
 - `specs/todos/pendientes/modules-and-packages.md` — loader ESM.

@@ -28,7 +28,7 @@ fn bufferBytes(value: Value) ?*Ast.ArrayObject {
     return if (bytes == .array) bytes.array else null;
 }
 
-fn createBuffer(env: *Environment, bytes: []const u8) Value {
+pub fn createBuffer(env: *Environment, bytes: []const u8) Value {
     const array = Ast.ArrayObject.init(env.allocator) catch return .{ .void = {} };
     env.arrays.append(env.allocator, array) catch {};
     for (bytes) |byte| array.elements.append(env.allocator, .{ .integer = byte }) catch {};
@@ -89,7 +89,7 @@ fn encodingName(value: ?Value) []const u8 {
     return if (v == .string) v.string else "utf8";
 }
 
-fn encodeString(allocator: std.mem.Allocator, input: []const u8, encoding: []const u8) ![]u8 {
+pub fn encodeString(allocator: std.mem.Allocator, input: []const u8, encoding: []const u8) ![]u8 {
     if (std.ascii.eqlIgnoreCase(encoding, "utf8") or std.ascii.eqlIgnoreCase(encoding, "utf-8")) {
         return allocator.dupe(u8, input);
     }
@@ -120,15 +120,32 @@ fn encodeString(allocator: std.mem.Allocator, input: []const u8, encoding: []con
         for (out) |*byte| byte.* &= 0x7f;
         return out;
     }
+    if (std.ascii.eqlIgnoreCase(encoding, "utf16le") or std.ascii.eqlIgnoreCase(encoding, "utf-16le") or std.ascii.eqlIgnoreCase(encoding, "ucs2") or std.ascii.eqlIgnoreCase(encoding, "ucs-2")) {
+        const units = try std.unicode.utf8ToUtf16LeAlloc(allocator, input);
+        defer allocator.free(units);
+        const out = try allocator.alloc(u8, units.len * 2);
+        for (units, 0..) |unit, i| std.mem.writeInt(u16, out[i * 2 ..][0..2], unit, .little);
+        return out;
+    }
     return allocator.dupe(u8, input);
 }
 
-fn decodeBytes(allocator: std.mem.Allocator, bytes: []const u8, encoding: []const u8) ![]u8 {
+pub fn decodeBytes(allocator: std.mem.Allocator, bytes: []const u8, encoding: []const u8) ![]u8 {
     if (std.ascii.eqlIgnoreCase(encoding, "utf8") or std.ascii.eqlIgnoreCase(encoding, "utf-8") or
-        std.ascii.eqlIgnoreCase(encoding, "latin1") or std.ascii.eqlIgnoreCase(encoding, "binary") or
-        std.ascii.eqlIgnoreCase(encoding, "ascii"))
+        std.ascii.eqlIgnoreCase(encoding, "latin1") or std.ascii.eqlIgnoreCase(encoding, "binary"))
     {
         return allocator.dupe(u8, bytes);
+    }
+    if (std.ascii.eqlIgnoreCase(encoding, "ascii")) {
+        const out = try allocator.dupe(u8, bytes);
+        for (out) |*byte| byte.* &= 0x7f;
+        return out;
+    }
+    if (std.ascii.eqlIgnoreCase(encoding, "utf16le") or std.ascii.eqlIgnoreCase(encoding, "utf-16le") or std.ascii.eqlIgnoreCase(encoding, "ucs2") or std.ascii.eqlIgnoreCase(encoding, "ucs-2")) {
+        const units = try allocator.alloc(u16, bytes.len / 2);
+        defer allocator.free(units);
+        for (units, 0..) |*unit, i| unit.* = std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little);
+        return std.unicode.utf16LeToUtf8Alloc(allocator, units);
     }
     if (std.ascii.eqlIgnoreCase(encoding, "hex")) {
         const out = try allocator.alloc(u8, bytes.len * 2);
@@ -403,7 +420,12 @@ pub fn installGlobals(env: *Environment, argv: []const []const u8, environ: *con
     try process_obj.properties.put("stdout", try createStream(env, "process.stdout.write"));
     try process_obj.properties.put("stderr", try createStream(env, "process.stderr.write"));
     try process_obj.properties.put("argv", putStringArray(env, argv));
-    try process_obj.properties.put("platform", .{ .string = @tagName(@import("builtin").os.tag) });
+    const process_platform = switch (@import("builtin").os.tag) {
+        .macos => "darwin",
+        .windows => "win32",
+        else => @tagName(@import("builtin").os.tag),
+    };
+    try process_obj.properties.put("platform", .{ .string = process_platform });
     try process_obj.properties.put("arch", .{ .string = @tagName(@import("builtin").cpu.arch) });
     try process_obj.properties.put("version", .{ .string = "v0.1.0" });
     try process_obj.properties.put("exitCode", .{ .integer = 0 });

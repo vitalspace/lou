@@ -134,6 +134,28 @@ fn bytesOfView(value: Types.Value) ?[]u8 {
     return getBytesFromBuffer(buffer);
 }
 
+/// Raw bytes backing a typed array or DataView, trimmed to the view.
+/// The returned slice aliases the underlying ArrayBuffer; callers must not
+/// free it and must not retain it past the owner's lifetime.
+pub fn rawBytes(value: Types.Value) ?[]u8 {
+    if (isTypedArray(value)) {
+        const bytes = bytesOfView(value) orelse return null;
+        const kind = getKind(value) orelse return null;
+        const start = getOffset(value);
+        const len = getLength(value) * kindInfo(kind).bpe;
+        if (start > bytes.len or start + len > bytes.len) return null;
+        return bytes[start .. start + len];
+    }
+    if (isDataView(value)) {
+        const bytes = dvBytes(value) orelse return null;
+        const start = dvOffset(value);
+        const len = dvLength(value);
+        if (start > bytes.len or start + len > bytes.len) return null;
+        return bytes[start .. start + len];
+    }
+    return null;
+}
+
 fn viewBuffer(value: Types.Value) ?Types.Value {
     return value.js_object.properties.get(TYPED_BUFFER_KEY);
 }

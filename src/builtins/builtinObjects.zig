@@ -39,6 +39,10 @@ const temporal = @import("./temporal.zig");
 const platform = @import("../platform.zig");
 const eventLoop = @import("../event_loop.zig");
 const PATH_OBJECT = @import("./path.zig").PATH_OBJECT;
+const OS_OBJECT = @import("./os.zig").OS_OBJECT;
+const FS_OBJECT = @import("./fs.zig").FS_OBJECT;
+const FS_CONSTANTS_OBJECT = @import("./fs.zig").FS_CONSTANTS_OBJECT;
+const EVENT_EMITTER_OBJECT = @import("./events.zig").EVENT_EMITTER_OBJECT;
 
 pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &CONSOLE_OBJECT,
@@ -115,4 +119,8 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &platform.BUFFER_OBJECT,
     &eventLoop.TIMEOUT_OBJECT,
     &PATH_OBJECT,
+    &OS_OBJECT,
+    &FS_OBJECT,
+    &FS_CONSTANTS_OBJECT,
+    &EVENT_EMITTER_OBJECT,
 };

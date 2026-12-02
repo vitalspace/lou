@@ -249,6 +249,8 @@ pub const Environment = struct {
     cjs_cache_view: ?*ast.ObjectValue = null,
     /// Root-only: memoized Node builtin namespace objects (`require("fs")`).
     node_module_cache: std.StringHashMap(ast.Value),
+    /// Root-only: mutable `EventEmitter.defaultMaxListeners` value.
+    event_emitter_default_max_listeners: i64 = 10,
     /// Heap-allocated ClosureValue objects created by the per-iteration
     /// closure-capture logic. Each ClosureValue wraps an AST function node
     /// together with its captured environment. Tracked here so they are

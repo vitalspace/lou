@@ -249,6 +249,7 @@ pub fn main(init: std.process.Init) !void {
     try env_.owned_strings.append(allocator, module_abs);
     env_.module_path = module_abs;
     env_.module_dir = std.fs.path.dirname(module_abs) orelse ".";
+    argv.items[1] = module_abs;
 
     const symbol_obj = try initSymbolObject(&env_);
     {
@@ -286,6 +287,10 @@ pub fn main(init: std.process.Init) !void {
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });
     try platform.installGlobals(&env_, argv.items, init.environ_map);
+    if (!std.mem.endsWith(u8, filePath, ".mjs")) {
+        try env_.set("__filename", .{ .string = module_abs });
+        try env_.set("__dirname", .{ .string = env_.module_dir.? });
+    }
     try env_.builtins.put("require", @import("evaluator.zig").requireFn);
     try env_.builtins.put("require.resolve", @import("evaluator.zig").requireResolveFn);
     try @import("evaluator.zig").installRequire(&env_);

@@ -1,10 +1,10 @@
 # Node core APIs
 
 ## status
-🟡 PARCIAL — `process`, `Buffer` y streams Web están disponibles; faltan
-`require`, `fs`, `path`, `os`, `events`, `http` y resolución completa de
-packages. El contrato ejecutable del primer corte está en
-[`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
+🟡 PARCIAL — P0 completo: `process`, `Buffer`, `require` CommonJS, `path`,
+`fs`, `os` y `events` están implementados. Faltan `http`/`stream` y
+`package.json#exports` condicionales. El contrato ejecutable del primer corte
+está en [`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
 
 ## Problema
 
@@ -17,16 +17,18 @@ reales.
 ```js
 typeof process; // object
 typeof Buffer;  // function
-typeof require; // undefined
+typeof require; // function
 ```
 
 - Implementados: `process` (`argv`, `env`, `exit`, `nextTick`, `cwd`,
   `platform`, `arch`, `version`, `exitCode`, streams `stdout`/`stderr`),
-  `Buffer`, `ReadableStream`/`WritableStream` y `TransformStream`.
-- El loader ESM ya resuelve bare specifiers dentro de `node_modules` y
-  extensiones `.ts`, pero no lee `package.json#main`/`exports`.
-- Pendiente: `require` CommonJS, `fs`, `path`, `os`, `events`,
-  `http`/`https` y paquetes con `package.json`.
+  `Buffer`, `ReadableStream`/`WritableStream`, `TransformStream`, `require`
+  CommonJS, `path`, `fs` sync, `os` y `events`.
+- El loader ESM resuelve bare specifiers dentro de `node_modules` y
+  extensiones `.ts`; el loader CJS lee `package.json#main`, paquetes con scope
+  y subrutas. `package.json#exports` condicionales quedan pendientes.
+- Pendiente: `http`/`https`, `stream`, `child_process` y `exports`
+  condicionales.
 
 ## Alcance por etapas
 
