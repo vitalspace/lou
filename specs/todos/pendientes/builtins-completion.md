@@ -73,7 +73,8 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Uint8Array` `toHex`/`fromHex`/`setFromHex` y `toBase64`/`fromBase64`/`setFromBase64` (ES2025), con alfabetos, padding y `lastChunkHandling`.
 - ✅ `Float16Array` (ES2025) y `DataView.prototype.getFloat16`/`setFloat16`, con `BYTES_PER_ELEMENT` en los prototipos.
 - ✅ `ArrayBuffer.prototype.transfer`/`transferToFixedLength`, `detached`, `resizable` (false), `maxByteLength` y `resize` (TypeError en buffers fijos).
-- `ArrayBuffer` resizable real, `SharedArrayBuffer`, `DataView` completo.
+- ✅ `Atomics` (load/store/add/sub/and/or/xor/exchange/compareExchange/isLockFree/notify y `wait` no bloqueante) y `SharedArrayBuffer.prototype.slice` llamable. Faltan BigInt en Atomics, `wait` bloqueante/`waitAsync` y `Atomics.pause`.
+- `ArrayBuffer` resizable real, `DataView` completo.
 - ✅ `structuredClone`: transferencia de `ArrayBuffer`, detach de las vistas, duplicados, buffers detachados y errores de tipo.
 
 ## Estrategia

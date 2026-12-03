@@ -1967,6 +1967,11 @@ pub fn getMember(value: Types.Value, property: []const u8) Types.Value {
         if (std.mem.eql(u8, property, "detached")) return .{ .boolean = bufferIsDetached(value) };
         if (std.mem.eql(u8, property, "resizable")) return .{ .boolean = false };
         if (std.mem.eql(u8, property, "maxByteLength")) return .{ .integer = @intCast(bytes.len) };
+        var proto = value.js_object.prototype;
+        while (proto) |p| {
+            if (p.properties.get(property)) |v| return v;
+            proto = p.prototype;
+        }
         if (BUFFER_METHODS_OBJECT.getMethod(property) != null) return .{ .object = @ptrCast(&BUFFER_METHODS_OBJECT) };
         return value.js_object.properties.get(property) orelse .{ .void = {} };
     }
