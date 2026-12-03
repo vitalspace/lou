@@ -69,7 +69,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 ### E. Typed arrays, ArrayBuffer y structuredClone
 - ✅ `%TypedArray%.prototype`: `findLast`, `findLastIndex`, `lastIndexOf`,
   `toReversed`, `toSorted`, `with` y `toLocaleString` (separador por defecto).
-- `toLocaleString` aún no negocia locale/separador con `Intl`.
+- ✅ `toLocaleString` de typed arrays negocia locale con `Intl` (`en-US`, `de-DE`, `fr-FR`) y agrupa enteros con separadores del locale.
 - ✅ `Uint8Array` `toHex`/`fromHex`/`setFromHex` y `toBase64`/`fromBase64`/`setFromBase64` (ES2025), con alfabetos, padding y `lastChunkHandling`.
 - ✅ `Float16Array` (ES2025) y `DataView.prototype.getFloat16`/`setFloat16`, con `BYTES_PER_ELEMENT` en los prototipos.
 - ✅ `ArrayBuffer.prototype.transfer`/`transferToFixedLength`, `detached`, `resizable` (false), `maxByteLength` y `resize` (TypeError en buffers fijos).

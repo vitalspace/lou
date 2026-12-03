@@ -40,16 +40,20 @@ fn toF64(v: Types.Value) f64 {
 
 /// Locale separators table.
 const LocaleSeparators = struct {
-    thousands: u8,
+    thousands: []const u8,
     decimal: u8,
 };
 
 fn separatorsFor(locale: []const u8) LocaleSeparators {
     if (std.mem.eql(u8, locale, "de-DE") or std.mem.startsWith(u8, locale, "de")) {
-        return .{ .thousands = '.', .decimal = ',' };
+        return .{ .thousands = ".", .decimal = ',' };
+    }
+    if (std.mem.startsWith(u8, locale, "fr")) {
+        // French groups with a narrow no-break space.
+        return .{ .thousands = "\u{202F}", .decimal = ',' };
     }
     // en-US, es-MX, ja-JP, and all others default to en-US style
-    return .{ .thousands = ',', .decimal = '.' };
+    return .{ .thousands = ",", .decimal = '.' };
 }
 
 /// Helper: format a number with locale-aware thousands/decimal separators.
@@ -72,8 +76,8 @@ pub fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const 
     var i: usize = 0;
     while (i < len) : (i += 1) {
         if (i > 0 and (len - i) % 3 == 0) {
-            buf[buf_idx] = sep.thousands;
-            buf_idx += 1;
+            @memcpy(buf[buf_idx..][0..sep.thousands.len], sep.thousands);
+            buf_idx += sep.thousands.len;
         }
         buf[buf_idx] = whole_str[i];
         buf_idx += 1;

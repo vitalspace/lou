@@ -5,6 +5,7 @@ const Environment = @import("../evaluator.zig").Environment;
 const callFunctionValue = @import("../evaluator.zig").callFunctionValue;
 const throwError = @import("error.zig").throwError;
 const numberFormat = @import("number/format.zig");
+const intl = @import("intl/intl.zig");
 
 pub const TYPE_KEY = "@@type";
 pub const BUFFER_BYTES_KEY = "@@buffer_bytes";
@@ -1175,9 +1176,58 @@ fn methodJoin(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return joinElements(args[0], sep, env);
 }
 
+fn localeFromArgs(args: []Types.Value) []const u8 {
+    if (args.len > 1) {
+        switch (args[1]) {
+            .string => |s| return s,
+            .array => |arr| {
+                if (arr.elements.items.len > 0 and arr.elements.items[0] == .string) {
+                    return arr.elements.items[0].string;
+                }
+            },
+            else => {},
+        }
+    }
+    return "en-US";
+}
+
 fn methodToLocaleString(args: []Types.Value, env: *Environment) Types.BuiltinResult {
-    if (args.len < 1 or !isTypedArray(args[0])) return .{ .value = .{ .void = {} } };
-    return joinElements(args[0], ",", env);
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or !isTypedArray(args[0])) return fail;
+    const target = args[0];
+    const kind = getKind(target) orelse return fail;
+    const locale = localeFromArgs(args);
+    const len = getLength(target);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(env.allocator);
+    var i: usize = 0;
+    while (i < len) : (i += 1) {
+        if (i > 0) out.append(env.allocator, ',') catch {};
+        const element = getElement(target, i, env);
+        if (kind == .bigint64 or kind == .biguint64) {
+            if (element == .big_int) {
+                if (element.big_int.toI64()) |signed| {
+                    const formatted = intl.formatNumberLocale(env.allocator, @floatFromInt(signed), locale) catch null;
+                    if (formatted) |s| {
+                        defer env.allocator.free(s);
+                        out.appendSlice(env.allocator, s) catch {};
+                        continue;
+                    }
+                }
+                const s = element.big_int.toString(env.allocator) catch continue;
+                defer env.allocator.free(s);
+                out.appendSlice(env.allocator, s) catch {};
+            }
+        } else {
+            const n = valueToF64(element) orelse 0;
+            const s = intl.formatNumberLocale(env.allocator, n, locale) catch continue;
+            defer env.allocator.free(s);
+            out.appendSlice(env.allocator, s) catch {};
+        }
+    }
+    const owned = out.toOwnedSlice(env.allocator) catch return fail;
+    env.owned_strings.append(env.allocator, owned) catch {};
+    return .{ .value = .{ .string = owned } };
 }
 
 fn methodReverse(args: []Types.Value, env: *Environment) Types.BuiltinResult {
