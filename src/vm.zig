@@ -2597,6 +2597,10 @@ pub const VM = struct {
                     } else if (obj == .string and std.mem.eql(u8, p, "length")) {
                         self.push(.{ .integer = @intCast(obj.string.len) });
                     } else if (typedArrayMod.isManaged(obj)) {
+                        if (typedArrayMod.isDetachedAccessor(obj, p)) {
+                            try self.throwTypeError(p);
+                            continue;
+                        }
                         self.push(typedArrayMod.getMember(obj, p));
                     } else if (obj == .iterator or obj == .generator) {
                         self.push(iteratorMod.getMember(self.env, obj, p));

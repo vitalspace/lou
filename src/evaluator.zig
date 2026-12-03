@@ -5614,6 +5614,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return try proxyGet(env, value, m.property, value);
             }
             if (typedArrayMod.isManaged(value)) {
+                if (typedArrayMod.isDetachedAccessor(value, m.property)) {
+                    _ = throwError(env, "TypeError", .{ .string = "Cannot perform DataView.prototype accessor on a detached ArrayBuffer" });
+                    return error.Thrown;
+                }
                 return typedArrayMod.getMember(value, m.property);
             }
 
@@ -8605,7 +8609,13 @@ pub fn ocKeyString(value: ast.Value, env: *Environment) anyerror![]const u8 {
 
 fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!ast.Value {
     if (proxyMod.isProxy(value)) return try proxyGet(env, value, property, value);
-    if (typedArrayMod.isManaged(value)) return typedArrayMod.getMember(value, property);
+    if (typedArrayMod.isManaged(value)) {
+        if (typedArrayMod.isDetachedAccessor(value, property)) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot perform DataView.prototype accessor on a detached ArrayBuffer" });
+            return error.Thrown;
+        }
+        return typedArrayMod.getMember(value, property);
+    }
     if (value == .array) {
         if (std.mem.eql(u8, property, "length")) {
             return .{ .integer = @intCast(value.array.elements.items.len) };

@@ -74,7 +74,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Float16Array` (ES2025) y `DataView.prototype.getFloat16`/`setFloat16`, con `BYTES_PER_ELEMENT` en los prototipos.
 - ✅ `ArrayBuffer.prototype.transfer`/`transferToFixedLength`, `detached`, `resizable` (false), `maxByteLength` y `resize` (TypeError en buffers fijos).
 - ✅ `Atomics` (load/store/add/sub/and/or/xor/exchange/compareExchange/isLockFree/notify/pause, `wait` no bloqueante y soporte BigInt64/BigUint64) y `SharedArrayBuffer.prototype.slice` llamable. `wait` con timeout y `waitAsync` con timers reales del event loop. Sin workers, `wait` sin timeout devuelve `timed-out` en vez de colgarse.
-- `ArrayBuffer` resizable real, `DataView` completo.
+- ✅ `ArrayBuffer` resizable real (`maxByteLength`, `resize`, vistas length-tracking y transferencia que preserva resizability) y `DataView` completo (todos los tipos, tracking y buffer detachado).
 - ✅ `structuredClone`: transferencia de `ArrayBuffer`, detach de las vistas, duplicados, buffers detachados y errores de tipo.
 
 ## Estrategia

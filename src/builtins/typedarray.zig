@@ -15,6 +15,9 @@ pub const TYPED_KIND_KEY = "@@typed_kind";
 pub const VIEW_BUFFER_KEY = "@@view_buffer";
 pub const VIEW_OFFSET_KEY = "@@view_offset";
 pub const VIEW_LENGTH_KEY = "@@view_length";
+pub const VIEW_TRACKING_KEY = "@@view_tracking";
+pub const TYPED_TRACKING_KEY = "@@typed_tracking";
+pub const BUFFER_MAX_KEY = "@@buffer_max_byte_length";
 
 pub const Kind = enum {
     int8,
@@ -118,14 +121,63 @@ pub fn bufferIsDetached(value: Types.Value) bool {
     return flag == .boolean and flag.boolean;
 }
 
+pub fn bufferIsResizable(value: Types.Value) bool {
+    if (value != .js_object) return false;
+    return value.js_object.properties.get(BUFFER_MAX_KEY) != null;
+}
+
+/// True for a DataView/typed array whose backing buffer was detached.
+pub fn isDetachedView(value: Types.Value) bool {
+    if (value != .js_object) return false;
+    const buffer = if (isDataView(value))
+        value.js_object.properties.get(VIEW_BUFFER_KEY)
+    else if (isTypedArray(value))
+        value.js_object.properties.get(TYPED_BUFFER_KEY)
+    else
+        null;
+    return if (buffer) |b| bufferIsDetached(b) else false;
+}
+
+/// True when reading `byteLength`/`byteOffset` from a detached DataView must
+/// throw instead of returning 0.
+pub fn isDetachedAccessor(value: Types.Value, property: []const u8) bool {
+    if (!isDataView(value) or !isDetachedView(value)) return false;
+    return std.mem.eql(u8, property, "byteLength") or std.mem.eql(u8, property, "byteOffset");
+}
+
+fn bufferByteLength(value: Types.Value) usize {
+    if (value != .js_object) return 0;
+    const raw = value.js_object.properties.get(BUFFER_BYTES_KEY) orelse return 0;
+    return if (raw == .string) raw.string.len else 0;
+}
+
+fn bufferMaxByteLength(value: Types.Value) usize {
+    if (value == .js_object) {
+        if (value.js_object.properties.get(BUFFER_MAX_KEY)) |raw| {
+            if (raw == .integer and raw.integer >= 0) return @intCast(raw.integer);
+        }
+    }
+    return bufferByteLength(value);
+}
+
 pub fn getLength(value: Types.Value) usize {
     if (!isTypedArray(value)) return 0;
-    if (value.js_object.properties.get(TYPED_BUFFER_KEY)) |buffer| {
-        if (bufferIsDetached(buffer)) return 0;
+    const buffer = value.js_object.properties.get(TYPED_BUFFER_KEY) orelse return 0;
+    if (bufferIsDetached(buffer)) return 0;
+    const kind = getKind(value) orelse return 0;
+    const bpe = kindInfo(kind).bpe;
+    const offset = getOffset(value);
+    const buffer_len = bufferByteLength(buffer);
+    if (offset > buffer_len) return 0;
+    const tracking = value.js_object.properties.get(TYPED_TRACKING_KEY);
+    if (tracking != null and tracking.? == .boolean and tracking.?.boolean) {
+        return (buffer_len - offset) / bpe;
     }
     const raw = value.js_object.properties.get(TYPED_LENGTH_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
-    return @intCast(raw.integer);
+    const length: usize = @intCast(raw.integer);
+    if (length > (buffer_len - offset) / bpe) return 0;
+    return length;
 }
 
 fn getOffset(value: Types.Value) usize {
@@ -527,6 +579,11 @@ fn constructTypedArray(kind: Kind, args: []const Types.Value, env: *Environment)
             _ = throwError(env, "RangeError", .{ .string = "Invalid typed array length" });
             return fail;
         };
+        // A view created without an explicit length tracks the buffer length
+        // (relevant for resizable ArrayBuffers).
+        if (args.len <= 2) {
+            view.js_object.properties.put(TYPED_TRACKING_KEY, .{ .boolean = true }) catch {};
+        }
         return .{ .value = view };
     }
 
@@ -583,6 +640,19 @@ pub fn ArrayBufferConstructor(args: []Types.Value, env: *Environment) Types.Buil
         return fail;
     });
     const obj = allocateBuffer(env, len, false) catch return fail;
+    if (args.len > 1 and args[1] == .js_object) {
+        if (args[1].js_object.properties.get("maxByteLength")) |max_raw| {
+            const max = toIndex(max_raw) orelse {
+                _ = throwError(env, "RangeError", .{ .string = "Invalid maxByteLength" });
+                return fail;
+            };
+            if (max < len) {
+                _ = throwError(env, "RangeError", .{ .string = "maxByteLength must be greater than or equal to byteLength" });
+                return fail;
+            }
+            obj.properties.put(BUFFER_MAX_KEY, .{ .integer = @intCast(max) }) catch {};
+        }
+    }
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -620,6 +690,9 @@ pub fn DataViewConstructor(args: []Types.Value, env: *Environment) Types.Builtin
         return fail;
     }
     const view = createDataView(env, args[0], offset, length) catch return fail;
+    if (args.len <= 2) {
+        view.js_object.properties.put(VIEW_TRACKING_KEY, .{ .boolean = true }) catch {};
+    }
     return .{ .value = view };
 }
 
@@ -1734,7 +1807,7 @@ pub fn detachBuffer(env: *Environment, buffer: Types.Value) void {
     buffer.js_object.properties.put(BUFFER_BYTES_KEY, .{ .string = "" }) catch {};
 }
 
-fn bufferTransfer(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+fn bufferTransferImpl(args: []Types.Value, env: *Environment, preserve_resizable: bool) Types.BuiltinResult {
     const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
     if (args.len < 1 or !isArrayBuffer(args[0])) return fail;
     if (bufferIsDetached(args[0])) {
@@ -1749,7 +1822,16 @@ fn bufferTransfer(args: []Types.Value, env: *Environment) Types.BuiltinResult {
         })
     else
         bytes.len;
+    const keep_resizable = preserve_resizable and bufferIsResizable(args[0]);
+    const max_len = bufferMaxByteLength(args[0]);
+    if (keep_resizable and new_len > max_len) {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid ArrayBuffer length" });
+        return fail;
+    }
     const new_buffer = allocateBuffer(env, new_len, false) catch return fail;
+    if (keep_resizable) {
+        new_buffer.properties.put(BUFFER_MAX_KEY, .{ .integer = @intCast(max_len) }) catch {};
+    }
     const out = getBytesFromBuffer(.{ .js_object = new_buffer }) orelse return fail;
     const n = @min(bytes.len, new_len);
     if (n > 0) @memcpy(out[0..n], bytes[0..n]);
@@ -1757,13 +1839,41 @@ fn bufferTransfer(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .js_object = new_buffer } };
 }
 
+fn bufferTransfer(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    return bufferTransferImpl(args, env, true);
+}
+
+fn bufferTransferToFixed(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    return bufferTransferImpl(args, env, false);
+}
+
 fn bufferResize(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
     if (args.len < 1 or !isArrayBuffer(args[0]) or bufferIsDetached(args[0])) {
         _ = throwError(env, "TypeError", .{ .string = "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer" });
-        return .{ .value = .{ .void = {} } };
+        return fail;
     }
-    // Fixed-length buffers are not resizable.
-    _ = throwError(env, "TypeError", .{ .string = "Cannot resize an ArrayBuffer that is not resizable" });
+    if (!bufferIsResizable(args[0])) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot resize an ArrayBuffer that is not resizable" });
+        return fail;
+    }
+    const new_len = if (args.len > 1) (toIndex(args[1]) orelse {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid ArrayBuffer length" });
+        return fail;
+    }) else 0;
+    const max_len = bufferMaxByteLength(args[0]);
+    if (new_len > max_len) {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid ArrayBuffer length" });
+        return fail;
+    }
+    const old = getBytesFromBuffer(args[0]) orelse return fail;
+    if (new_len == old.len) return .{ .value = .{ .void = {} } };
+    const bytes = env.allocator.alloc(u8, new_len) catch return fail;
+    @memset(bytes, 0);
+    const n = @min(old.len, new_len);
+    if (n > 0) @memcpy(bytes[0..n], old[0..n]);
+    env.owned_strings.append(env.allocator, bytes) catch {};
+    args[0].js_object.properties.put(BUFFER_BYTES_KEY, .{ .string = bytes }) catch {};
     return .{ .value = .{ .void = {} } };
 }
 
@@ -1772,7 +1882,7 @@ pub const BUFFER_METHODS_OBJECT = Types.BuiltinObjectImpl{
     .methods = &[_]Types.BuiltinMethod{
         .{ .name = "slice", .func = bufferSlice },
         .{ .name = "transfer", .func = bufferTransfer },
-        .{ .name = "transferToFixedLength", .func = bufferTransfer },
+        .{ .name = "transferToFixedLength", .func = bufferTransferToFixed },
         .{ .name = "resize", .func = bufferResize },
     },
 };
@@ -1817,13 +1927,27 @@ fn dvOffset(value: Types.Value) usize {
 }
 
 fn dvLength(value: Types.Value) usize {
+    const buffer = value.js_object.properties.get(VIEW_BUFFER_KEY) orelse return 0;
+    if (bufferIsDetached(buffer)) return 0;
+    const offset = dvOffset(value);
+    const buffer_len = bufferByteLength(buffer);
+    const tracking = value.js_object.properties.get(VIEW_TRACKING_KEY);
+    if (tracking != null and tracking.? == .boolean and tracking.?.boolean) {
+        return if (offset >= buffer_len) 0 else buffer_len - offset;
+    }
     const raw = value.js_object.properties.get(VIEW_LENGTH_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
-    return @intCast(raw.integer);
+    const length: usize = @intCast(raw.integer);
+    if (offset > buffer_len or length > buffer_len - offset) return 0;
+    return length;
 }
 
 fn dvCheck(value: Types.Value, index: usize, width: usize, env: *Environment) ?usize {
     if (!isDataView(value)) return null;
+    if (isDetachedView(value)) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot perform DataView operation on a detached ArrayBuffer" });
+        return null;
+    }
     if (index > dvLength(value) or width > dvLength(value) - index) {
         _ = throwError(env, "RangeError", .{ .string = "Offset is outside the bounds of the DataView" });
         return null;
@@ -1972,8 +2096,8 @@ pub fn getMember(value: Types.Value, property: []const u8) Types.Value {
         const bytes = getBytesFromBuffer(value) orelse return .{ .void = {} };
         if (std.mem.eql(u8, property, "byteLength")) return .{ .integer = @intCast(bytes.len) };
         if (std.mem.eql(u8, property, "detached")) return .{ .boolean = bufferIsDetached(value) };
-        if (std.mem.eql(u8, property, "resizable")) return .{ .boolean = false };
-        if (std.mem.eql(u8, property, "maxByteLength")) return .{ .integer = @intCast(bytes.len) };
+        if (std.mem.eql(u8, property, "resizable")) return .{ .boolean = bufferIsResizable(value) };
+        if (std.mem.eql(u8, property, "maxByteLength")) return .{ .integer = @intCast(bufferMaxByteLength(value)) };
         var proto = value.js_object.prototype;
         while (proto) |p| {
             if (p.properties.get(property)) |v| return v;
