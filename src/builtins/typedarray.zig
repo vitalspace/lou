@@ -168,6 +168,13 @@ pub fn rawBytes(value: Types.Value) ?[]u8 {
     return null;
 }
 
+pub fn viewIsShared(value: Types.Value) bool {
+    if (!isTypedArray(value)) return false;
+    const buffer = value.js_object.properties.get(TYPED_BUFFER_KEY) orelse return false;
+    const tag = tagOf(buffer) orelse return false;
+    return std.mem.eql(u8, tag, "SharedArrayBuffer");
+}
+
 fn viewBuffer(value: Types.Value) ?Types.Value {
     return value.js_object.properties.get(TYPED_BUFFER_KEY);
 }

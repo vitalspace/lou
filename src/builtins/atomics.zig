@@ -7,6 +7,7 @@ const Types = @import("../types/types.zig");
 const Ast = @import("../ast.zig");
 const Environment = @import("../evaluator.zig").Environment;
 const typedArray = @import("typedarray.zig");
+const promiseMod = @import("promise/promise.zig");
 const throwError = @import("error.zig").throwError;
 
 fn failType(env: *Environment, message: []const u8) Types.BuiltinResult {
@@ -197,24 +198,109 @@ fn isLockFree(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .boolean = result } };
 }
 
+fn waitableKind(env: *Environment, args: []Types.Value) ?typedArray.Kind {
+    if (args.len < 1 or !typedArray.isTypedArray(args[0])) {
+        _ = throwError(env, "TypeError", .{ .string = "Atomics operation requires a typed array" });
+        return null;
+    }
+    const kind = typedArray.getKind(args[0]) orelse {
+        _ = throwError(env, "TypeError", .{ .string = "Atomics operation requires an integer typed array" });
+        return null;
+    };
+    if (kind != .int32 and kind != .bigint64) {
+        _ = throwError(env, "TypeError", .{ .string = "Atomics operation requires an int32 or BigInt64 typed array" });
+        return null;
+    }
+    return kind;
+}
+
+fn requireShared(env: *Environment, view: Types.Value) bool {
+    if (typedArray.viewIsShared(view)) return true;
+    _ = throwError(env, "TypeError", .{ .string = "Atomics operation requires a shared typed array" });
+    return false;
+}
+
+fn expectedValueOk(env: *Environment, kind: typedArray.Kind, expected: Types.Value) bool {
+    if (kind == .bigint64 and expected != .big_int) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot convert a value to a BigInt" });
+        return false;
+    }
+    if (kind == .int32 and expected == .big_int) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot convert a BigInt value to a number" });
+        return false;
+    }
+    return true;
+}
+
+/// Returns null for an infinite/omitted timeout.
+fn timeoutArg(args: []Types.Value) ?f64 {
+    if (args.len < 4 or args[3] == .void) return null;
+    const raw: f64 = switch (args[3]) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        .boolean => |b| if (b) 1 else 0,
+        .null => 0,
+        else => 0,
+    };
+    if (std.math.isNan(raw) or raw == std.math.inf(f64)) return null;
+    return @max(raw, 0);
+}
+
+fn sleepMs(env: *Environment, ms: f64) void {
+    if (ms <= 0) return;
+    const io = env.io orelse return;
+    const rounded: i64 = @intFromFloat(@min(@ceil(ms), @as(f64, std.math.maxInt(i32))));
+    std.Io.sleep(io, std.Io.Duration.fromMilliseconds(rounded), .awake) catch {};
+}
+
 fn notify(args: []Types.Value, env: *Environment) Types.BuiltinResult {
-    _ = atomicsKind(args) orelse return failType(env, "Atomics.notify requires an integer typed array");
-    _ = indexArg(args, env) orelse return .{ .value = .{ .void = {} } };
+    _ = waitableKind(env, args) orelse return .{ .value = .{ .void = {} } };
+    const index = indexArg(args, env) orelse return .{ .value = .{ .void = {} } };
+    if (index >= typedArray.getLength(args[0])) return failRange(env, "index is out of range");
     // Without worker threads there can be no waiters.
     return .{ .value = .{ .integer = 0 } };
 }
 
 fn wait(args: []Types.Value, env: *Environment) Types.BuiltinResult {
-    _ = atomicsKind(args) orelse return failType(env, "Atomics.wait requires an integer typed array");
+    const kind = waitableKind(env, args) orelse return .{ .value = .{ .void = {} } };
+    if (!requireShared(env, args[0])) return .{ .value = .{ .void = {} } };
     const index = indexArg(args, env) orelse return .{ .value = .{ .void = {} } };
     if (index >= typedArray.getLength(args[0])) return failRange(env, "index is out of range");
-    const current = typedArray.getElement(args[0], index, env);
     const expected = if (args.len > 2) args[2] else Types.Value{ .integer = 0 };
-    const equal = sameValue(current, expected);
-    if (!equal) return .{ .value = .{ .string = "not-equal" } };
-    // A single agent cannot block on shared memory without a worker to notify
-    // it; report the timeout outcome instead of hanging the process.
+    if (!expectedValueOk(env, kind, expected)) return .{ .value = .{ .void = {} } };
+    const current = typedArray.getElement(args[0], index, env);
+    if (!sameValue(current, expected)) return .{ .value = .{ .string = "not-equal" } };
+    if (timeoutArg(args)) |ms| sleepMs(env, ms);
+    // Without a worker agent nothing can notify this wait; an omitted timeout
+    // returns the timeout outcome instead of hanging the process forever.
     return .{ .value = .{ .string = "timed-out" } };
+}
+
+fn waitAsync(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    const kind = waitableKind(env, args) orelse return fail;
+    if (!requireShared(env, args[0])) return fail;
+    const index = indexArg(args, env) orelse return fail;
+    if (index >= typedArray.getLength(args[0])) return failRange(env, "index is out of range");
+    const expected = if (args.len > 2) args[2] else Types.Value{ .integer = 0 };
+    if (!expectedValueOk(env, kind, expected)) return fail;
+
+    const result = Ast.ObjectValue.init(env.allocator) catch return fail;
+    env.objects.append(env.allocator, result) catch return fail;
+
+    const current = typedArray.getElement(args[0], index, env);
+    if (!sameValue(current, expected)) {
+        result.properties.put("async", .{ .boolean = false }) catch {};
+        result.properties.put("value", .{ .string = "not-equal" }) catch {};
+        return .{ .value = .{ .js_object = result } };
+    }
+    const promise = if (timeoutArg(args) != null)
+        promiseMod.createResolved(env, .{ .string = "timed-out" })
+    else
+        promiseMod.createPending(env);
+    result.properties.put("async", .{ .boolean = true }) catch {};
+    result.properties.put("value", promise) catch {};
+    return .{ .value = .{ .js_object = result } };
 }
 
 pub const ATOMICS_OBJECT = Types.BuiltinObjectImpl{
@@ -232,6 +318,7 @@ pub const ATOMICS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "isLockFree", .func = isLockFree },
         .{ .name = "notify", .func = notify },
         .{ .name = "wait", .func = wait },
+        .{ .name = "waitAsync", .func = waitAsync },
         .{ .name = "pause", .func = struct {
             fn pause(_: []Types.Value, _: *Environment) Types.BuiltinResult {
                 return .{ .value = .{ .void = {} } };
