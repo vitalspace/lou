@@ -62,7 +62,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 ### D. Arrays y strings
 - Revisar holes/elisión, `thisArg`, species y métodos que mutan vs copian.
 - `String.prototype.toLocaleLowerCase/UpperCase` ya usan ICU; validar locales.
-- `String.prototype.localeCompare` con opciones y sensibilidad.
+- ✅ `String.prototype.localeCompare` con locale, `sensitivity`, `numeric` e `ignorePunctuation` (fixture `locale-compare`).
 - ✅ Tagged templates y template objects (segmentos `raw`); faltan caché por
   sitio y descriptores congelados.
 

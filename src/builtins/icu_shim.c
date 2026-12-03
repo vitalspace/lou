@@ -105,8 +105,12 @@ int lou_icu_collate(
         UColAttributeValue strength = UCOL_TERTIARY;
         if (sensitivity == 0) strength = UCOL_PRIMARY;
         else if (sensitivity == 1) strength = UCOL_SECONDARY;
+        else if (sensitivity == 2) {
+            // "case": distinguish case but ignore accents.
+            strength = UCOL_PRIMARY;
+            ucol_setAttribute(coll, UCOL_CASE_LEVEL, UCOL_ON, &status);
+        }
         ucol_setAttribute(coll, UCOL_STRENGTH, strength, &status);
-        if (sensitivity == 2) ucol_setAttribute(coll, UCOL_CASE_LEVEL, UCOL_ON, &status);
     }
     if (numeric) ucol_setAttribute(coll, UCOL_NUMERIC_COLLATION, UCOL_ON, &status);
     if (ignore_punctuation) ucol_setAttribute(coll, UCOL_ALTERNATE_HANDLING, UCOL_SHIFTED, &status);
