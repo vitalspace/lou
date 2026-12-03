@@ -1,4 +1,5 @@
 const Types = @import("../types/types.zig");
+const iterator = @import("./iterator.zig");
 const CONSOLE_OBJECT = @import("./console/console.zig").CONSOLE_OBJECT;
 const ARRAY_OBJECT = @import("./array/array.zig").ARRAY_OBJECT;
 const FUNCTION_OBJECT = @import("./function.zig").FUNCTION_OBJECT;
@@ -96,6 +97,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &typed.BUFFER_METHODS_OBJECT,
     &typed.DATAVIEW_METHODS_OBJECT,
     &typed.TYPED_ARRAY_METHODS_OBJECT,
+    &iterator.ITERATOR_OBJECT,
     &typed.INT8ARRAY_OBJECT,
     &typed.UINT8ARRAY_OBJECT,
     &typed.UINT8CLAMPEDARRAY_OBJECT,

@@ -7,6 +7,7 @@ const MapConstructor = @import("./map/map.zig").MapConstructor;
 const BooleanConstructor = @import("./boolean/boolean.zig").BooleanConstructor;
 const DateConstructor = @import("./date/constructor.zig").DateConstructor;
 const DisposableStackConstructor = @import("./disposable/constructor.zig").DisposableStackConstructor;
+const iteratorFrom = @import("./iterator.zig").iteratorFrom;
 const encodeUri = @import("./uri.zig").encodeUri;
 const decodeUri = @import("./uri.zig").decodeUri;
 const encodeUriComponent = @import("./uri.zig").encodeUriComponent;
@@ -90,6 +91,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Object", .func = ObjectConstructorFn },
     .{ .name = "Function", .func = FunctionConstructorFn },
     .{ .name = "Array", .func = arrayConstructor },
+    .{ .name = "Iterator", .func = iteratorFrom },
     .{ .name = "Set", .func = SetConstructor },
     .{ .name = "Map", .func = MapConstructor },
     .{ .name = "Boolean", .func = BooleanConstructor },

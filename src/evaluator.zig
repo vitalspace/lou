@@ -16,6 +16,7 @@ const proxyMod = @import("./builtins/proxy.zig");
 const dateMethods = @import("./builtins/date/methods.zig");
 const symbolMod = @import("./builtins/symbol.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
+const iteratorMod = @import("./builtins/iterator.zig");
 const builtinProperties = @import("./builtins/properties.zig");
 const jsonMod = @import("./builtins/json/parse.zig");
 const eventEmitterMod = @import("./builtins/events.zig");
@@ -5630,7 +5631,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 return .{ .void = {} };
             } else if (value == .iterator) {
-                return .{ .void = {} };
+                return iteratorMod.getMember(env, value, m.property);
             } else if (value == .regexp) {
                 return regexpMod.getProperty(value.regexp, m.property);
             } else if (value == .symbol) {
@@ -6068,7 +6069,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             }
                             return try evaluateGeneratorThrow(value.generator, env, method_args.items);
                         }
-                        return .{ .void = {} };
+                        var helper_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, m.arguments.len);
+                        defer helper_args.deinit(env.allocator);
+                        for (m.arguments) |arg| try helper_args.append(env.allocator, try evaluate(arg, env));
+                        return try iteratorMod.callMethod(env, value, m.method, helper_args.items);
                     } else if (typedArrayMod.isManaged(value)) {
                         var typed_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, m.arguments.len);
                         defer typed_args.deinit(env.allocator);
@@ -6402,7 +6406,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (std.mem.eql(u8, m.method, "next")) {
                     return value.iterator.next(env.allocator, &env.arrays, &env.objects);
                 }
-                return .{ .void = {} };
+                var helper_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, m.arguments.len);
+                defer helper_args.deinit(env.allocator);
+                for (m.arguments) |arg| try helper_args.append(env.allocator, try evaluate(arg, env));
+                return try iteratorMod.callMethod(env, value, m.method, helper_args.items);
             } else if (value == .regexp) {
                 return try callRegExpMethod(value, m.method, m.arguments, env);
             } else if (value == .generator) {
@@ -6424,7 +6431,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     return try evaluateGeneratorThrow(value.generator, env, method_args.items);
                 }
-                return .{ .void = {} };
+                var helper_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, m.arguments.len);
+                defer helper_args.deinit(env.allocator);
+                for (m.arguments) |arg| try helper_args.append(env.allocator, try evaluate(arg, env));
+                return try iteratorMod.callMethod(env, value, m.method, helper_args.items);
             } else if (value == .symbol) {
                 return try callSymbolPrototypeMethod(m.method, value, m.arguments, env);
             } else if (value == .js_object) {

@@ -24,6 +24,7 @@ const objectPrototypeMod = @import("./builtins/object/prototype.zig");
 const coercion = @import("coercion.zig");
 const regexpMod = @import("./builtins/regex/regexp.zig");
 const typedArrayMod = @import("./builtins/typedarray.zig");
+const iteratorMod = @import("./builtins/iterator.zig");
 const symbolMod = @import("./builtins/symbol.zig");
 const eventEmitterMod = @import("./builtins/events.zig");
 
@@ -2597,6 +2598,8 @@ pub const VM = struct {
                         self.push(.{ .integer = @intCast(obj.string.len) });
                     } else if (typedArrayMod.isManaged(obj)) {
                         self.push(typedArrayMod.getMember(obj, p));
+                    } else if (obj == .iterator or obj == .generator) {
+                        self.push(iteratorMod.getMember(self.env, obj, p));
                     } else if (obj == .js_object) {
                         const type_tag = obj.js_object.properties.get("@@type");
                         if (type_tag != null and type_tag.? == .string) {
@@ -2985,8 +2988,18 @@ pub const VM = struct {
                                 .void => self.push(.{ .void = {} }),
                             }
                         } else if (obj == .iterator) {
-                            const v = obj.iterator.next(self.env.allocator, &self.env.arrays, &self.env.objects);
-                            self.push(v);
+                            if (std.mem.eql(u8, m, "next")) {
+                                const v = obj.iterator.next(self.env.allocator, &self.env.arrays, &self.env.objects);
+                                self.push(v);
+                            } else {
+                                const r = iteratorMod.callMethod(self.env, obj, m, args.items) catch {
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    self.push(.{ .void = {} });
+                                    continue;
+                                };
+                                if (try self.deliverBuiltinThrow()) continue;
+                                self.push(r);
+                            }
                         } else if (obj == .js_object) {
                             if (objectPrototypeMod.isBuiltinMethod(obj)) |stub| {
                                 if (std.mem.eql(u8, m, "call")) {
@@ -3179,7 +3192,13 @@ pub const VM = struct {
                                 const r_val = evaluateGeneratorThrow(obj.generator, self.env, args.items) catch @as(Value, .{ .void = {} });
                                 self.push(r_val);
                             } else {
-                                self.push(.{ .void = {} });
+                                const r = iteratorMod.callMethod(self.env, obj, m, args.items) catch {
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    self.push(.{ .void = {} });
+                                    continue;
+                                };
+                                if (try self.deliverBuiltinThrow()) continue;
+                                self.push(r);
                             }
                         } else if (obj == .string) {
                             args.insert(self.env.allocator, 0, obj) catch {};
@@ -3329,7 +3348,13 @@ pub const VM = struct {
                                 const r_val = evaluateGeneratorThrow(obj.generator, self.env, &.{}) catch @as(Value, .{ .void = {} });
                                 self.push(r_val);
                             } else {
-                                self.push(.{ .void = {} });
+                                const r = iteratorMod.callMethod(self.env, obj, m, &.{}) catch {
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    self.push(.{ .void = {} });
+                                    continue;
+                                };
+                                if (try self.deliverBuiltinThrow()) continue;
+                                self.push(r);
                             }
                         } else if (obj == .object) {
                             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj.object));
@@ -3377,8 +3402,18 @@ pub const VM = struct {
                                 .void => self.push(.{ .void = {} }),
                             }
                         } else if (obj == .iterator) {
-                            const v = obj.iterator.next(self.env.allocator, &self.env.arrays, &self.env.objects);
-                            self.push(v);
+                            if (std.mem.eql(u8, m, "next")) {
+                                const v = obj.iterator.next(self.env.allocator, &self.env.arrays, &self.env.objects);
+                                self.push(v);
+                            } else {
+                                const r = iteratorMod.callMethod(self.env, obj, m, &.{}) catch {
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    self.push(.{ .void = {} });
+                                    continue;
+                                };
+                                if (try self.deliverBuiltinThrow()) continue;
+                                self.push(r);
+                            }
                         } else if (obj == .js_object) {
                             const type_tag = obj.js_object.properties.get("@@type");
                             if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Set")) {
