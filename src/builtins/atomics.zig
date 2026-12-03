@@ -276,6 +276,25 @@ fn wait(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .string = "timed-out" } };
 }
 
+fn scheduleResolve(env: *Environment, resolver: Types.Value, ms: f64, value: Types.Value) void {
+    const root = env.root();
+    const args = root.allocator.dupe(Types.Value, &.{value}) catch return;
+    const id = root.next_timer_id;
+    root.next_timer_id += 1;
+    root.event_timers.append(root.allocator, .{
+        .id = id,
+        .due_ms = root.event_now_ms + ms,
+        .delay_ms = ms,
+        .interval_ms = null,
+        .callback = resolver,
+        .args = args,
+        .ref = false,
+        .is_immediate = false,
+    }) catch {
+        root.allocator.free(args);
+    };
+}
+
 fn waitAsync(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
     const kind = waitableKind(env, args) orelse return fail;
@@ -294,10 +313,17 @@ fn waitAsync(args: []Types.Value, env: *Environment) Types.BuiltinResult {
         result.properties.put("value", .{ .string = "not-equal" }) catch {};
         return .{ .value = .{ .js_object = result } };
     }
-    const promise = if (timeoutArg(args) != null)
-        promiseMod.createResolved(env, .{ .string = "timed-out" })
-    else
-        promiseMod.createPending(env);
+    const timeout = timeoutArg(args);
+    if (timeout == 0) {
+        result.properties.put("async", .{ .boolean = false }) catch {};
+        result.properties.put("value", .{ .string = "timed-out" }) catch {};
+        return .{ .value = .{ .js_object = result } };
+    }
+    const promise = promiseMod.createPending(env);
+    if (timeout) |ms| {
+        const resolver = promiseMod.makeResolver(env, promise, false);
+        scheduleResolve(env, resolver, ms, .{ .string = "timed-out" });
+    }
     result.properties.put("async", .{ .boolean = true }) catch {};
     result.properties.put("value", promise) catch {};
     return .{ .value = .{ .js_object = result } };

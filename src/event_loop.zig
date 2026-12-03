@@ -368,7 +368,18 @@ pub fn runEventLoop(env: *Environment) void {
         if (!hasRefTimer(root)) break;
         const index = findNextTimer(root) orelse break;
         const timer = root.event_timers.items[index];
-        if (timer.due_ms > root.event_now_ms) root.event_now_ms = timer.due_ms;
+        if (timer.due_ms > root.event_now_ms) {
+            // Advance real time too: timers must not fire early just because
+            // the loop processes virtual time.
+            if (root.io) |io| {
+                const wait_ms = timer.due_ms - root.event_now_ms;
+                if (wait_ms > 0 and wait_ms < @as(f64, std.math.maxInt(i32))) {
+                    const duration = std.Io.Duration.fromMilliseconds(@intFromFloat(@ceil(wait_ms)));
+                    std.Io.sleep(io, duration, .awake) catch {};
+                }
+            }
+            root.event_now_ms = timer.due_ms;
+        }
         // Reschedule intervals before running the callback so a callback that
         // clears its own interval is not run again.
         if (timer.interval_ms) |interval| {
