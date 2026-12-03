@@ -56,7 +56,7 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 ### C. Objetos y funciones
 - Depende de `object-model-and-functions.md`: `Object.getPrototypeOf`,
   `defineProperties`, descriptores, `Function`.
-- `Object.groupBy` ya existe; validar coerción de claves.
+- ✅ `Object.groupBy`/`Map.groupBy` con coerción `ToPropertyKey` (numbers, booleans, null, undefined y symbols) y claves arbitrarias en Map.
 - `Function.prototype.toString`, `name`, `length`.
 
 ### D. Arrays y strings

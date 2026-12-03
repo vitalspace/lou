@@ -28,6 +28,11 @@ fn toPropertyKey(v: Ast.Value, env: *Environment) ![]const u8 {
         .boolean => |b| if (b) "true" else "false",
         .null => "null",
         .void => "undefined",
+        .symbol => |sym| blk: {
+            const name = try Ast.symbolPropertyName(env.allocator, sym.property_key);
+            env.owned_strings.append(env.allocator, name) catch {};
+            break :blk name;
+        },
         else => "[object]",
     };
 }
@@ -43,8 +48,7 @@ fn findBucket(result_obj: *Ast.ObjectValue, key: []const u8) ?Ast.Value {
 
 /// `Object.groupBy(items, callbackFn)` — ES2024 static method.
 /// Groups elements of `items` into a new Object, where each key is the
-/// callback's return value coerced to a property key string. Items where
-/// the callback returns `undefined` or `null` are excluded.
+/// callback's return value coerced with ToPropertyKey.
 ///
 /// Currently only array inputs are supported (same limitation as Map.groupBy).
 pub fn GroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -101,10 +105,8 @@ pub fn GroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult
             return .{ .value = .{ .void = {} } };
         }
 
-        // Per ES2024: only undefined EXCLUDES an item; null is coerced via
-        // ToPropertyKey → "null" and is a valid property key.
-        if (key_value == .void) continue;
-
+        // ToPropertyKey of the callback result: undefined becomes
+        // "undefined" and null becomes "null".
         const key_str = toPropertyKey(key_value, env) catch continue;
 
         if (findBucket(result_obj, key_str)) |bucket| {
@@ -202,7 +204,7 @@ test "Object.groupBy groups by string key" {
     try testing.expectEqual(@as(usize, 1), grade_b.array.elements.items.len);
 }
 
-test "Object.groupBy excludes items where callback returns null/undefined" {
+test "Object.groupBy coerces null callback results to a key" {
     const allocator = testing.allocator;
     var env = try Environment.init(allocator, null);
     defer env.deinit();
@@ -266,4 +268,10 @@ test "Object.groupBy excludes items where callback returns null/undefined" {
     try testing.expectEqual(@as(usize, 2), kept.array.elements.items.len);
     try testing.expectEqual(@as(i64, -1), kept.array.elements.items[0].integer);
     try testing.expectEqual(@as(i64, 0), kept.array.elements.items[1].integer);
+    const null_bucket = out.properties.get("null") orelse {
+        try testing.expect(false);
+        return;
+    };
+    try testing.expectEqual(@as(usize, 1), null_bucket.array.elements.items.len);
+    try testing.expectEqual(@as(i64, 1), null_bucket.array.elements.items[0].integer);
 }
