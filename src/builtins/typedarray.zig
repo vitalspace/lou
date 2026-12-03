@@ -112,7 +112,7 @@ pub fn kindName(kind: Kind) []const u8 {
     return kindInfo(kind).name;
 }
 
-fn bufferIsDetached(value: Types.Value) bool {
+pub fn bufferIsDetached(value: Types.Value) bool {
     if (value != .js_object) return false;
     const flag = value.js_object.properties.get("@@detached") orelse return false;
     return flag == .boolean and flag.boolean;
@@ -1717,7 +1717,7 @@ fn bufferSlice(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .js_object = obj } };
 }
 
-fn detachBuffer(env: *Environment, buffer: Types.Value) void {
+pub fn detachBuffer(env: *Environment, buffer: Types.Value) void {
     _ = env;
     if (buffer != .js_object) return;
     if (bufferIsDetached(buffer)) return;

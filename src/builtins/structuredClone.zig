@@ -46,6 +46,7 @@ const CloneCtx = struct {
 
     fn cloneArrayBuffer(self: *CloneCtx, value: Types.Value) !Types.Value {
         const source = value.js_object;
+        if (typedArray.bufferIsDetached(value)) return self.dataCloneError("ArrayBuffer is detached");
         const raw = source.properties.get(typedArray.BUFFER_BYTES_KEY) orelse return self.dataCloneError("Invalid ArrayBuffer");
         if (raw != .string) return self.dataCloneError("Invalid ArrayBuffer");
 
@@ -133,12 +134,16 @@ const CloneCtx = struct {
 
 fn cloneArrayBufferValue(ctx: *CloneCtx, value: Types.Value) !Types.Value {
     if (!typedArray.isArrayBuffer(value)) {
-        return ctx.dataCloneError("Transfer list contains a non-ArrayBuffer value");
+        _ = throwError(ctx.env, "TypeError", .{ .string = "Transfer list contains a non-ArrayBuffer value" });
+        return error.Thrown;
     }
     if (value.js_object.properties.get(typedArray.TYPE_KEY)) |tag| {
         if (tag == .string and std.mem.eql(u8, tag.string, "SharedArrayBuffer")) {
             return ctx.dataCloneError("SharedArrayBuffer cannot be transferred");
         }
+    }
+    if (typedArray.bufferIsDetached(value)) {
+        return ctx.dataCloneError("ArrayBuffer is detached");
     }
     const key = @intFromPtr(value.js_object);
     if (ctx.seen.get(key)) |cached| return cached;
@@ -186,7 +191,7 @@ pub fn StructuredClone(args: []Types.Value, env: *Types.Environment) Types.Built
 
     // The transfer list detaches the source buffers once cloning succeeds.
     for (transferred.items) |source| {
-        source.js_object.properties.put(typedArray.BUFFER_BYTES_KEY, .{ .string = "" }) catch {};
+        typedArray.detachBuffer(env, source);
     }
 
     return .{ .value = cloned };
