@@ -1,10 +1,11 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
-`Number.prototype.toLocaleString` y los métodos genéricos de typed arrays
-listos; quedan `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, el
-`DataView` avanzado y otras APIs Intl.
+🟡 PARCIAL (2026-12-02) — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
+`Number.prototype.toLocaleString`, typed arrays genéricos, `Float16Array`,
+hex/base64, `ArrayBuffer` resizable, `DataView` completo, `Atomics`,
+`structuredClone` con transferencia y `toLocaleString` con locale están
+listos. Queda la migración `@@type` → prototypes y detalles de Intl/GC.
 
 ## Problema
 

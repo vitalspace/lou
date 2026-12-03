@@ -62,7 +62,9 @@ Implementado en esta etapa:
 
 Pendiente:
 
-- Sustituir el despacho `@@type` restante por métodos en prototypes.
+- Sustituir el despacho `@@type` restante por métodos en prototypes. El
+  contrato completo, invariantes y matriz de aceptación están en
+  [`specs/objects/builtin-dispatch-migration.md`](../../objects/builtin-dispatch-migration.md).
 
 Hecho el 2026-12-02:
 

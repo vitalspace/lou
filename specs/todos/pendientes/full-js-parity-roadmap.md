@@ -13,7 +13,7 @@ mida el progreso.
 
 ## Baseline actual
 
-- **144** fixtures de compatibilidad (`tests/compat/`).
+- **169** fixtures de compatibilidad (`tests/compat/`).
 - **1,197** tests Zig, 0 skipped.
 - Test262 runner operativo; baseline de 50 tests de
   `language/expressions`: **50 PASS / 0 FAIL / 0 CRASH**.
@@ -111,13 +111,13 @@ interno ni de todos los tests de host.
 | test262-harness | 🟡 async/module ejecutan; falta baseline amplio |
 | runtime-event-loop | ✅ timers, microtasks, `nextTick` |
 | modules-and-packages | 🟡 loader listo; faltan packages |
-| builtins-completion | 🟡 `fromAsync`, `PluralRules`, `Segmenter` |
+| builtins-completion | 🟡 Float16, hex/base64, ArrayBuffer resizable, DataView, Atomics, structuredClone y toLocaleString listos; faltan detalles de Intl/GC |
 | intl-and-timezones | 🟡 PluralRules/Segmenter; falta IANA |
-| node-platform-apis | 🟡 `process`/`Buffer`/streams; faltan fs/path/require |
+| node-platform-apis | 🟡 `process`/`Buffer`/streams, fs, path, os, events y `require`; faltan http y exports condicionales |
 | web-platform-apis | 🟡 P0; falta fetch/WebSocket/crypto/performance |
 | typescript-tooling | 🟡 stripping + checker; faltan source maps/tsconfig |
-| language-semantics | 🟡 strict/ASI/labels; faltan bordes de eval/with/regex |
-| object-model-and-functions | 🟡 typed arrays genéricos y `setPrototypeOf` restantes |
+| language-semantics | 🟢 criterios de aceptación cumplidos; falta baseline Test262 amplio |
+| object-model-and-functions | 🟡 typed arrays genéricos y `setPrototypeOf` listos; falta ejecutar la migración `@@type` → prototypes (contrato en `specs/objects/`) |
 
 ## Specs
 
