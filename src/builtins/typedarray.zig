@@ -653,6 +653,7 @@ fn makeConstructorObject(comptime kind: Kind) Types.BuiltinObjectImpl {
         .{ .name = "from", .func = makeFrom(kind) },
         .{ .name = "of", .func = makeOf(kind) },
         .{ .name = "fromHex", .func = staticFromHex },
+        .{ .name = "fromBase64", .func = staticFromBase64 },
     } else &[_]Types.BuiltinMethod{
         .{ .name = "from", .func = makeFrom(kind) },
         .{ .name = "of", .func = makeOf(kind) },
@@ -1424,6 +1425,219 @@ fn methodSetFromHex(args: []Types.Value, env: *Environment) Types.BuiltinResult 
     return .{ .value = .{ .js_object = result } };
 }
 
+const Base64Options = struct {
+    url: bool = false,
+    omit_padding: bool = false,
+    last: enum { loose, strict, stop } = .loose,
+};
+
+fn readBase64Options(env: *Environment, value: Types.Value, for_decode: bool) anyerror!Base64Options {
+    var opts = Base64Options{};
+    if (value == .void or value == .null) return opts;
+    if (value != .js_object) return opts;
+    const obj = value.js_object;
+    if (obj.properties.get("alphabet")) |a| {
+        if (a != .string or !(std.mem.eql(u8, a.string, "base64") or std.mem.eql(u8, a.string, "base64url"))) {
+            _ = throwError(env, "TypeError", .{ .string = "alphabet must be either 'base64' or 'base64url'" });
+            return error.Thrown;
+        }
+        opts.url = std.mem.eql(u8, a.string, "base64url");
+    }
+    if (obj.properties.get("omitPadding")) |p| opts.omit_padding = truthy(p);
+    if (for_decode) {
+        if (obj.properties.get("lastChunkHandling")) |l| {
+            if (l != .string) {
+                _ = throwError(env, "TypeError", .{ .string = "lastChunkHandling must be one of 'loose', 'strict' or 'stop-before-partial'" });
+                return error.Thrown;
+            }
+            if (std.mem.eql(u8, l.string, "loose")) {
+                opts.last = .loose;
+            } else if (std.mem.eql(u8, l.string, "strict")) {
+                opts.last = .strict;
+            } else if (std.mem.eql(u8, l.string, "stop-before-partial")) {
+                opts.last = .stop;
+            } else {
+                _ = throwError(env, "TypeError", .{ .string = "lastChunkHandling must be one of 'loose', 'strict' or 'stop-before-partial'" });
+                return error.Thrown;
+            }
+        }
+    }
+    return opts;
+}
+
+fn base64Alphabet(url: bool) []const u8 {
+    return if (url)
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    else
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+}
+
+fn base64Value(c: u8, url: bool) ?u8 {
+    return switch (c) {
+        'A'...'Z' => c - 'A',
+        'a'...'z' => c - 'a' + 26,
+        '0'...'9' => c - '0' + 52,
+        '+' => if (url) null else 62,
+        '/' => if (url) null else 63,
+        '-' => if (url) 62 else null,
+        '_' => if (url) 63 else null,
+        else => null,
+    };
+}
+
+fn isBase64Space(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == 0x0C or c == '\r';
+}
+
+fn methodToBase64(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const bytes = uint8Receiver(args, env) orelse return .{ .value = .{ .void = {} } };
+    const opts = readBase64Options(env, if (args.len > 1) args[1] else .{ .void = {} }, false) catch
+        return .{ .value = .{ .void = {} } };
+    const alphabet = base64Alphabet(opts.url);
+    const allocator = env.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    var i: usize = 0;
+    while (i + 3 <= bytes.len) : (i += 3) {
+        const n = (@as(u32, bytes[i]) << 16) | (@as(u32, bytes[i + 1]) << 8) | bytes[i + 2];
+        out.append(allocator, alphabet[(n >> 18) & 63]) catch {};
+        out.append(allocator, alphabet[(n >> 12) & 63]) catch {};
+        out.append(allocator, alphabet[(n >> 6) & 63]) catch {};
+        out.append(allocator, alphabet[n & 63]) catch {};
+    }
+    const rem = bytes.len - i;
+    if (rem == 1) {
+        const n = @as(u32, bytes[i]) << 16;
+        out.append(allocator, alphabet[(n >> 18) & 63]) catch {};
+        out.append(allocator, alphabet[(n >> 12) & 63]) catch {};
+        if (!opts.omit_padding) out.appendSlice(allocator, "==") catch {};
+    } else if (rem == 2) {
+        const n = (@as(u32, bytes[i]) << 16) | (@as(u32, bytes[i + 1]) << 8);
+        out.append(allocator, alphabet[(n >> 18) & 63]) catch {};
+        out.append(allocator, alphabet[(n >> 12) & 63]) catch {};
+        out.append(allocator, alphabet[(n >> 6) & 63]) catch {};
+        if (!opts.omit_padding) out.append(allocator, '=') catch {};
+    }
+    const owned = out.toOwnedSlice(allocator) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(allocator, owned) catch {};
+    return .{ .value = .{ .string = owned } };
+}
+
+const Base64Decode = struct { read: usize, written: usize };
+
+fn decodeBase64(input: []const u8, dest: []u8, opts: Base64Options) !Base64Decode {
+    var i: usize = 0;
+    var written: usize = 0;
+    while (true) {
+        const chunk_start = i;
+        var data: [4]u8 = undefined;
+        var data_count: usize = 0;
+        var pads: usize = 0;
+        var counted: usize = 0;
+        var j = i;
+        while (counted < 4 and j < input.len) {
+            const c = input[j];
+            if (isBase64Space(c)) {
+                j += 1;
+                continue;
+            }
+            if (c == '=') {
+                pads += 1;
+                counted += 1;
+                j += 1;
+                continue;
+            }
+            if (pads > 0) return error.InvalidBase64;
+            data[data_count] = base64Value(c, opts.url) orelse return error.InvalidBase64;
+            data_count += 1;
+            counted += 1;
+            j += 1;
+        }
+        if (counted == 0) return .{ .read = chunk_start, .written = written };
+        if (pads > 0 and counted < 4) return error.InvalidBase64;
+        if (pads > 2) return error.InvalidBase64;
+        var needed: usize = 0;
+        if (counted == 4) {
+            needed = switch (pads) {
+                0 => 3,
+                1 => 2,
+                2 => 1,
+                else => return error.InvalidBase64,
+            };
+        } else {
+            switch (opts.last) {
+                .stop => return .{ .read = chunk_start, .written = written },
+                .strict => return error.InvalidBase64,
+                .loose => {},
+            }
+            needed = switch (data_count) {
+                2 => 1,
+                3 => 2,
+                else => return error.InvalidBase64,
+            };
+        }
+        if (written + needed > dest.len) return .{ .read = chunk_start, .written = written };
+        dest[written] = (data[0] << 2) | (data[1] >> 4);
+        if (needed >= 2) dest[written + 1] = ((data[1] & 0x0F) << 4) | (data[2] >> 2);
+        if (needed >= 3) dest[written + 2] = ((data[2] & 0x03) << 6) | data[3];
+        written += needed;
+        i = j;
+        if (pads > 0) {
+            // Nothing but whitespace may follow a padded chunk.
+            var k = j;
+            while (k < input.len) : (k += 1) {
+                if (!isBase64Space(input[k])) return error.InvalidBase64;
+            }
+            return .{ .read = j, .written = written };
+        }
+    }
+}
+
+fn throwInvalidBase64(env: *Environment) void {
+    _ = throwError(env, "SyntaxError", .{ .string = "Invalid base64 string" });
+}
+
+fn staticFromBase64(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or args[0] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "Input must be a string" });
+        return fail;
+    }
+    const opts = readBase64Options(env, if (args.len > 1) args[1] else .{ .void = {} }, true) catch return fail;
+    const input = args[0].string;
+    const max = input.len / 4 * 3 + 3;
+    const tmp = env.allocator.alloc(u8, max) catch return fail;
+    defer env.allocator.free(tmp);
+    const decoded = decodeBase64(input, tmp, opts) catch {
+        throwInvalidBase64(env);
+        return fail;
+    };
+    const buffer_obj = allocateBuffer(env, decoded.written, false) catch return fail;
+    const view = createView(env, .uint8, .{ .js_object = buffer_obj }, 0, decoded.written) catch return fail;
+    const dest = rawBytes(view) orelse return fail;
+    @memcpy(dest, tmp[0..decoded.written]);
+    return .{ .value = view };
+}
+
+fn methodSetFromBase64(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    const dest = uint8Receiver(args, env) orelse return fail;
+    if (args.len < 2 or args[1] != .string) {
+        _ = throwError(env, "TypeError", .{ .string = "Input must be a string" });
+        return fail;
+    }
+    const opts = readBase64Options(env, if (args.len > 2) args[2] else .{ .void = {} }, true) catch return fail;
+    const decoded = decodeBase64(args[1].string, dest, opts) catch {
+        throwInvalidBase64(env);
+        return fail;
+    };
+    const result = Ast.ObjectValue.init(env.allocator) catch return fail;
+    env.objects.append(env.allocator, result) catch return fail;
+    result.properties.put("read", .{ .integer = @intCast(decoded.read) }) catch {};
+    result.properties.put("written", .{ .integer = @intCast(decoded.written) }) catch {};
+    return .{ .value = .{ .js_object = result } };
+}
+
 pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
     .name = "TypedArray",
     .methods = &[_]Types.BuiltinMethod{
@@ -1460,6 +1674,8 @@ pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "at", .func = makeTypedMethod(.at) },
         .{ .name = "toHex", .func = methodToHex },
         .{ .name = "setFromHex", .func = methodSetFromHex },
+        .{ .name = "toBase64", .func = methodToBase64 },
+        .{ .name = "setFromBase64", .func = methodSetFromBase64 },
         .{ .name = "keys", .func = makeTypedMethod(.keys) },
         .{ .name = "values", .func = makeTypedMethod(.values) },
         .{ .name = "entries", .func = makeTypedMethod(.entries) },
