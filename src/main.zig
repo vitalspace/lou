@@ -203,7 +203,7 @@ pub fn main(init: std.process.Init) !void {
         "DisposableStack", "ArrayBuffer", "SharedArrayBuffer", "DataView",
         "Int8Array",    "Uint8Array",    "Uint8ClampedArray", "Int16Array",
         "Uint16Array",  "Int32Array",    "Uint32Array",  "Float32Array",
-        "Float64Array", "BigInt64Array", "BigUint64Array",
+        "Float64Array", "Float16Array",  "BigInt64Array", "BigUint64Array",
     };
     for (extra_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
     // Typed arrays share one method table (TypedArray.prototype); the
@@ -212,7 +212,7 @@ pub fn main(init: std.process.Init) !void {
     const typed_array_names = [_][]const u8{
         "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
         "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
-        "Float64Array", "BigInt64Array", "BigUint64Array",
+        "Float64Array", "Float16Array", "BigInt64Array", "BigUint64Array",
     };
     const typed_array_methods = [_][]const u8{
         "set", "subarray", "slice", "fill", "copyWithin", "map", "filter",
@@ -238,6 +238,11 @@ pub fn main(init: std.process.Init) !void {
     for (typed_array_names) |name| {
         const proto = env_.getBuiltinPrototype(name) orelse continue;
         proto.prototype = typed_array_proto;
+        if (env_.getBuiltinObject(name)) |impl| {
+            if (impl.getProperty("BYTES_PER_ELEMENT")) |bpe| {
+                try proto.properties.put("BYTES_PER_ELEMENT", bpe);
+            }
+        }
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &typed_array_methods);
     }
     if (env_.getBuiltinPrototype("Uint8Array")) |proto| {

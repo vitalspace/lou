@@ -1,0 +1,18 @@
+console.log(typeof Float16Array, Float16Array.BYTES_PER_ELEMENT, Float16Array.prototype.BYTES_PER_ELEMENT);
+const a = new Float16Array([0, 1, 0.5, 65504, 65520, -2, 1 / 3]);
+console.log(a.length, a.byteLength, a[0], a[1], a[2], a[3], a[4], a[5]);
+console.log(a[6].toFixed(5));
+console.log(a.map(x => x + 1).join(','));
+console.log(Array.from(a.slice(1, 3)).join(','));
+console.log(a.reduce((x, y) => x + y, 0).toFixed(3));
+const nan = new Float16Array([NaN, Infinity, -Infinity]);
+console.log(nan[0] !== nan[0], nan[1], nan[2]);
+const buf = new ArrayBuffer(4);
+const view = new DataView(buf);
+view.setFloat16(0, 1.5);
+console.log(view.getFloat16(0));
+const t = new Float16Array(buf);
+t[1] = 2.25;
+console.log(Array.from(t).join(','), t.byteOffset, t.buffer === buf);
+console.log(Float16Array.from([1, 2]).join(','), Float16Array.of(3, 4).join(','));
+console.log(new Float16Array(3).join(','));

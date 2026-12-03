@@ -26,6 +26,7 @@ pub const Kind = enum {
     uint32,
     float32,
     float64,
+    float16,
     bigint64,
     biguint64,
 };
@@ -46,6 +47,7 @@ fn kindInfo(kind: Kind) KindInfo {
         .uint32 => .{ .name = "Uint32Array", .bpe = 4 },
         .float32 => .{ .name = "Float32Array", .bpe = 4 },
         .float64 => .{ .name = "Float64Array", .bpe = 8 },
+        .float16 => .{ .name = "Float16Array", .bpe = 2 },
         .bigint64 => .{ .name = "BigInt64Array", .bpe = 8 },
         .biguint64 => .{ .name = "BigUint64Array", .bpe = 8 },
     };
@@ -57,6 +59,7 @@ pub fn isConstructorName(name: []const u8) bool {
         "Int8Array",     "Uint8Array",        "Uint8ClampedArray",
         "Int16Array",    "Uint16Array",       "Int32Array",
         "Uint32Array",   "Float32Array",      "Float64Array",
+        "Float16Array",
         "BigInt64Array", "BigUint64Array",
     };
     for (names) |n| if (std.mem.eql(u8, n, name)) return true;
@@ -391,6 +394,7 @@ pub fn getElement(value: Types.Value, index: usize, env: *Environment) Types.Val
         .uint32 => .{ .integer = readU32(bytes, off, true) },
         .float32 => .{ .float = @as(f64, @as(f32, @bitCast(readU32(bytes, off, true)))) },
         .float64 => .{ .float = @as(f64, @bitCast(readU64(bytes, off, true))) },
+        .float16 => .{ .float = @as(f64, @as(f16, @bitCast(readU16(bytes, off, true)))) },
         .bigint64 => signedToBigInt(env, @as(i64, @bitCast(readU64(bytes, off, true)))),
         .biguint64 => integerToBigInt(env, readU64(bytes, off, true)),
     };
@@ -432,6 +436,7 @@ pub fn writeElement(value: Types.Value, index: usize, new_value: Types.Value, en
                 .uint32 => writeU32(bytes, off, f64ToU32(f), true),
                 .float32 => writeU32(bytes, off, @bitCast(@as(f32, @floatCast(f))), true),
                 .float64 => writeU64(bytes, off, @bitCast(f), true),
+                .float16 => writeU16(bytes, off, @bitCast(@as(f16, @floatCast(f))), true),
                 .bigint64, .biguint64 => unreachable,
             }
         },
@@ -718,6 +723,7 @@ pub const INT32ARRAY_OBJECT = makeConstructorObject(.int32);
 pub const UINT32ARRAY_OBJECT = makeConstructorObject(.uint32);
 pub const FLOAT32ARRAY_OBJECT = makeConstructorObject(.float32);
 pub const FLOAT64ARRAY_OBJECT = makeConstructorObject(.float64);
+pub const FLOAT16ARRAY_OBJECT = makeConstructorObject(.float16);
 pub const BIGINT64ARRAY_OBJECT = makeConstructorObject(.bigint64);
 pub const BIGUINT64ARRAY_OBJECT = makeConstructorObject(.biguint64);
 
@@ -730,6 +736,7 @@ pub const Int32ArrayConstructor = makeTypedConstructor(.int32);
 pub const Uint32ArrayConstructor = makeTypedConstructor(.uint32);
 pub const Float32ArrayConstructor = makeTypedConstructor(.float32);
 pub const Float64ArrayConstructor = makeTypedConstructor(.float64);
+pub const Float16ArrayConstructor = makeTypedConstructor(.float16);
 pub const BigInt64ArrayConstructor = makeTypedConstructor(.bigint64);
 pub const BigUint64ArrayConstructor = makeTypedConstructor(.biguint64);
 
@@ -1763,12 +1770,12 @@ pub const BUFFER_METHODS_OBJECT = Types.BuiltinObjectImpl{
     },
 };
 
-const DvType = enum { int8, uint8, int16, uint16, int32, uint32, float32, float64, bigint64, biguint64 };
+const DvType = enum { int8, uint8, int16, uint16, int32, uint32, float32, float64, float16, bigint64, biguint64 };
 
 fn dvWidth(t: DvType) usize {
     return switch (t) {
         .int8, .uint8 => 1,
-        .int16, .uint16 => 2,
+        .int16, .uint16, .float16 => 2,
         .int32, .uint32, .float32 => 4,
         .float64, .bigint64, .biguint64 => 8,
     };
@@ -1784,6 +1791,7 @@ fn dvMethodName(t: DvType, set: bool) []const u8 {
         .uint32 => if (set) "setUint32" else "getUint32",
         .float32 => if (set) "setFloat32" else "getFloat32",
         .float64 => if (set) "setFloat64" else "getFloat64",
+        .float16 => if (set) "setFloat16" else "getFloat16",
         .bigint64 => if (set) "setBigInt64" else "getBigInt64",
         .biguint64 => if (set) "setBigUint64" else "getBigUint64",
     };
@@ -1839,6 +1847,7 @@ fn dataViewGet(comptime t: DvType, args: []Types.Value, env: *Environment) Types
         .uint32 => .{ .value = .{ .integer = readU32(bytes, off, little) } },
         .float32 => .{ .value = .{ .float = @as(f64, @as(f32, @bitCast(readU32(bytes, off, little)))) } },
         .float64 => .{ .value = .{ .float = @as(f64, @bitCast(readU64(bytes, off, little))) } },
+        .float16 => .{ .value = .{ .float = @as(f64, @as(f16, @bitCast(readU16(bytes, off, little)))) } },
         .bigint64 => .{ .value = signedToBigInt(env, @as(i64, @bitCast(readU64(bytes, off, little)))) },
         .biguint64 => .{ .value = integerToBigInt(env, readU64(bytes, off, little)) },
     };
@@ -1867,6 +1876,7 @@ fn dataViewSet(comptime t: DvType, args: []Types.Value, env: *Environment) Types
         .uint32 => writeU32(bytes, off, f64ToU32(valueToF64(args[2]) orelse 0), little),
         .float32 => writeU32(bytes, off, @bitCast(@as(f32, @floatCast(valueToF64(args[2]) orelse 0))), little),
         .float64 => writeU64(bytes, off, @bitCast(valueToF64(args[2]) orelse 0), little),
+        .float16 => writeU16(bytes, off, @bitCast(@as(f16, @floatCast(valueToF64(args[2]) orelse 0))), little),
         .bigint64, .biguint64 => {
             if (args[2] != .big_int) {
                 _ = throwError(env, "TypeError", .{ .string = "Cannot convert a non-BigInt value to a BigInt" });
@@ -1890,8 +1900,10 @@ fn makeDvMethod(comptime t: DvType, comptime set: bool) Types.BuiltinFn {
     }.method;
 }
 
-fn makeDataViewMethods() [20]Types.BuiltinMethod {
-    var methods: [20]Types.BuiltinMethod = undefined;
+const dv_method_count = 2 * @typeInfo(DvType).@"enum".field_values.len;
+
+fn makeDataViewMethods() [dv_method_count]Types.BuiltinMethod {
+    var methods: [dv_method_count]Types.BuiltinMethod = undefined;
     var i: usize = 0;
     const enum_info = @typeInfo(DvType).@"enum";
     inline for (enum_info.field_values) |value| {

@@ -167,6 +167,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Uint32Array", .func = typed.Uint32ArrayConstructor },
     .{ .name = "Float32Array", .func = typed.Float32ArrayConstructor },
     .{ .name = "Float64Array", .func = typed.Float64ArrayConstructor },
+    .{ .name = "Float16Array", .func = typed.Float16ArrayConstructor },
     .{ .name = "BigInt64Array", .func = typed.BigInt64ArrayConstructor },
     .{ .name = "BigUint64Array", .func = typed.BigUint64ArrayConstructor },
     .{ .name = "@@destructureToArray", .func = DestructureToArray },

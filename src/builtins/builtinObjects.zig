@@ -107,6 +107,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &typed.UINT32ARRAY_OBJECT,
     &typed.FLOAT32ARRAY_OBJECT,
     &typed.FLOAT64ARRAY_OBJECT,
+    &typed.FLOAT16ARRAY_OBJECT,
     &typed.BIGINT64ARRAY_OBJECT,
     &typed.BIGUINT64ARRAY_OBJECT,
     &temporal.TEMPORAL_OBJECT,
