@@ -71,7 +71,8 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
   `toReversed`, `toSorted`, `with` y `toLocaleString` (separador por defecto).
 - `toLocaleString` aún no negocia locale/separador con `Intl`.
 - ✅ `Uint8Array` `toHex`/`fromHex`/`setFromHex` y `toBase64`/`fromBase64`/`setFromBase64` (ES2025), con alfabetos, padding y `lastChunkHandling`.
-- `ArrayBuffer` resizable/transfer, `SharedArrayBuffer`, `DataView` completo.
+- ✅ `ArrayBuffer.prototype.transfer`/`transferToFixedLength`, `detached`, `resizable` (false), `maxByteLength` y `resize` (TypeError en buffers fijos).
+- `ArrayBuffer` resizable real, `SharedArrayBuffer`, `DataView` completo.
 - `structuredClone`: tipos soportados, transferencia y errores.
 
 ## Estrategia

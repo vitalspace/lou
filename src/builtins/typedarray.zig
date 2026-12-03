@@ -109,8 +109,17 @@ pub fn kindName(kind: Kind) []const u8 {
     return kindInfo(kind).name;
 }
 
+fn bufferIsDetached(value: Types.Value) bool {
+    if (value != .js_object) return false;
+    const flag = value.js_object.properties.get("@@detached") orelse return false;
+    return flag == .boolean and flag.boolean;
+}
+
 pub fn getLength(value: Types.Value) usize {
     if (!isTypedArray(value)) return 0;
+    if (value.js_object.properties.get(TYPED_BUFFER_KEY)) |buffer| {
+        if (bufferIsDetached(buffer)) return 0;
+    }
     const raw = value.js_object.properties.get(TYPED_LENGTH_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
     return @intCast(raw.integer);
@@ -1687,6 +1696,10 @@ pub const TYPED_ARRAY_METHODS_OBJECT = Types.BuiltinObjectImpl{
 fn bufferSlice(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
     if (args.len < 1 or !isArrayBuffer(args[0])) return fail;
+    if (bufferIsDetached(args[0])) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer" });
+        return fail;
+    }
     const bytes = getBytesFromBuffer(args[0]) orelse return fail;
     const begin = if (args.len > 1) normalizeIndex(args[1], bytes.len, 0) else 0;
     const end = if (args.len > 2) normalizeIndex(args[2], bytes.len, bytes.len) else bytes.len;
@@ -1697,10 +1710,56 @@ fn bufferSlice(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .js_object = obj } };
 }
 
+fn detachBuffer(env: *Environment, buffer: Types.Value) void {
+    _ = env;
+    if (buffer != .js_object) return;
+    if (bufferIsDetached(buffer)) return;
+    // The backing bytes are already owned by the environment; dropping the
+    // property reference is enough for teardown to release them.
+    buffer.js_object.properties.put("@@detached", .{ .boolean = true }) catch {};
+    buffer.js_object.properties.put(BUFFER_BYTES_KEY, .{ .string = "" }) catch {};
+}
+
+fn bufferTransfer(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 1 or !isArrayBuffer(args[0])) return fail;
+    if (bufferIsDetached(args[0])) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer" });
+        return fail;
+    }
+    const bytes = getBytesFromBuffer(args[0]) orelse return fail;
+    const new_len = if (args.len > 1 and args[1] != .void)
+        (toIndex(args[1]) orelse {
+            _ = throwError(env, "RangeError", .{ .string = "Invalid ArrayBuffer length" });
+            return fail;
+        })
+    else
+        bytes.len;
+    const new_buffer = allocateBuffer(env, new_len, false) catch return fail;
+    const out = getBytesFromBuffer(.{ .js_object = new_buffer }) orelse return fail;
+    const n = @min(bytes.len, new_len);
+    if (n > 0) @memcpy(out[0..n], bytes[0..n]);
+    detachBuffer(env, args[0]);
+    return .{ .value = .{ .js_object = new_buffer } };
+}
+
+fn bufferResize(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    if (args.len < 1 or !isArrayBuffer(args[0]) or bufferIsDetached(args[0])) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot perform ArrayBuffer.prototype.resize on a detached ArrayBuffer" });
+        return .{ .value = .{ .void = {} } };
+    }
+    // Fixed-length buffers are not resizable.
+    _ = throwError(env, "TypeError", .{ .string = "Cannot resize an ArrayBuffer that is not resizable" });
+    return .{ .value = .{ .void = {} } };
+}
+
 pub const BUFFER_METHODS_OBJECT = Types.BuiltinObjectImpl{
     .name = "ArrayBufferPrototype",
     .methods = &[_]Types.BuiltinMethod{
         .{ .name = "slice", .func = bufferSlice },
+        .{ .name = "transfer", .func = bufferTransfer },
+        .{ .name = "transferToFixedLength", .func = bufferTransfer },
+        .{ .name = "resize", .func = bufferResize },
     },
 };
 
@@ -1857,7 +1916,10 @@ pub const DATAVIEW_METHODS_OBJECT = Types.BuiltinObjectImpl{
 
 pub fn hasProperty(value: Types.Value, property: []const u8) bool {
     if (isArrayBuffer(value)) {
-        if (std.mem.eql(u8, property, "byteLength")) return true;
+        if (std.mem.eql(u8, property, "byteLength") or
+            std.mem.eql(u8, property, "detached") or
+            std.mem.eql(u8, property, "resizable") or
+            std.mem.eql(u8, property, "maxByteLength")) return true;
         return BUFFER_METHODS_OBJECT.getMethod(property) != null or value.js_object.properties.contains(property);
     }
     if (isDataView(value)) {
@@ -1890,6 +1952,9 @@ pub fn getMember(value: Types.Value, property: []const u8) Types.Value {
     if (isArrayBuffer(value)) {
         const bytes = getBytesFromBuffer(value) orelse return .{ .void = {} };
         if (std.mem.eql(u8, property, "byteLength")) return .{ .integer = @intCast(bytes.len) };
+        if (std.mem.eql(u8, property, "detached")) return .{ .boolean = bufferIsDetached(value) };
+        if (std.mem.eql(u8, property, "resizable")) return .{ .boolean = false };
+        if (std.mem.eql(u8, property, "maxByteLength")) return .{ .integer = @intCast(bytes.len) };
         if (BUFFER_METHODS_OBJECT.getMethod(property) != null) return .{ .object = @ptrCast(&BUFFER_METHODS_OBJECT) };
         return value.js_object.properties.get(property) orelse .{ .void = {} };
     }

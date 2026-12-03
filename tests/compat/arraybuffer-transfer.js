@@ -1,0 +1,26 @@
+function show(label, fn) { try { console.log(label, JSON.stringify(fn())); } catch (e) { console.log(label, e.name); } }
+const b = new ArrayBuffer(4);
+new Uint8Array(b).set([1, 2, 3, 4]);
+const t = b.transfer();
+console.log("old", b.byteLength, b.detached, "new", t.byteLength, t.detached);
+console.log("copied", Array.from(new Uint8Array(t)));
+show("slice-detached", () => b.slice(0).byteLength);
+show("transfer-detached", () => b.transfer());
+const c = new ArrayBuffer(4);
+new Uint8Array(c).set([1, 2, 3, 4]);
+const smaller = c.transfer(2);
+console.log("smaller", smaller.byteLength, Array.from(new Uint8Array(smaller)), c.detached);
+const d = new ArrayBuffer(4);
+new Uint8Array(d).set([1, 2, 3, 4]);
+const bigger = d.transfer(6);
+console.log("bigger", bigger.byteLength, Array.from(new Uint8Array(bigger)));
+const e = new ArrayBuffer(2);
+const fixed = e.transferToFixedLength(3);
+console.log("fixed", fixed.byteLength, e.detached);
+const f = new ArrayBuffer(2);
+console.log("props", f.resizable, f.maxByteLength, f.detached);
+show("resize", () => f.resize(4));
+const view = new Uint8Array(new ArrayBuffer(4));
+const buf = view.buffer;
+buf.transfer();
+console.log("view after", view.length, view.byteLength, view[0]);

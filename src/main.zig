@@ -245,7 +245,7 @@ pub fn main(init: std.process.Init) !void {
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "TypedArray", &methods);
     }
     if (env_.getBuiltinPrototype("ArrayBuffer")) |proto| {
-        const methods = [_][]const u8{"slice"};
+        const methods = [_][]const u8{ "slice", "transfer", "transferToFixedLength", "resize" };
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);
     }
     if (env_.getBuiltinPrototype("SharedArrayBuffer")) |proto| {
