@@ -191,8 +191,8 @@ zig build test
 Current status:
 
 - **1,188** Zig tests pass, with no skipped tests.
-- **162** JavaScript compatibility fixtures.
-- **162** match their reference output: Node for 161 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
+- **163** JavaScript compatibility fixtures.
+- **163** match their reference output: Node for 162 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
 - Template literals support nested substitutions and tagged templates, including `String.raw` tags and template-object `.raw` segments.
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
 

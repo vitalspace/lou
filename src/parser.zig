@@ -1900,7 +1900,7 @@ pub const Parser = struct {
         try props.append(this.allocator, .{ .key = "length", .value = length_node });
 
         const template_obj = try this.allocator.create(ast.Node);
-        template_obj.* = .{ .ObjectLiteral = .{ .properties = try props.toOwnedSlice(this.allocator) } };
+        template_obj.* = .{ .ObjectLiteral = .{ .properties = try props.toOwnedSlice(this.allocator), .is_template = true } };
 
         var args = std.ArrayList(*ast.Node).empty;
         defer args.deinit(this.allocator);

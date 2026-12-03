@@ -1679,6 +1679,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .array = array_obj };
         },
         .ObjectLiteral => |o| {
+            if (o.is_template) {
+                if (node.ObjectLiteral.cached_template) |cached| return cached;
+            }
             const obj = try ast.ObjectValue.init(env.allocator);
             errdefer obj.deinit();
             obj.prototype = env.objectPrototype();
@@ -1757,6 +1760,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             try env.objects.append(env.allocator, obj);
+            if (o.is_template) {
+                // Template objects are frozen and cached per site.
+                obj.frozen = true;
+                obj.sealed = true;
+                obj.extensible = false;
+                obj.setDescriptor("raw", .{ .writable = false, .enumerable = false, .configurable = false }) catch {};
+                obj.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = false }) catch {};
+                node.ObjectLiteral.cached_template = .{ .js_object = obj };
+            }
             return .{ .js_object = obj };
         },
         .ArrayIndex => |a| {

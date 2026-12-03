@@ -146,6 +146,10 @@ pub const Node = union(NodeType) {
     },
     ObjectLiteral: struct {
         properties: []Property,
+        /// Tagged-template site object: the same object (and `raw` array)
+        /// must be reused every time this site is evaluated.
+        is_template: bool = false,
+        cached_template: ?Value = null,
     },
     DestructureRest: struct {
         source: *Node,
