@@ -22,3 +22,19 @@ try { Atomics.load(new Float64Array(1), 0); } catch (e) { console.log(e.name); }
 try { Atomics.load(a, 100); } catch (e) { console.log(e.name); }
 try { Atomics.load(a, -1); } catch (e) { console.log(e.name); }
 try { Atomics.load([], 0); } catch (e) { console.log(e.name); }
+const b = new BigInt64Array(new SharedArrayBuffer(24));
+console.log(Atomics.store(b, 0, 5n), Atomics.load(b, 0));
+console.log(Atomics.add(b, 0, 3n), Atomics.load(b, 0));
+console.log(Atomics.sub(b, 0, 10n), Atomics.load(b, 0));
+console.log(Atomics.and(b, 0, 0xFFn), Atomics.load(b, 0));
+console.log(Atomics.or(b, 0, 0x100n), Atomics.load(b, 0));
+console.log(Atomics.xor(b, 0, 0x3n), Atomics.load(b, 0));
+console.log(Atomics.exchange(b, 0, -1n), Atomics.load(b, 0));
+console.log(Atomics.compareExchange(b, 0, -1n, 7n), Atomics.load(b, 0));
+console.log(Atomics.compareExchange(b, 0, -1n, 9n), Atomics.load(b, 0));
+const u = new BigUint64Array(new SharedArrayBuffer(16));
+Atomics.store(u, 0, 18446744073709551615n);
+console.log(Atomics.load(u, 0), Atomics.add(u, 0, 2n), Atomics.load(u, 0));
+console.log(typeof Atomics.pause, Atomics.pause());
+try { Atomics.load(b, 100); } catch (e) { console.log(e.name); }
+try { Atomics.add(new Int32Array(1), 0, 1n); } catch (e) { console.log(e.name); }

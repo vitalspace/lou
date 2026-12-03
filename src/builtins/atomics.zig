@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const Types = @import("../types/types.zig");
+const Ast = @import("../ast.zig");
 const Environment = @import("../evaluator.zig").Environment;
 const typedArray = @import("typedarray.zig");
 const throwError = @import("error.zig").throwError;
@@ -61,10 +62,14 @@ fn signedOf(kind: typedArray.Kind) bool {
     };
 }
 
+fn maskOf(kind: typedArray.Kind) u64 {
+    const bits = bitsOf(kind);
+    return if (bits == 64) std.math.maxInt(u64) else (@as(u64, 1) << @as(u6, @intCast(bits))) - 1;
+}
+
 fn wrap(kind: typedArray.Kind, raw: u64) i64 {
     const bits = bitsOf(kind);
-    const mask: u64 = if (bits == 64) std.math.maxInt(u64) else (@as(u64, 1) << @as(u6, @intCast(bits))) - 1;
-    const value = raw & mask;
+    const value = raw & maskOf(kind);
     if (!signedOf(kind)) return @intCast(value);
     const sign: u64 = @as(u64, 1) << @as(u6, @intCast(bits - 1));
     if (value & sign == 0) return @intCast(value);
@@ -75,11 +80,13 @@ fn toRaw(value: Types.Value) ?u64 {
     return switch (value) {
         .integer => |i| @bitCast(i),
         .float => |f| if (std.math.isNan(f)) 0 else @bitCast(@as(i64, @intFromFloat(@trunc(f)))),
+        .big_int => |b| b.toU64(),
         else => null,
     };
 }
 
 fn sameValue(a: Types.Value, b: Types.Value) bool {
+    if (a == .big_int and b == .big_int) return Ast.BigIntValue.compare(a.big_int, b.big_int) == .eq;
     if (a == .integer and b == .float) return @as(f64, @floatFromInt(a.integer)) == b.float;
     if (a == .float and b == .integer) return a.float == @as(f64, @floatFromInt(b.integer));
     if (@backingInt(a) != @backingInt(b)) return false;
@@ -100,15 +107,26 @@ fn storeValue(env: *Environment, view: Types.Value, index: usize, value: Types.V
 
 const Op = enum { load, store, add, sub, and_, or_, xor, exchange, compare_exchange };
 
+fn operandsOk(env: *Environment, kind: typedArray.Kind, args: []Types.Value) bool {
+    const is_big = kind == .bigint64 or kind == .biguint64;
+    for (args[2..]) |value| {
+        if (is_big and value != .big_int) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot convert a value to a BigInt" });
+            return false;
+        }
+        if (!is_big and value == .big_int) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot convert a BigInt value to a number" });
+            return false;
+        }
+    }
+    return true;
+}
+
 fn makeOp(comptime op: Op) Types.BuiltinFn {
     return struct {
         fn method(args: []Types.Value, env: *Environment) Types.BuiltinResult {
             const kind = atomicsKind(args) orelse return failType(env, "Atomics operation requires an integer typed array");
-            if (kind == .bigint64 or kind == .biguint64) {
-                // BigInt atomics need BigInt arithmetic; keep the validation
-                // honest instead of returning wrong numbers.
-                return failType(env, "Atomics on BigInt arrays is not supported yet");
-            }
+            if (!operandsOk(env, kind, args)) return .{ .value = .{ .void = {} } };
             const index = indexArg(args, env) orelse return .{ .value = .{ .void = {} } };
             if (index >= typedArray.getLength(args[0])) return failRange(env, "index is out of range");
             const old_value = loadValue(env, args[0], index);
@@ -117,19 +135,19 @@ fn makeOp(comptime op: Op) Types.BuiltinFn {
             switch (op) {
                 .load => return .{ .value = old_value },
                 .store => {
-                    storeValue(env, args[0], index, wrapValue(kind, operand_raw));
-                    return .{ .value = wrapValue(kind, operand_raw) };
+                    const stored = wrapValue(env, kind, operand_raw);
+                    storeValue(env, args[0], index, stored);
+                    return .{ .value = stored };
                 },
                 .exchange => {
-                    storeValue(env, args[0], index, wrapValue(kind, operand_raw));
+                    storeValue(env, args[0], index, wrapValue(env, kind, operand_raw));
                     return .{ .value = old_value };
                 },
                 .compare_exchange => {
                     const expected_raw = if (args.len > 2) (toRaw(args[2]) orelse 0) else 0;
                     const replacement_raw = if (args.len > 3) (toRaw(args[3]) orelse 0) else 0;
-                    const masked_expected = @as(u64, @bitCast(wrap(kind, expected_raw)));
-                    if (old_raw == masked_expected) {
-                        storeValue(env, args[0], index, wrapValue(kind, replacement_raw));
+                    if (old_raw & maskOf(kind) == expected_raw & maskOf(kind)) {
+                        storeValue(env, args[0], index, wrapValue(env, kind, replacement_raw));
                     }
                     return .{ .value = old_value };
                 },
@@ -142,7 +160,7 @@ fn makeOp(comptime op: Op) Types.BuiltinFn {
                         .xor => old_raw ^ operand_raw,
                         else => unreachable,
                     };
-                    storeValue(env, args[0], index, wrapValue(kind, combined));
+                    storeValue(env, args[0], index, wrapValue(env, kind, combined));
                     return .{ .value = old_value };
                 },
             }
@@ -150,7 +168,21 @@ fn makeOp(comptime op: Op) Types.BuiltinFn {
     }.method;
 }
 
-fn wrapValue(kind: typedArray.Kind, raw: u64) Types.Value {
+fn bigintValue(env: *Environment, kind: typedArray.Kind, raw: u64) ?Types.Value {
+    var buf: [32]u8 = undefined;
+    const text = if (kind == .bigint64) blk: {
+        const signed: i64 = @bitCast(raw);
+        break :blk std.fmt.bufPrint(&buf, "{d}", .{signed}) catch return null;
+    } else std.fmt.bufPrint(&buf, "{d}", .{raw}) catch return null;
+    const big = Ast.BigIntValue.fromString(env.allocator, text) catch return null;
+    env.bigints.append(env.allocator, big) catch {};
+    return .{ .big_int = big };
+}
+
+fn wrapValue(env: *Environment, kind: typedArray.Kind, raw: u64) Types.Value {
+    if (kind == .bigint64 or kind == .biguint64) {
+        return bigintValue(env, kind, raw) orelse .{ .void = {} };
+    }
     return .{ .integer = wrap(kind, raw) };
 }
 
@@ -200,5 +232,10 @@ pub const ATOMICS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "isLockFree", .func = isLockFree },
         .{ .name = "notify", .func = notify },
         .{ .name = "wait", .func = wait },
+        .{ .name = "pause", .func = struct {
+            fn pause(_: []Types.Value, _: *Environment) Types.BuiltinResult {
+                return .{ .value = .{ .void = {} } };
+            }
+        }.pause },
     },
 };

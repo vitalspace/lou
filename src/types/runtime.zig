@@ -598,6 +598,18 @@ pub const BigIntValue = struct {
         defer self.allocator.free(s);
         return std.fmt.parseInt(i64, s, 10) catch null;
     }
+
+    /// Try to convert BigInt to the u64 bit pattern used by Atomics on
+    /// BigInt64Array/BigUint64Array (modulo 2^64).
+    pub fn toU64(self: *BigIntValue) ?u64 {
+        const s = self.value.toString(self.allocator, 10, .lower) catch return null;
+        defer self.allocator.free(s);
+        if (s.len > 0 and s[0] == '-') {
+            const i = std.fmt.parseInt(i64, s, 10) catch return null;
+            return @bitCast(i);
+        }
+        return std.fmt.parseInt(u64, s, 10) catch null;
+    }
 };
 
 pub const Value = union(enum) {
