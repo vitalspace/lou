@@ -45,6 +45,12 @@ const OS_OBJECT = @import("./os.zig").OS_OBJECT;
 const FS_OBJECT = @import("./fs.zig").FS_OBJECT;
 const FS_CONSTANTS_OBJECT = @import("./fs.zig").FS_CONSTANTS_OBJECT;
 const EVENT_EMITTER_OBJECT = @import("./events.zig").EVENT_EMITTER_OBJECT;
+const CRYPTO_OBJECT = @import("./web_crypto.zig").CRYPTO_OBJECT;
+const SUBTLE_OBJECT = @import("./web_crypto.zig").SUBTLE_OBJECT;
+const HEADERS_OBJECT = @import("./web_fetch.zig").HEADERS_OBJECT;
+const REQUEST_OBJECT = @import("./web_fetch.zig").REQUEST_OBJECT;
+const RESPONSE_OBJECT = @import("./web_fetch.zig").RESPONSE_OBJECT;
+const PERFORMANCE_OBJECT = @import("./web_performance.zig").PERFORMANCE_OBJECT;
 
 pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &CONSOLE_OBJECT,
@@ -131,4 +137,10 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &FS_OBJECT,
     &FS_CONSTANTS_OBJECT,
     &EVENT_EMITTER_OBJECT,
+    &CRYPTO_OBJECT,
+    &SUBTLE_OBJECT,
+    &PERFORMANCE_OBJECT,
+    &HEADERS_OBJECT,
+    &REQUEST_OBJECT,
+    &RESPONSE_OBJECT,
 };

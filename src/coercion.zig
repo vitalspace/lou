@@ -83,6 +83,17 @@ pub fn appendToString(
             }
         },
         .js_object => |obj| {
+            // Primitive wrappers (new String/Number/Boolean) coerce through
+            // the primitive they carry.
+            if (obj.properties.get("@@primitive")) |prim| {
+                switch (prim) {
+                    .string, .integer, .float, .boolean, .big_int, .null, .void => {
+                        try appendToString(allocator, buf, prim);
+                        return;
+                    },
+                    else => {},
+                }
+            }
             if (obj.properties.get("toString")) |ts| {
                 if (ts == .string) {
                     try buf.appendSlice(allocator, ts.string);

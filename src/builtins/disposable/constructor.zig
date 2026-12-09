@@ -12,6 +12,7 @@ pub fn DisposableStackConstructor(args: []Types.Value, env: *Types.Environment) 
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
+    obj.prototype = env.getBuiltinPrototype("DisposableStack");
     obj.properties.put("@@type", .{ .string = "DisposableStack" }) catch {};
 
     return .{ .value = .{ .js_object = obj } };

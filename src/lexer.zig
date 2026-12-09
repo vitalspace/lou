@@ -144,6 +144,10 @@ pub const Token = struct {
     literal: []const u8,
     regex_flags: []const u8 = "",
     line: u32 = 0,
+    /// Byte offsets of the token in the source input: `[start, end)`.
+    /// Used to retain source spans for `Function.prototype.toString`.
+    start: usize = 0,
+    end: usize = 0,
 };
 
 pub const Lexer = struct {
@@ -174,6 +178,23 @@ pub const Lexer = struct {
     }
 
     pub fn nextToken(this: *Lexer) Token {
+        // Skip trivia first so the recorded span starts at the token itself.
+        while (true) {
+            this.skipWhitespace();
+            if (this.ch == '/' and (this.peekChar() == '/' or this.peekChar() == '*')) {
+                this.skipComments();
+            } else {
+                break;
+            }
+        }
+        const token_start = this.position;
+        var token = this.scanToken();
+        token.start = token_start;
+        token.end = this.position;
+        return token;
+    }
+
+    fn scanToken(this: *Lexer) Token {
         while (true) {
             this.skipWhitespace();
             if (this.ch == '/' and (this.peekChar() == '/' or this.peekChar() == '*')) {
@@ -1024,6 +1045,31 @@ test "integer tokens" {
         try std.testing.expectEqual(exp.type, tok.type);
         try std.testing.expectEqualSlices(u8, exp.literal, tok.literal);
     }
+}
+
+test "token source offsets" {
+    const input = "  const x = 42;";
+    var lexer = Lexer.init(input);
+
+    const kw = lexer.nextToken();
+    try std.testing.expectEqualStrings("const", kw.literal);
+    try std.testing.expectEqual(@as(usize, 2), kw.start);
+    try std.testing.expectEqual(@as(usize, 7), kw.end);
+
+    const name = lexer.nextToken();
+    try std.testing.expectEqualStrings("x", name.literal);
+    try std.testing.expectEqual(@as(usize, 8), name.start);
+    try std.testing.expectEqual(@as(usize, 9), name.end);
+
+    _ = lexer.nextToken(); // =
+    const num = lexer.nextToken();
+    try std.testing.expectEqualStrings("42", num.literal);
+    try std.testing.expectEqual(@as(usize, 12), num.start);
+    try std.testing.expectEqual(@as(usize, 14), num.end);
+
+    const semi = lexer.nextToken();
+    try std.testing.expectEqual(@as(usize, 14), semi.start);
+    try std.testing.expectEqual(@as(usize, 15), semi.end);
 }
 
 test "float tokens" {

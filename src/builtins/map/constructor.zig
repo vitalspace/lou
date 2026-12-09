@@ -19,6 +19,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("Map");
     obj.properties.put("@@type", .{ .string = "Map" }) catch {};
     obj.properties.put("entries", .{ .array = entries_arr }) catch {};
 

@@ -270,6 +270,11 @@ pub const Node = union(NodeType) {
         param_types: []?[]const u8 = &[_]?[]const u8{},
         return_type: ?[]const u8 = null,
         line: usize = 0,
+        /// Byte span in the source input, for Function.prototype.toString.
+        source_start: usize = 0,
+        source_end: usize = 0,
+        /// Source text the span indexes into (a slice, never a copy).
+        source: ?[]const u8 = null,
     },
     FunctionCall: struct {
         name: []const u8,
@@ -285,6 +290,10 @@ pub const Node = union(NodeType) {
         param_types: []?[]const u8 = &[_]?[]const u8{},
         return_type: ?[]const u8 = null,
         line: usize = 0,
+        source_start: usize = 0,
+        source_end: usize = 0,
+        /// Source text the span indexes into (a slice, never a copy).
+        source: ?[]const u8 = null,
     },
     MemberAccess: struct {
         object: *Node, // Nodo del objeto (ej: Identifier "console")
@@ -326,6 +335,10 @@ pub const Node = union(NodeType) {
         param_types: []?[]const u8 = &[_]?[]const u8{},
         return_type: ?[]const u8 = null,
         line: usize = 0,
+        source_start: usize = 0,
+        source_end: usize = 0,
+        /// Source text the span indexes into (a slice, never a copy).
+        source: ?[]const u8 = null,
     },
     YieldExpression: struct {
         value: ?*Node, // null for bare yield
@@ -406,12 +419,20 @@ pub const Node = union(NodeType) {
         superclass: ?*Node = null,
         methods: []ClassMethod = &[_]ClassMethod{},
         fields: []ClassField = &[_]ClassField{},
+        source_start: usize = 0,
+        source_end: usize = 0,
+        /// Source text the span indexes into (a slice, never a copy).
+        source: ?[]const u8 = null,
     },
     ClassExpression: struct {
         name: []const u8 = "",
         superclass: ?*Node = null,
         methods: []ClassMethod = &[_]ClassMethod{},
         fields: []ClassField = &[_]ClassField{},
+        source_start: usize = 0,
+        source_end: usize = 0,
+        /// Source text the span indexes into (a slice, never a copy).
+        source: ?[]const u8 = null,
     },
 };
 

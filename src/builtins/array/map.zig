@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
+const species = @import("species.zig");
 const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
@@ -49,6 +50,7 @@ pub fn Map(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     var result = Ast.ArrayObject.init(env.allocator) catch {
         return .{ .value = .{ .void = {} } };
     };
+    species.apply(env, source, result);
     result.elements.ensureTotalCapacity(env.allocator, source.elements.items.len) catch {
         return .{ .value = .{ .void = {} } };
     };

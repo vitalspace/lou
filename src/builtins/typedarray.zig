@@ -202,6 +202,11 @@ fn bytesOfView(value: Types.Value) ?[]u8 {
 /// Raw bytes backing a typed array or DataView, trimmed to the view.
 /// The returned slice aliases the underlying ArrayBuffer; callers must not
 /// free it and must not retain it past the owner's lifetime.
+/// Raw bytes of an ArrayBuffer/SharedArrayBuffer (read-only view).
+pub fn bufferBytes(value: Types.Value) ?[]const u8 {
+    return getBytesFromBuffer(value);
+}
+
 pub fn rawBytes(value: Types.Value) ?[]u8 {
     if (isTypedArray(value)) {
         const bytes = bytesOfView(value) orelse return null;

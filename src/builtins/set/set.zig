@@ -43,6 +43,7 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("Set");
     obj.properties.put("@@type", .{ .string = "Set" }) catch {};
     obj.properties.put("values", .{ .array = values_arr }) catch {};
 
@@ -333,6 +334,17 @@ const SET_METHODS = [_]Types.BuiltinMethod{
 pub const SET_OBJECT = Types.BuiltinObjectImpl{
     .name = "Set",
     .methods = &SET_METHODS,
+};
+
+/// Internal method table behind the `Set.prototype.size` accessor. It is not
+/// exposed as a public Set method, so `set.size()` still throws TypeError
+/// while `Object.getOwnPropertyDescriptor(Set.prototype, "size").get.call(set)`
+/// works.
+pub const SET_SIZE_GETTER = Types.BuiltinObjectImpl{
+    .name = "SetSizeGetter",
+    .methods = &[_]Types.BuiltinMethod{
+        .{ .name = "get", .func = SetSize },
+    },
 };
 
 const testing = std.testing;

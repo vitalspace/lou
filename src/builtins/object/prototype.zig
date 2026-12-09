@@ -124,6 +124,21 @@ pub fn isFunctionHelper(v: Value) ?[]const u8 {
     return if (kind == .string) kind.string else null;
 }
 
+/// Re-parent every builtin method placeholder on `proto` to
+/// Function.prototype. Function objects are not instances of the prototype
+/// that owns them: `Array.prototype.map.toString` is
+/// Function.prototype.toString, not Array.prototype.toString.
+pub fn linkMethodStubsToFunctionPrototype(proto: *ObjectValue, function_proto: *ObjectValue) void {
+    var it = proto.properties.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr.* != .js_object) continue;
+        const candidate = entry.value_ptr.js_object;
+        if (isBuiltinMethod(.{ .js_object = candidate }) != null) {
+            candidate.prototype = function_proto;
+        }
+    }
+}
+
 pub fn isBuiltinMethod(v: Value) ?*ObjectValue {
     if (v != .js_object) return null;
     const tag = v.js_object.properties.get("@@native") orelse return null;

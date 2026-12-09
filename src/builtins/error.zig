@@ -80,6 +80,9 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
         return fail;
     };
 
+    // Link the instance into the prototype chain of its concrete error type
+    // (TypeError.prototype, ...), falling back to Error.prototype.
+    obj.prototype = env.getBuiltinPrototype(subtype) orelse env.getBuiltinPrototype("Error");
     // Static-literal `@@type` — matches Date pattern, no allocation needed.
     obj.properties.put("@@type", .{ .string = "Error" }) catch {};
     obj.properties.put("@@subtype", .{ .string = name_owned }) catch {};

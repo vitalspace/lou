@@ -126,3 +126,337 @@ int lou_icu_collate(
 }
 
 void lou_icu_free(char *ptr) { free(ptr); }
+
+// === Intl formatters ===
+//
+// The opaque handles below own ICU formatter instances. Formatting writes the
+// full string plus field positions (UTF-16 code-unit indices) into a
+// lou_icu_result, which Zig copies and frees with lou_icu_result_free.
+
+#include <unicode/udat.h>
+#include <unicode/udatpg.h>
+#include <unicode/ucal.h>
+#include <unicode/uloc.h>
+#include <unicode/unumberformatter.h>
+#include <unicode/uformattednumber.h>
+#include <unicode/ufieldpositer.h>
+
+typedef struct lou_icu_formatter {
+    int32_t kind; // 0 = number, 1 = date
+    union {
+        UNumberFormatter *number;
+        UDateFormat *date;
+    } u;
+} lou_icu_formatter;
+
+typedef struct lou_icu_result {
+    char *text;
+    int32_t text_len;
+    int32_t *types;
+    int32_t *starts;
+    int32_t *ends;
+    int32_t count;
+} lou_icu_result;
+
+static UChar *utf8_to_uchar(const char *src, int32_t src_len, int32_t *out_len, UErrorCode *status) {
+    if (src == NULL) src = "";
+    if (src_len < 0) src_len = (int32_t)strlen(src);
+    const int32_t cap = src_len + 1;
+    UChar *out = (UChar *)malloc((size_t)cap * sizeof(UChar));
+    if (out == NULL) { *status = U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    int32_t len = 0;
+    u_strFromUTF8(out, cap, &len, src, src_len, status);
+    if (U_FAILURE(*status)) { free(out); return NULL; }
+    *out_len = len;
+    return out;
+}
+
+static char *uchar_to_utf8(const UChar *src, int32_t src_len, int32_t *out_len, UErrorCode *status) {
+    const int32_t cap = src_len * 4 + 1;
+    char *out = (char *)malloc((size_t)cap);
+    if (out == NULL) { *status = U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    int32_t len = 0;
+    u_strToUTF8(out, cap, &len, src, src_len, status);
+    if (U_FAILURE(*status)) { free(out); return NULL; }
+    out[len] = 0;
+    *out_len = len;
+    return out;
+}
+
+static lou_icu_result *make_result(const UChar *text, int32_t text_len,
+                                   UFieldPositionIterator *fpi, UErrorCode *status) {
+    lou_icu_result *result = (lou_icu_result *)calloc(1, sizeof(lou_icu_result));
+    if (result == NULL) { *status = U_MEMORY_ALLOCATION_ERROR; return NULL; }
+
+    result->text = uchar_to_utf8(text, text_len, &result->text_len, status);
+    if (U_FAILURE(*status)) { free(result); return NULL; }
+
+    if (fpi != NULL) {
+        int32_t types[128];
+        int32_t starts[128];
+        int32_t ends[128];
+        int32_t count = 0;
+        int32_t type;
+        while (count < 128 &&
+               (type = ufieldpositer_next(fpi, &starts[count], &ends[count])) >= 0) {
+            types[count] = type;
+            count++;
+        }
+        if (count > 0) {
+            result->types = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+            result->starts = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+            result->ends = (int32_t *)malloc((size_t)count * sizeof(int32_t));
+            if (result->types == NULL || result->starts == NULL || result->ends == NULL) {
+                if (result->types) free(result->types);
+                if (result->starts) free(result->starts);
+                if (result->ends) free(result->ends);
+                free(result->text);
+                free(result);
+                *status = U_MEMORY_ALLOCATION_ERROR;
+                return NULL;
+            }
+            memcpy(result->types, types, (size_t)count * sizeof(int32_t));
+            memcpy(result->starts, starts, (size_t)count * sizeof(int32_t));
+            memcpy(result->ends, ends, (size_t)count * sizeof(int32_t));
+            result->count = count;
+        }
+    }
+    return result;
+}
+
+void lou_icu_result_free(lou_icu_result *result) {
+    if (result == NULL) return;
+    free(result->text);
+    free(result->types);
+    free(result->starts);
+    free(result->ends);
+    free(result);
+}
+
+lou_icu_formatter *lou_icu_number_open(const char *locale, const char *skeleton, int32_t *status) {
+    if (status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t sk_len = 0;
+    UChar *sk = utf8_to_uchar(skeleton, -1, &sk_len, &ec);
+    if (sk == NULL) { *status = (int32_t)ec; return NULL; }
+    UNumberFormatter *f = unumf_openForSkeletonAndLocale(sk, sk_len, locale == NULL ? "" : locale, &ec);
+    free(sk);
+    if (f == NULL || U_FAILURE(ec)) {
+        if (f != NULL) unumf_close(f);
+        *status = (int32_t)ec;
+        return NULL;
+    }
+    lou_icu_formatter *handle = (lou_icu_formatter *)calloc(1, sizeof(lou_icu_formatter));
+    if (handle == NULL) { unumf_close(f); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    handle->kind = 0;
+    handle->u.number = f;
+    *status = (int32_t)U_ZERO_ERROR;
+    return handle;
+}
+
+lou_icu_result *lou_icu_number_format(lou_icu_formatter *handle, double value, int32_t *status) {
+    if (handle == NULL || handle->kind != 0 || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UFormattedNumber *formatted = unumf_openResult(&ec);
+    if (formatted == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    unumf_formatDouble(handle->u.number, value, formatted, &ec);
+    if (U_FAILURE(ec)) { unumf_closeResult(formatted); *status = (int32_t)ec; return NULL; }
+
+    int32_t len = unumf_resultToString(formatted, NULL, 0, &ec);
+    if (ec != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(ec)) {
+        unumf_closeResult(formatted); *status = (int32_t)ec; return NULL;
+    }
+    ec = U_ZERO_ERROR;
+    UChar *text = (UChar *)malloc(((size_t)len + 1) * sizeof(UChar));
+    if (text == NULL) { unumf_closeResult(formatted); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    unumf_resultToString(formatted, text, len + 1, &ec);
+    if (U_FAILURE(ec)) {
+        free(text); unumf_closeResult(formatted); *status = (int32_t)ec; return NULL;
+    }
+
+    UFieldPositionIterator *fpi = ufieldpositer_open(&ec);
+    if (fpi != NULL && !U_FAILURE(ec)) {
+        unumf_resultGetAllFieldPositions(formatted, fpi, &ec);
+    }
+    lou_icu_result *result = make_result(text, len, fpi, &ec);
+    if (fpi != NULL) ufieldpositer_close(fpi);
+    free(text);
+    unumf_closeResult(formatted);
+    if (result == NULL) { *status = (int32_t)(U_FAILURE(ec) ? ec : U_MEMORY_ALLOCATION_ERROR); return NULL; }
+    *status = (int32_t)U_ZERO_ERROR;
+    return result;
+}
+
+void lou_icu_formatter_close(lou_icu_formatter *handle) {
+    if (handle == NULL) return;
+    if (handle->kind == 0) {
+        if (handle->u.number != NULL) unumf_close(handle->u.number);
+    } else if (handle->kind == 1) {
+        if (handle->u.date != NULL) udat_close(handle->u.date);
+    }
+    free(handle);
+}
+
+lou_icu_formatter *lou_icu_date_open(const char *locale, const char *timezone,
+                                     const char *skeleton, int32_t date_style,
+                                     int32_t time_style, int32_t *status) {
+    if (status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t tz_len = 0;
+    UChar *tz = NULL;
+    if (timezone != NULL && timezone[0] != 0) {
+        tz = utf8_to_uchar(timezone, -1, &tz_len, &ec);
+        if (tz == NULL) { *status = (int32_t)ec; return NULL; }
+    }
+
+    UDateFormat *df = NULL;
+    const char *loc = locale == NULL ? "" : locale;
+    if (date_style >= 0 || time_style >= 0) {
+        df = udat_open((UDateFormatStyle)(date_style >= 0 ? date_style : UDAT_NONE),
+                       (UDateFormatStyle)(time_style >= 0 ? time_style : UDAT_NONE),
+                       loc, tz, tz_len, NULL, 0, &ec);
+    } else {
+        int32_t sk_len = 0;
+        UChar *sk = utf8_to_uchar(skeleton == NULL ? "yMd" : skeleton, -1, &sk_len, &ec);
+        if (sk == NULL) { free(tz); *status = (int32_t)ec; return NULL; }
+        UDateTimePatternGenerator *pg = udatpg_open(loc, &ec);
+        if (pg == NULL || U_FAILURE(ec)) {
+            free(sk); free(tz); *status = (int32_t)ec; return NULL;
+        }
+        int32_t pat_len = udatpg_getBestPattern(pg, sk, sk_len, NULL, 0, &ec);
+        if (ec != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(ec)) {
+            udatpg_close(pg); free(sk); free(tz); *status = (int32_t)ec; return NULL;
+        }
+        ec = U_ZERO_ERROR;
+        UChar *pattern = (UChar *)malloc(((size_t)pat_len + 1) * sizeof(UChar));
+        if (pattern == NULL) {
+            udatpg_close(pg); free(sk); free(tz); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL;
+        }
+        udatpg_getBestPattern(pg, sk, sk_len, pattern, pat_len + 1, &ec);
+        udatpg_close(pg);
+        free(sk);
+        if (U_FAILURE(ec)) {
+            free(pattern); free(tz); *status = (int32_t)ec; return NULL;
+        }
+        df = udat_open(UDAT_NONE, UDAT_NONE, loc, tz, tz_len, pattern, pat_len, &ec);
+        free(pattern);
+    }
+    free(tz);
+    if (df == NULL || U_FAILURE(ec)) {
+        if (df != NULL) udat_close(df);
+        *status = (int32_t)ec;
+        return NULL;
+    }
+    lou_icu_formatter *handle = (lou_icu_formatter *)calloc(1, sizeof(lou_icu_formatter));
+    if (handle == NULL) { udat_close(df); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    handle->kind = 1;
+    handle->u.date = df;
+    *status = (int32_t)U_ZERO_ERROR;
+    return handle;
+}
+
+lou_icu_result *lou_icu_date_format(lou_icu_formatter *handle, double epoch_ms, int32_t *status) {
+    if (handle == NULL || handle->kind != 1 || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UFieldPositionIterator *fpi = ufieldpositer_open(&ec);
+    if (fpi == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+
+    int32_t len = udat_formatForFields(handle->u.date, (UDate)epoch_ms, NULL, 0, fpi, &ec);
+    if (ec != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(ec)) {
+        ufieldpositer_close(fpi); *status = (int32_t)ec; return NULL;
+    }
+    ec = U_ZERO_ERROR;
+    UChar *text = (UChar *)malloc(((size_t)len + 1) * sizeof(UChar));
+    if (text == NULL) {
+        ufieldpositer_close(fpi); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL;
+    }
+    // Recreate the iterator because the sizing pass consumed it.
+    ufieldpositer_close(fpi);
+    fpi = ufieldpositer_open(&ec);
+    if (fpi == NULL || U_FAILURE(ec)) {
+        free(text); *status = (int32_t)ec; return NULL;
+    }
+    udat_formatForFields(handle->u.date, (UDate)epoch_ms, text, len + 1, fpi, &ec);
+    if (U_FAILURE(ec)) {
+        free(text); ufieldpositer_close(fpi); *status = (int32_t)ec; return NULL;
+    }
+    lou_icu_result *result = make_result(text, len, fpi, &ec);
+    free(text);
+    ufieldpositer_close(fpi);
+    if (result == NULL) { *status = (int32_t)(U_FAILURE(ec) ? ec : U_MEMORY_ALLOCATION_ERROR); return NULL; }
+    *status = (int32_t)U_ZERO_ERROR;
+    return result;
+}
+
+int32_t lou_icu_timezone_offset(const char *timezone, double epoch_ms, int32_t *status) {
+    if (status == NULL) return 0;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t tz_len = 0;
+    UChar *tz = utf8_to_uchar(timezone, -1, &tz_len, &ec);
+    if (tz == NULL) { *status = (int32_t)ec; return 0; }
+    UCalendar *cal = ucal_open(tz, tz_len, "", UCAL_DEFAULT, &ec);
+    free(tz);
+    if (cal == NULL || U_FAILURE(ec)) {
+        if (cal != NULL) ucal_close(cal);
+        *status = (int32_t)ec;
+        return 0;
+    }
+    ucal_setMillis(cal, (UDate)epoch_ms, &ec);
+    if (U_FAILURE(ec)) { ucal_close(cal); *status = (int32_t)ec; return 0; }
+    const int32_t zone_ms = ucal_get(cal, UCAL_ZONE_OFFSET, &ec);
+    const int32_t dst_ms = ucal_get(cal, UCAL_DST_OFFSET, &ec);
+    ucal_close(cal);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return 0; }
+    *status = (int32_t)U_ZERO_ERROR;
+    return (zone_ms + dst_ms) / 60000;
+}
+
+char *lou_icu_timezone_name(const char *timezone, double epoch_ms, int32_t *out_len, int32_t *status) {
+    if (out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t tz_len = 0;
+    UChar *tz = utf8_to_uchar(timezone, -1, &tz_len, &ec);
+    if (tz == NULL) { *status = (int32_t)ec; return NULL; }
+    UCalendar *cal = ucal_open(tz, tz_len, "", UCAL_DEFAULT, &ec);
+    free(tz);
+    if (cal == NULL || U_FAILURE(ec)) {
+        if (cal != NULL) ucal_close(cal);
+        *status = (int32_t)ec;
+        return NULL;
+    }
+    ucal_setMillis(cal, (UDate)epoch_ms, &ec);
+    const UBool daylight = ucal_inDaylightTime(cal, &ec);
+    if (U_FAILURE(ec)) { ucal_close(cal); *status = (int32_t)ec; return NULL; }
+    UChar buf[256];
+    int32_t len = ucal_getTimeZoneDisplayName(
+        cal, daylight ? UCAL_DST : UCAL_STANDARD, "", buf, 256, &ec);
+    ucal_close(cal);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    char *result = uchar_to_utf8(buf, len, out_len, &ec);
+    *status = (int32_t)ec;
+    return result;
+}
+
+char *lou_icu_default_timezone(int32_t *out_len, int32_t *status) {
+    if (out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UChar buf[256];
+    int32_t len = ucal_getDefaultTimeZone(buf, 256, &ec);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    char *result = uchar_to_utf8(buf, len, out_len, &ec);
+    *status = (int32_t)ec;
+    return result;
+}
+
+char *lou_icu_canonicalize_locale(const char *locale, int32_t *out_len, int32_t *status) {
+    if (out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    char out[256];
+    int32_t len = uloc_toLanguageTag(locale == NULL ? "" : locale, out, 256, 1, &ec);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    char *result = copy_bytes((const uint8_t *)out, len);
+    if (result == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    *out_len = len;
+    *status = (int32_t)U_ZERO_ERROR;
+    return result;
+}

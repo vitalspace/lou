@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
+const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
 pub fn Concat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -22,6 +23,7 @@ pub fn Concat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
     var new_array = Ast.ArrayObject.init(source.allocator) catch {
         return .{ .value = .{ .void = {} } };
     };
+    species.apply(env, source, new_array);
     errdefer new_array.deinit();
 
     new_array.elements.ensureTotalCapacity(source.allocator, total_len) catch {

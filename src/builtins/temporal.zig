@@ -59,6 +59,7 @@ fn fail(env: *Environment, subtype: []const u8, message: []const u8) BuiltinResu
 fn makeObject(env: *Environment, tag: []const u8) !*Ast.ObjectValue {
     const obj = try Ast.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
+    obj.prototype = env.getBuiltinPrototype(tag);
     try env.objects.append(env.allocator, obj);
     try obj.properties.put("@@type", .{ .string = tag });
     return obj;

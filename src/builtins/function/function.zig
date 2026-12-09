@@ -11,6 +11,90 @@ pub const BoundFunctionInfo = struct {
     bound_args: []const Types.Value,
 };
 
+fn callableNode(value: Types.Value) ?*Ast.Node {
+    return switch (value) {
+        .function => |f| @ptrCast(@alignCast(f)),
+        .closure => |c| @ptrCast(@alignCast(c.func_node)),
+        .generator => |g| @ptrCast(@alignCast(g.func_node)),
+        else => null,
+    };
+}
+
+/// Effective `name` of a callable value, including inferred names stored in
+/// the function property bag (e.g. `const g = () => {}; g.name === "g"`).
+fn functionName(env: *Types.Environment, value: Types.Value) []const u8 {
+    if (callableNode(value)) |node| {
+        const declared: []const u8 = switch (node.*) {
+            .FunctionDeclaration => |f| f.name,
+            .GeneratorDeclaration => |f| f.name,
+            else => "",
+        };
+        if (declared.len > 0) return declared;
+        if (env.getFunctionProperty(node, "name")) |n| {
+            if (n == .string) return n.string;
+        }
+        return "";
+    }
+    if (value == .js_object) {
+        if (value.js_object.properties.get("name")) |n| {
+            if (n == .string) return n.string;
+        }
+        if (extractBoundFunction(value.js_object)) |info| return functionName(env, info.target);
+        return "";
+    }
+    if (value == .object) {
+        const impl: *const Types.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+        return impl.name;
+    }
+    return "";
+}
+
+fn nodeLength(env: *Types.Environment, node: *Ast.Node) i64 {
+    const params: []const []const u8 = switch (node.*) {
+        .FunctionDeclaration => |f| f.parameters,
+        .ArrowFunction => |f| f.parameters,
+        .GeneratorDeclaration => |f| f.parameters,
+        else => return 0,
+    };
+    const defaults: []const ?*Ast.Node = switch (node.*) {
+        .FunctionDeclaration => |f| f.param_defaults,
+        .ArrowFunction => |f| f.param_defaults,
+        .GeneratorDeclaration => |f| f.param_defaults,
+        else => return 0,
+    };
+    _ = env;
+    var count: usize = 0;
+    while (count < params.len) : (count += 1) {
+        if (count < defaults.len and defaults[count] != null) break;
+    }
+    return @intCast(count);
+}
+
+fn functionLength(env: *Types.Environment, value: Types.Value) i64 {
+    if (callableNode(value)) |node| {
+        if (env.getFunctionProperty(node, "length")) |len| {
+            switch (len) {
+                .integer => |i| return i,
+                .float => |f| return @intFromFloat(f),
+                else => {},
+            }
+        }
+        return nodeLength(env, node);
+    }
+    if (value == .js_object) {
+        if (value.js_object.properties.get("length")) |len| {
+            switch (len) {
+                .integer => |i| return i,
+                .float => |f| return @intFromFloat(f),
+                else => {},
+            }
+        }
+        if (extractBoundFunction(value.js_object)) |info| return functionLength(env, info.target);
+        return 0;
+    }
+    return 0;
+}
+
 /// Crea un `js_object` wrapper que representa una función ligada
 /// (resultado de `fn.bind(thisArg, ...boundArgs)`).
 ///
@@ -37,9 +121,24 @@ pub fn makeBoundFunction(
     errdefer env.allocator.free(tag);
     env.owned_strings.append(env.allocator, tag) catch {};
 
+    obj.prototype = env.getBuiltinPrototype("Function");
     obj.properties.put("@@type", .{ .string = tag }) catch {};
     obj.properties.put("@@target", target) catch {};
     obj.properties.put("@@bound_this", bound_this) catch {};
+
+    const target_name = functionName(env, target);
+    const bound_name: []const u8 = blk: {
+        const allocated = std.fmt.allocPrint(env.allocator, "bound {s}", .{target_name}) catch break :blk target_name;
+        env.owned_strings.append(env.allocator, allocated) catch {};
+        break :blk allocated;
+    };
+    obj.properties.put("name", .{ .string = bound_name }) catch {};
+    const target_len = functionLength(env, target);
+    const bound_len = if (target_len > @as(i64, @intCast(bound_args.len)))
+        target_len - @as(i64, @intCast(bound_args.len))
+    else
+        0;
+    obj.properties.put("length", .{ .integer = bound_len }) catch {};
 
     const arr = Ast.ArrayObject.init(env.allocator) catch {
         @panic("OOM in makeBoundFunction");

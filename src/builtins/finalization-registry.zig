@@ -15,6 +15,7 @@ pub fn FinalizationRegistryConstructor(args: []Types.Value, env: *Types.Environm
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("FinalizationRegistry");
     obj.properties.put("@@type", .{ .string = "FinalizationRegistry" }) catch {};
 
     // Store the callback (first argument) if provided

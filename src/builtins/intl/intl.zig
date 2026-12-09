@@ -107,6 +107,7 @@ pub fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const 
 pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    obj.prototype = env.getBuiltinPrototype("NumberFormat");
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
@@ -141,6 +142,7 @@ pub fn NumberFormatFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
 pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    obj.prototype = env.getBuiltinPrototype("DateTimeFormat");
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
@@ -240,6 +242,7 @@ fn pluralCategory(locale: []const u8, n: f64) []const u8 {
 
 fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*Types.ObjectValue {
     const obj = Types.ObjectValue.init(env.allocator) catch return null;
+    obj.prototype = env.getBuiltinPrototype(tag);
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return null;
@@ -477,6 +480,7 @@ pub const DATETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
 pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    obj.prototype = env.getBuiltinPrototype("Collator");
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };

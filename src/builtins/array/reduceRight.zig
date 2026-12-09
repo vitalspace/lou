@@ -4,6 +4,7 @@ const Ast = @import("../../ast.zig");
 const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
+const throwError = @import("../error.zig").throwError;
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (arg) {
@@ -24,6 +25,7 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
     if (source.elements.items.len == 0) {
         if (has_initial) return .{ .value = args[2] };
+        _ = throwError(env, "TypeError", .{ .string = "Reduce of empty array with no initial value" });
         return .{ .value = .{ .void = {} } };
     }
 
@@ -65,7 +67,10 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
                 break;
             }
         }
-        if (!found) return .{ .value = .{ .void = {} } };
+        if (!found) {
+            _ = throwError(env, "TypeError", .{ .string = "Reduce of empty array with no initial value" });
+            return .{ .value = .{ .void = {} } };
+        }
     }
 
     while (i > 0) {

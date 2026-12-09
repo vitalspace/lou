@@ -14,6 +14,7 @@ pub fn WeakRefConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("WeakRef");
     obj.properties.put("@@type", .{ .string = "WeakRef" }) catch {};
 
     // Validate and store the target (must be an object)

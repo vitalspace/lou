@@ -1,6 +1,7 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
+const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
 fn resolveIndex(raw: i64, len: usize) usize {

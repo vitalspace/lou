@@ -1653,6 +1653,80 @@ pub const VM = struct {
         self.push(.{ .void = {} });
     }
 
+    /// Resolve and invoke `m` on a callable through its [[Prototype]] chain
+    /// (Function.prototype.call/apply/bind/toString, …). Returns false when
+    /// the property is not present.
+    fn callFunctionProtoMethod(self: *VM, obj: Value, fn_node: *ast.Node, m: []const u8, args: []Value) !bool {
+        var fn_proto: ?*ast.ObjectValue = self.env.getFunctionObjectPrototype(fn_node);
+        while (fn_proto) |o| {
+            if (o.properties.get(m)) |v| {
+                if (self.accessorPart(v, "get")) |getter| {
+                    const r = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch |err| {
+                        if (self.env.throw_hit) {
+                            if (try self.deliverBuiltinThrow()) return true;
+                            return error.Thrown;
+                        }
+                        return err;
+                    };
+                    self.push(r);
+                } else if (self.accessorPart(v, "set") != null) {
+                    self.push(.{ .void = {} });
+                } else {
+                    const r = callFunctionValue(v, args, self.env, obj) catch |err| {
+                        if (self.env.throw_hit) {
+                            if (try self.deliverBuiltinThrow()) return true;
+                            return error.Thrown;
+                        }
+                        return err;
+                    };
+                    self.push(r);
+                }
+                return true;
+            }
+            fn_proto = o.prototype;
+        }
+        return false;
+    }
+
+    /// Resolve a property on a primitive through its wrapper prototype chain
+    /// (`"x".constructor === String`, `(1).toFixed`, `true.valueOf`, …).
+    fn pushWrapperProperty(self: *VM, obj: Value, p: []const u8) !void {
+        const wrapper_name: ?[]const u8 = switch (obj) {
+            .string => "String",
+            .integer, .float => "Number",
+            .boolean => "Boolean",
+            .big_int => "BigInt",
+            .symbol => "Symbol",
+            else => null,
+        };
+        const name = wrapper_name orelse {
+            self.push(.{ .void = {} });
+            return;
+        };
+        var proto = self.env.getBuiltinPrototype(name);
+        while (proto) |o| {
+            if (o.properties.get(p)) |v| {
+                if (self.accessorPart(v, "get")) |getter| {
+                    const r = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch |err| {
+                        if (self.env.throw_hit) {
+                            if (try self.deliverBuiltinThrow()) return;
+                            return error.Thrown;
+                        }
+                        return err;
+                    };
+                    self.push(r);
+                } else if (self.accessorPart(v, "set") != null) {
+                    self.push(.{ .void = {} });
+                } else {
+                    self.push(v);
+                }
+                return;
+            }
+            proto = o.prototype;
+        }
+        self.push(.{ .void = {} });
+    }
+
     fn lookupInPrototypeChain(_: *VM, start: *ast.ObjectValue, name: []const u8) ?Value {
         var o: ?*ast.ObjectValue = start;
         var depth: u8 = 0;
@@ -2267,7 +2341,7 @@ pub const VM = struct {
                     const arr = self.pop();
                     if (arr == .array) {
                         if (idx == .symbol) {
-                            const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.description});
+                            const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.property_key});
                             defer self.env.allocator.free(prop_name);
                             if (arr.array.extras) |extras| {
                                 if (extras.properties.get(prop_name)) |v| {
@@ -2358,7 +2432,7 @@ pub const VM = struct {
                             }
                         }
                         if (idx == .symbol) {
-                            const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.description});
+                            const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.property_key});
                             defer self.env.allocator.free(prop_name);
                             self.push(arr.js_object.properties.get(prop_name) orelse .{ .void = {} });
                         } else {
@@ -2402,7 +2476,9 @@ pub const VM = struct {
                             self.push(self.env.getRegExpLegacyProperty(key).?);
                         } else if (std.mem.eql(u8, key, "name")) {
                             self.push(.{ .string = bObjPtr.name });
-                        } else if (std.mem.eql(u8, key, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
+                        } else if (std.mem.eql(u8, key, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) {
+                            self.push(arr);
+                        } else if (std.mem.eql(u8, key, "prototype") and self.env.isExplicitBuiltinPrototype(bObjPtr.name)) {
                             self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
                         } else if (bObjPtr.getStaticMethod(key) != null) {
                             self.push(try self.createBuiltinMethodStub(bObjPtr.name, key));
@@ -2605,34 +2681,7 @@ pub const VM = struct {
                     } else if (obj == .iterator or obj == .generator) {
                         self.push(iteratorMod.getMember(self.env, obj, p));
                     } else if (obj == .js_object) {
-                        const type_tag = obj.js_object.properties.get("@@type");
-                        if (type_tag != null and type_tag.? == .string) {
-                            if (std.mem.eql(u8, type_tag.?.string, "Set") and std.mem.eql(u8, p, "size")) {
-                                if (obj.js_object.properties.get("values")) |vals| {
-                                    if (vals == .array) {
-                                        self.push(.{ .integer = @intCast(vals.array.elements.items.len) });
-                                    } else {
-                                        self.push(.{ .integer = 0 });
-                                    }
-                                } else {
-                                    self.push(.{ .integer = 0 });
-                                }
-                            } else if (std.mem.eql(u8, type_tag.?.string, "Map") and std.mem.eql(u8, p, "size")) {
-                                if (obj.js_object.properties.get("entries")) |ents| {
-                                    if (ents == .array) {
-                                        self.push(.{ .integer = @intCast(ents.array.elements.items.len) });
-                                    } else {
-                                        self.push(.{ .integer = 0 });
-                                    }
-                                } else {
-                                    self.push(.{ .integer = 0 });
-                                }
-                            } else {
-                                try self.pushProperty(obj, p);
-                            }
-                        } else {
-                            try self.pushProperty(obj, p);
-                        }
+                        try self.pushProperty(obj, p);
                     } else if (obj == .regexp) {
                         self.push(regexpMod.getProperty(obj.regexp, p));
                     } else if (obj == .symbol) {
@@ -2657,17 +2706,22 @@ pub const VM = struct {
                             .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
                             else => unreachable,
                         };
-                        if (self.env.getFunctionProperty(fn_node, p)) |own| {
-                            self.push(own);
+                        const own = self.env.getFunctionProperty(fn_node, p);
+                        const virtual_void = own != null and own.? == .void and
+                            (std.mem.eql(u8, p, "name") or std.mem.eql(u8, p, "length"));
+                        if (own != null and !virtual_void) {
+                            self.push(own.?);
                         } else if (self.env.isFunctionPropertyDeleted(fn_node, p)) {
                             self.push(.{ .void = {} });
                         } else if (std.mem.eql(u8, p, "prototype") and fn_node.* == .FunctionDeclaration) {
                             const proto = self.env.getFunctionPrototype(fn_node) catch unreachable;
                             self.push(.{ .js_object = proto });
-                        } else if (std.mem.eql(u8, p, "name") and fn_node.* == .FunctionDeclaration) {
-                            self.push(.{ .string = fn_node.FunctionDeclaration.name });
-                        } else if (std.mem.eql(u8, p, "name") and fn_node.* == .GeneratorDeclaration) {
-                            self.push(.{ .string = fn_node.GeneratorDeclaration.name });
+                        } else if (std.mem.eql(u8, p, "name")) {
+                            self.push(.{ .string = switch (fn_node.*) {
+                                .FunctionDeclaration => |f| f.name,
+                                .GeneratorDeclaration => |f| f.name,
+                                else => "",
+                            } });
                         } else if (std.mem.eql(u8, p, "length")) {
                             self.push(self.functionLengthValue(fn_node));
                         } else {
@@ -2706,7 +2760,9 @@ pub const VM = struct {
                             self.push(self.env.getRegExpLegacyProperty(p).?);
                         } else if (std.mem.eql(u8, p, "name")) {
                             self.push(.{ .string = bObjPtr.name });
-                        } else if (std.mem.eql(u8, p, "prototype") and self.env.getBuiltinPrototype(bObjPtr.name) != null) {
+                        } else if (std.mem.eql(u8, p, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) {
+                            self.push(obj);
+                        } else if (std.mem.eql(u8, p, "prototype") and self.env.isExplicitBuiltinPrototype(bObjPtr.name)) {
                             self.push(.{ .js_object = self.env.getBuiltinPrototype(bObjPtr.name).? });
                         } else if (bObjPtr.getStaticMethod(p) != null) {
                             const stub = try self.createBuiltinMethodStub(bObjPtr.name, p);
@@ -2719,7 +2775,7 @@ pub const VM = struct {
                             self.push(.{ .void = {} });
                         }
                     } else {
-                        self.push(.{ .void = {} });
+                        try self.pushWrapperProperty(obj, p);
                     }
                 },
                 .make_object => {
@@ -3006,6 +3062,20 @@ pub const VM = struct {
                             }
                         } else if (obj == .js_object) {
                             if (objectPrototypeMod.isBuiltinMethod(obj)) |stub| {
+                                if (std.mem.eql(u8, m, "toString")) {
+                                    const method_val: Value = stub.properties.get("@@method") orelse Value{ .void = {} };
+                                    const method_name: []const u8 = switch (method_val) {
+                                        .string => |s| s,
+                                        else => "",
+                                    };
+                                    const text = if (method_name.len > 0)
+                                        std.fmt.allocPrint(self.env.allocator, "function {s}() {{ [native code] }}", .{method_name}) catch "function () { [native code] }"
+                                    else
+                                        "function () { [native code] }";
+                                    if (method_name.len > 0) self.env.owned_strings.append(self.env.allocator, text) catch {};
+                                    self.push(.{ .string = text });
+                                    continue;
+                                }
                                 if (std.mem.eql(u8, m, "call")) {
                                     const this_arg: Value = if (args.items.len > 0) args.items[0] else .{ .void = {} };
                                     const rest: []Value = if (args.items.len > 1) args.items[1..] else &[_]Value{};
@@ -3047,77 +3117,7 @@ pub const VM = struct {
                                     continue;
                                 }
                             }
-                            const type_tag = obj.js_object.properties.get("@@type");
-                            if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Set")) {
-                                args.insert(self.env.allocator, 0, obj) catch {};
-                                const sObj = self.env.getBuiltinObject("Set") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = sObj.getMethod(m) orelse {
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                self.env.throw_hit = false;
-                                const r = md(args.items, self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Map")) {
-                                args.insert(self.env.allocator, 0, obj) catch {};
-                                const mObj = self.env.getBuiltinObject("Map") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = mObj.getMethod(m) orelse {
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                self.env.throw_hit = false;
-                                const r = md(args.items, self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Boolean")) {
-                                args.insert(self.env.allocator, 0, obj) catch {};
-                                const bObj = self.env.getBuiltinObject("Boolean") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = bObj.getMethod(m) orelse {
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                self.env.throw_hit = false;
-                                const r = md(args.items, self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else {
+                            {
                                 // First try prototype chain walk for own/ inherited properties.
                                 const found = blk: {
                                     var o: ?*ast.ObjectValue = obj.js_object;
@@ -3145,34 +3145,6 @@ pub const VM = struct {
                                         };
                                         if (try self.deliverBuiltinThrow()) continue;
                                         self.push(r);
-                                    } else {
-                                        try self.throwTypeError(m);
-                                        continue;
-                                    }
-                                } else if (type_tag != null and type_tag.? == .string) {
-                                    // Prototype chain walk failed. Try generic @@type dispatch:
-                                    // look up a builtin object by the type name and dispatch to its methods.
-                                    // Supports Date, Error, WeakRef, DisposableStack, etc.
-                                    const type_name = type_tag.?.string;
-                                    if (self.env.getBuiltinObject(type_name)) |bObj| {
-                                        args.insert(self.env.allocator, 0, obj) catch {};
-                                        const md = bObj.getMethod(m) orelse {
-                                            if (obj.js_object.properties.get(m)) |prop_val| {
-                                                if (!runtime.isCallable(prop_val)) {
-                                                    try self.throwTypeError(m);
-                                                    continue;
-                                                }
-                                            }
-                                            self.push(.{ .void = {} });
-                                            continue;
-                                        };
-                                        self.env.throw_hit = false;
-                                        const r = md(args.items, self.env);
-                                        if (try self.deliverBuiltinThrow()) continue;
-                                        switch (r) {
-                                            .value => |v| self.push(v),
-                                            .void => self.push(.{ .void = {} }),
-                                        }
                                     } else {
                                         try self.throwTypeError(m);
                                         continue;
@@ -3280,7 +3252,7 @@ pub const VM = struct {
                             } else if (std.mem.eql(u8, m, "hasOwnProperty") or std.mem.eql(u8, m, "valueOf")) {
                                 const r = try dispatchObjectProtoMethod(m, obj, args.items, self.env);
                                 self.push(r);
-                            } else {
+                            } else if (!try self.callFunctionProtoMethod(obj, fn_node, m, args.items)) {
                                 self.push(.{ .void = {} });
                             }
                         } else if (obj == .big_int) {
@@ -3419,87 +3391,8 @@ pub const VM = struct {
                                 self.push(r);
                             }
                         } else if (obj == .js_object) {
-                            const type_tag = obj.js_object.properties.get("@@type");
-                            if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Set")) {
-                                const sObj = self.env.getBuiltinObject("Set") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = sObj.getMethod(m) orelse {
-                                    if (std.mem.eql(u8, m, "size")) {
-                                        try self.throwTypeError(m);
-                                        continue;
-                                    }
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                var tmp = [_]Value{obj};
-                                self.env.throw_hit = false;
-                                const r = md(tmp[0..], self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Map")) {
-                                const mObj = self.env.getBuiltinObject("Map") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = mObj.getMethod(m) orelse {
-                                    if (std.mem.eql(u8, m, "size")) {
-                                        try self.throwTypeError(m);
-                                        continue;
-                                    }
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                var tmp = [_]Value{obj};
-                                self.env.throw_hit = false;
-                                const r = md(tmp[0..], self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Boolean")) {
-                                const bObj = self.env.getBuiltinObject("Boolean") orelse {
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                const md = bObj.getMethod(m) orelse {
-                                    if (obj.js_object.properties.get(m)) |prop_val| {
-                                        if (!runtime.isCallable(prop_val)) {
-                                            try self.throwTypeError(m);
-                                            continue;
-                                        }
-                                    }
-                                    self.push(.{ .void = {} });
-                                    break;
-                                };
-                                var tmp = [_]Value{obj};
-                                self.env.throw_hit = false;
-                                const r = md(tmp[0..], self.env);
-                                if (try self.deliverBuiltinThrow()) continue;
-                                switch (r) {
-                                    .value => |v| self.push(v),
-                                    .void => self.push(.{ .void = {} }),
-                                }
-                            } else {
-                                // Generic @@type dispatch: if the js_object has an @@type
-                                // property matching a builtin object, dispatch to its methods.
+                            {
+                                // Resolve through the prototype chain.
                                 const found = blk: {
                                     var o: ?*ast.ObjectValue = obj.js_object;
                                     var depth: u8 = 0;
@@ -3519,33 +3412,6 @@ pub const VM = struct {
                                         var tmp = [_]Value{obj};
                                         const r = try callFunctionValue(prop_val, tmp[0..], self.env, obj);
                                         self.push(r);
-                                    } else {
-                                        try self.throwTypeError(m);
-                                        continue;
-                                    }
-                                } else if (type_tag != null and type_tag.? == .string) {
-                                    // Prototype chain walk failed. Try generic @@type dispatch:
-                                    // look up a builtin object by the type name and dispatch to its methods.
-                                    const type_name = type_tag.?.string;
-                                    if (self.env.getBuiltinObject(type_name)) |bObj| {
-                                        var tmp = [_]Value{obj};
-                                        const md = bObj.getMethod(m) orelse {
-                                            if (obj.js_object.properties.get(m)) |prop_val| {
-                                                if (!runtime.isCallable(prop_val)) {
-                                                    try self.throwTypeError(m);
-                                                    continue;
-                                                }
-                                            }
-                                            self.push(.{ .void = {} });
-                                            continue;
-                                        };
-                                        self.env.throw_hit = false;
-                                        const r = md(tmp[0..], self.env);
-                                        if (try self.deliverBuiltinThrow()) continue;
-                                        switch (r) {
-                                            .value => |v| self.push(v),
-                                            .void => self.push(.{ .void = {} }),
-                                        }
                                     } else {
                                         try self.throwTypeError(m);
                                         continue;
@@ -3638,7 +3504,7 @@ pub const VM = struct {
                                 }
                                 const r = try callFunctionValue(own, &.{}, self.env, obj);
                                 self.push(r);
-                            } else {
+                            } else if (!try self.callFunctionProtoMethod(obj, fn_node, m, &[_]Value{})) {
                                 self.push(.{ .void = {} });
                             }
                         } else if (obj == .big_int) {
@@ -3724,7 +3590,9 @@ pub const VM = struct {
                         .function, .closure, .generator => "function",
                         .object => |obj| blk: {
                             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj));
-                            if (typedArrayMod.isConstructorName(bObjPtr.name)) break :blk "function";
+                            // Constructors have a registered prototype; namespace
+                            // objects (Math, JSON, console, path, …) do not.
+                            if (std.mem.eql(u8, bObjPtr.name, "Proxy") or self.env.isExplicitBuiltinPrototype(bObjPtr.name)) break :blk "function";
                             break :blk "object";
                         },
                         .symbol => "symbol",

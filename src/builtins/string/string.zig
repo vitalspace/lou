@@ -39,6 +39,21 @@ const Raw = @import("raw.zig").Raw;
 const typedArrayMod = @import("../typedarray.zig");
 const coercion = @import("../../coercion.zig");
 
+/// Create a String wrapper js_object for `new String(value)`. The wrapper
+/// carries the primitive in `@@primitive`, inherits from `String.prototype`
+/// and exposes `length` like the String exotic object.
+pub fn makeStringWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value {
+    if (v != .string) return null;
+    const proto = env.getBuiltinPrototype("String") orelse env.objectPrototype();
+    const obj = try Types.ObjectValue.initWithProto(env.allocator, proto);
+    errdefer obj.deinit();
+    try obj.properties.put("@@type", .{ .string = "String" });
+    try obj.properties.put("@@primitive", v);
+    try obj.properties.put("length", .{ .integer = @intCast(v.string.len) });
+    try env.objects.append(env.allocator, obj);
+    return Types.Value{ .js_object = obj };
+}
+
 pub fn StringConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
         const s = env.allocator.dupe(u8, "") catch return .{ .value = .{ .void = {} } };

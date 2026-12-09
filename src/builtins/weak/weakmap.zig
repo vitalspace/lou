@@ -66,6 +66,7 @@ pub fn WeakMapConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("WeakMap");
     obj.properties.put("@@type", .{ .string = "WeakMap" }) catch {};
     obj.properties.put("entries", .{ .array = entries }) catch {};
 

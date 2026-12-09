@@ -21,6 +21,7 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
+    obj.prototype = env.getBuiltinPrototype("Date");
     obj.properties.put("@@type", .{ .string = "Date" }) catch {};
 
     // Empty arg list — current time.

@@ -16,6 +16,7 @@ fn owned(env: *Environment, text: []const u8) []const u8 {
 
 fn newObject(env: *Environment, tag: []const u8) ?*ObjectValue {
     const obj = ObjectValue.init(env.allocator) catch return null;
+    obj.prototype = env.getBuiltinPrototype(tag);
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return null;

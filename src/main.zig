@@ -4,6 +4,7 @@ const Io = std.Io;
 const Dir = Io.Dir;
 
 const Ast = @import("ast.zig");
+const Types = @import("types/types.zig");
 const Environment = @import("evaluator.zig").Environment;
 const evaluate = @import("evaluator.zig").evaluate;
 const drainPromiseJobs = @import("evaluator.zig").drainPromiseJobs;
@@ -18,6 +19,8 @@ const Chunk = @import("vm.zig").Chunk;
 const initSymbolObject = @import("builtins/symbol.zig").initSymbolObject;
 const objectPrototypeMod = @import("builtins/object/prototype.zig");
 const typedarrayMod = @import("builtins/typedarray.zig");
+const setMod = @import("builtins/set/set.zig");
+const mapMod = @import("builtins/map/map.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
 
 const use_vm = true;
@@ -75,6 +78,30 @@ fn openFile(filePath: []const u8, allocator: std.mem.Allocator, io: Io) ![]const
     };
 
     return try Dir.cwd().readFileAlloc(io, filePath, allocator, Io.Limit.limited(10 * 1024 * 1024));
+}
+
+/// Install `get size()` on a collection prototype. The getter is a builtin
+/// method stub, so it stays first-class:
+/// `Object.getOwnPropertyDescriptor(Set.prototype, "size").get.call(set)`.
+fn installSizeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: *Ast.ObjectValue, builtin_name: []const u8) !void {
+    const getter = try Ast.ObjectValue.init(allocator);
+    try env_.objects.append(allocator, getter);
+    getter.prototype = env_.functionPrototype();
+    try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
+    try getter.properties.put("@@callable", .{ .boolean = true });
+    try getter.properties.put("@@builtin", .{ .string = builtin_name });
+    try getter.properties.put("@@method", .{ .string = "get" });
+    const accessor = try Ast.ObjectValue.init(allocator);
+    try env_.objects.append(allocator, accessor);
+    try accessor.properties.put("@@native", .{ .string = "Accessor" });
+    try accessor.properties.put("get", .{ .js_object = getter });
+    try accessor.properties.put("set", .{ .void = {} });
+    try proto.properties.put("size", .{ .js_object = accessor });
+}
+
+/// Function.prototype is itself a callable function that returns undefined.
+fn emptyFunction(_: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
+    return .{ .value = .{ .void = {} } };
 }
 
 fn bootstrapBuiltinPrototype(allocator: std.mem.Allocator, env_: anytype, name: []const u8) !void {
@@ -186,6 +213,15 @@ pub fn main(init: std.process.Init) !void {
     }
     env_.function_prototype = try objectPrototypeMod.createBuiltinPrototype(allocator, &env_.objects, env_.object_prototype, "Function");
     try env_.registerBuiltinPrototype("Function", env_.function_prototype.?);
+    {
+        // Function.prototype is callable (returns undefined), so
+        // `typeof Function.prototype` is "function".
+        const fn_proto = env_.function_prototype.?;
+        try fn_proto.properties.put("@@native", .{ .string = "BuiltinFunction" });
+        try fn_proto.properties.put("@@callable", .{ .boolean = true });
+        try fn_proto.properties.put("@@builtin", .{ .string = "EmptyFunction" });
+        try env_.builtins.put("EmptyFunction", emptyFunction);
+    }
     const function_proto_methods = [_][]const u8{ "toString", "call", "apply", "bind" };
     try objectPrototypeMod.addMethodStubs(allocator, env_.function_prototype.?, &env_.objects, "Function", &function_proto_methods);
     if (env_.getBuiltinObject("Function")) |function_ctor| {
@@ -206,6 +242,37 @@ pub fn main(init: std.process.Init) !void {
         "Float64Array", "Float16Array",  "BigInt64Array", "BigUint64Array",
     };
     for (extra_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
+    // Intl / web / Temporal instances also resolve their methods through a
+    // real prototype chain instead of the generic @@type dispatch.
+    const platform_prototypes = [_][]const u8{
+        "NumberFormat",         "DateTimeFormat",        "Collator",
+        "PluralRules",          "Segmenter",             "TextEncoder",
+        "TextDecoder",          "AbortController",       "AbortSignal",
+        "URL",                  "URLSearchParams",       "Blob",
+        "File",                 "FormData",              "Temporal.PlainDate",
+        "Temporal.PlainTime",   "Temporal.PlainDateTime", "Temporal.PlainYearMonth",
+        "Temporal.PlainMonthDay", "Temporal.Duration",   "Temporal.Instant",
+        "Temporal.ZonedDateTime", "Temporal.Calendar",   "Temporal.TimeZone",
+        "Headers",              "Request",               "Response",
+    };
+    for (platform_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
+    // Error subtypes inherit from Error.prototype so `e.toString()` resolves
+    // to Error.prototype.toString instead of Object.prototype.toString.
+    if (env_.getBuiltinPrototype("Error")) |error_proto| {
+        for ([_][]const u8{ "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError" }) |name| {
+            if (env_.getBuiltinPrototype(name)) |proto| proto.prototype = error_proto;
+        }
+    }
+    // Set/Map `.size` are accessors backed by internal method tables.
+    try env_.builtin_objects.put("SetSizeGetter", &setMod.SET_SIZE_GETTER);
+    try env_.builtin_objects.put("MapSizeGetter", &mapMod.MAP_SIZE_GETTER);
+    if (env_.getBuiltinPrototype("Set")) |proto| {
+        try installSizeAccessor(allocator, &env_, proto, "SetSizeGetter");
+    }
+    if (env_.getBuiltinPrototype("Map")) |proto| {
+        try installSizeAccessor(allocator, &env_, proto, "MapSizeGetter");
+    }
+
     // Typed arrays share one method table (TypedArray.prototype); the
     // constructors themselves expose no methods, so bootstrap each
     // concrete prototype from that shared table.
@@ -283,6 +350,13 @@ pub fn main(init: std.process.Init) !void {
         try symbol_proto.properties.put("constructor", .{ .js_object = symbol_obj });
         try symbol_obj.properties.put("prototype", .{ .js_object = symbol_proto });
     }
+    // Builtin method placeholders are function objects: inherit from
+    // Function.prototype, not from the prototype that owns them.
+    if (env_.function_prototype) |fn_proto| {
+        for (env_.builtin_prototypes.items) |proto| {
+            objectPrototypeMod.linkMethodStubsToFunctionPrototype(proto, fn_proto);
+        }
+    }
 
     // Register eval builtin
     try env_.builtins.put("eval", @import("evaluator.zig").evalFn);
@@ -306,6 +380,12 @@ pub fn main(init: std.process.Init) !void {
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
     }
+    for ([_][]const u8{ "crypto", "performance", "Headers", "Request", "Response" }) |name| {
+        if (env_.getBuiltinObject(name)) |obj| {
+            try global_this_obj.properties.put(name, .{ .object = @ptrCast(@alignCast(obj)) });
+        }
+    }
+    try global_this_obj.properties.put("fetch", try @import("evaluator.zig").createBuiltinFunctionStub(&env_, "fetch"));
     try global_this_obj.properties.put("Symbol", .{ .js_object = symbol_obj });
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });

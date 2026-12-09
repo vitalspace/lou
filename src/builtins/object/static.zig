@@ -2,7 +2,9 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
 const errorMod = @import("../error.zig");
+const proxyMod = @import("../proxy.zig");
 
 fn isObject(v: Types.Value) bool {
     return switch (v) {
@@ -445,9 +447,30 @@ pub fn DefineProperties(args: []Types.Value, env: *Types.Environment) Types.Buil
 
 /// `Object.getPrototypeOf(obj)`.
 pub fn GetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len == 0 or !isObject(args[0])) {
+    if (args.len == 0) {
         throwTypeError(env, "Object.getPrototypeOf called on non-object");
         return .{ .value = .{ .void = {} } };
+    }
+    // Primitive values are boxed for this operation: Object.getPrototypeOf("")
+    // is String.prototype (ES2015+).
+    const wrapper_name: ?[]const u8 = switch (args[0]) {
+        .string => "String",
+        .integer, .float => "Number",
+        .boolean => "Boolean",
+        .symbol => "Symbol",
+        .big_int => "BigInt",
+        else => null,
+    };
+    if (wrapper_name) |name| {
+        const proto = env.getBuiltinPrototype(name) orelse return .{ .value = .{ .null = {} } };
+        return .{ .value = .{ .js_object = proto } };
+    }
+    if (!isObject(args[0])) {
+        throwTypeError(env, "Object.getPrototypeOf called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
+    if (proxyMod.isProxy(args[0])) {
+        return proxyGetPrototypeOf(args[0], env);
     }
     const object_proto = env.objectPrototype();
     const proto: ?*Ast.ObjectValue = switch (args[0]) {
@@ -455,9 +478,38 @@ pub fn GetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.Builti
         .array => |arr| if (arr.prototype_set) arr.prototype else env.arrayPrototype(),
         .function, .closure, .generator => if (callableNode(args[0])) |node| env.getFunctionObjectPrototype(node) else env.functionPrototype(),
         .object => env.functionPrototype() orelse object_proto,
+        .regexp => env.getBuiltinPrototype("RegExp") orelse object_proto,
+        .symbol => env.getBuiltinPrototype("Symbol") orelse object_proto,
+        .big_int => env.getBuiltinPrototype("BigInt") orelse object_proto,
         else => object_proto,
     };
     return .{ .value = if (proto) |p| .{ .js_object = p } else .{ .null = {} } };
+}
+
+/// `[[GetPrototypeOf]]` for proxies: invoke the handler trap when present,
+/// otherwise forward to the target.
+fn proxyGetPrototypeOf(proxy: Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    const target = proxyMod.getTarget(proxy) orelse {
+        throwTypeError(env, "Proxy has no target");
+        return fail;
+    };
+    if (proxyMod.getHandler(proxy)) |handler| {
+        if (handler == .js_object) {
+            if (handler.js_object.properties.get("getPrototypeOf")) |trap| {
+                var trap_args = [_]Types.Value{target};
+                const result = callFunctionValue(trap, &trap_args, env, handler) catch {
+                    return fail;
+                };
+                if (result == .null) return .{ .value = .{ .null = {} } };
+                if (isObject(result)) return .{ .value = result };
+                throwTypeError(env, "getPrototypeOf trap must return an object or null");
+                return fail;
+            }
+        }
+    }
+    var forwarded = [_]Types.Value{target};
+    return GetPrototypeOf(&forwarded, env);
 }
 
 /// `Object.setPrototypeOf(obj, proto)`.

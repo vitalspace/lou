@@ -46,6 +46,7 @@ pub fn makeNumberWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value 
     const tag = try env.allocator.dupe(u8, "Number");
     errdefer env.allocator.free(tag);
     try env.owned_strings.append(env.allocator, tag);
+    obj.prototype = env.getBuiltinPrototype("Number");
     try obj.properties.put("@@type", .{ .string = tag });
     try obj.properties.put("@@primitive", v);
     try env.objects.append(env.allocator, obj);

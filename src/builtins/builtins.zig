@@ -41,6 +41,7 @@ const webUrl = @import("./web_url.zig");
 const webText = @import("./web_text.zig");
 const webAbort = @import("./web_abort.zig");
 const webBlob = @import("./web_blob.zig");
+const webFetch = @import("./web_fetch.zig");
 const RegExpConstructorFn = @import("./regex/regexp_constructor.zig").RegExpConstructor;
 const ProxyConstructorFn = @import("./proxy.zig").ProxyConstructor;
 const typed = @import("./typedarray.zig");
@@ -131,6 +132,10 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Blob", .func = webBlob.BlobConstructor },
     .{ .name = "File", .func = webBlob.FileConstructor },
     .{ .name = "FormData", .func = webBlob.FormDataConstructor },
+    .{ .name = "Headers", .func = webFetch.HeadersConstructor },
+    .{ .name = "Request", .func = webFetch.RequestConstructor },
+    .{ .name = "Response", .func = webFetch.ResponseConstructor },
+    .{ .name = "fetch", .func = webFetch.Fetch },
     .{ .name = "RegExp", .func = RegExpConstructorFn },
     .{ .name = "Proxy", .func = ProxyConstructorFn },
     .{ .name = "structuredClone", .func = structuredCloneFn },

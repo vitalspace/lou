@@ -65,6 +65,7 @@ pub fn WeakSetConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("WeakSet");
     obj.properties.put("@@type", .{ .string = "WeakSet" }) catch {};
     obj.properties.put("values", .{ .array = values }) catch {};
 

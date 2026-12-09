@@ -62,6 +62,7 @@ pub fn createSet(env: *Types.Environment) ?Types.Value {
     errdefer obj.deinit();
     const values = Ast.ArrayObject.init(env.allocator) catch return null;
     errdefer values.deinit();
+    obj.prototype = env.getBuiltinPrototype("Set");
     obj.properties.put("@@type", .{ .string = "Set" }) catch return null;
     obj.properties.put("values", .{ .array = values }) catch return null;
     env.objects.append(env.allocator, obj) catch return null;

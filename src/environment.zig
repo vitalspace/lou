@@ -77,6 +77,13 @@ pub const CjsRecord = struct {
     status: CjsStatus = .loading,
 };
 
+/// Opaque native resource (currently an ICU formatter) owned by an Intl
+/// instance. The root environment closes every handle during teardown.
+pub const IntlHandle = struct {
+    ptr: *anyopaque,
+    close: *const fn (*anyopaque) void,
+};
+
 pub const Environment = struct {
     allocator: std.mem.Allocator,
     io: ?std.Io,
@@ -90,6 +97,8 @@ pub const Environment = struct {
     builtins: std.StringHashMap(builtinsTypes.BuiltinFn),
     builtin_objects: std.StringHashMap(*const builtinsTypes.BuiltinObjectImpl),
     timers: std.StringHashMap(i128),
+    /// Root-only: first `performance.now()` timestamp, in nanoseconds.
+    performance_origin_ns: i128 = 0,
     console_counts: std.StringHashMap(u64),
     console_group_depth: u32 = 0,
     /// Root-only: user-visible call frames for `console.trace`.
@@ -130,6 +139,11 @@ pub const Environment = struct {
     regexp_cache: ?*anyopaque = null,
     regexp_cache_deinit: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
     generators: std.ArrayList(*ast.GeneratorObject),
+    /// Root-only: ICU formatter handles owned by Intl instances. Closed when
+    /// the root environment is torn down.
+    intl_handles: std.ArrayList(IntlHandle) = .empty,
+    /// Root-only: cached default IANA time zone, owned by `owned_strings`.
+    default_time_zone: ?[]const u8 = null,
     owned_strings: std.ArrayList([]const u8),
     /// Root-only legacy `RegExp` static properties (last exec state).
     regexp_static_input: []const u8 = "",
@@ -273,6 +287,10 @@ pub const Environment = struct {
     captured: bool = false,
     /// Set when this scope's storage has already been released.
     deinited: bool = false,
+    /// True when a heap env registered on the root (iter/closure env or a
+    /// generator env) was parented to this scope. deinit() then reparents
+    /// those children so their `outer` cannot dangle past this scope.
+    has_registered_children: bool = false,
     /// This environment exists only as a captured lexical scope (it is not a
     /// call frame and is freed at program exit together with closure_envs).
     is_closure_env: bool = false,
@@ -390,6 +408,7 @@ pub const Environment = struct {
         // program: a closure created in the loop body may be called long
         // after the enclosing function returned.
         try outer.root().iter_envs.append(allocator, env_ptr);
+        outer.has_registered_children = true;
         return env_ptr;
     }
 
@@ -402,6 +421,7 @@ pub const Environment = struct {
         env_ptr.owned = true;
         env_ptr.is_closure_env = true;
         try outer.root().closure_envs.append(allocator, env_ptr);
+        outer.has_registered_children = true;
         return env_ptr;
     }
 
@@ -415,6 +435,7 @@ pub const Environment = struct {
         if (self.owned) {
             if (!self.captured) {
                 self.captured = true;
+                if (self.outer) |o| o.has_registered_children = true;
                 try self.root().closure_envs.append(self.allocator, self);
             }
             return self;
@@ -430,7 +451,10 @@ pub const Environment = struct {
                 if (a.owned) {
                     if (!a.captured) {
                         a.captured = true;
-                        if (!a.is_closure_env) try a.root().closure_envs.append(self.allocator, a);
+                        if (!a.is_closure_env) {
+                            if (a.outer) |o| o.has_registered_children = true;
+                            try a.root().closure_envs.append(self.allocator, a);
+                        }
                     }
                 } else break;
                 anc = a.outer;
@@ -597,10 +621,41 @@ pub const Environment = struct {
         try self.builtin_prototypes_by_name.put(self.allocator, name, proto);
     }
 
+    /// True when `name` has a prototype explicitly registered as a
+    /// constructor prototype (not one materialized lazily for method lookup).
+    /// Namespace objects (Math, JSON, console, crypto, …) have no constructor
+    /// prototype and therefore no `.prototype` property.
+    pub fn isExplicitBuiltinPrototype(self: *Environment, name: []const u8) bool {
+        if (self.builtin_prototypes_by_name.get(name)) |proto| {
+            return proto.properties.get("@@lazy_proto") == null;
+        }
+        if (self.outer) |outer| return outer.isExplicitBuiltinPrototype(name);
+        return false;
+    }
+
     pub fn getBuiltinPrototype(self: *Environment, name: []const u8) ?*ast.ObjectValue {
         if (self.builtin_prototypes_by_name.get(name)) |proto| return proto;
         if (self.outer) |outer| return outer.getBuiltinPrototype(name);
-        return null;
+        // Lazily materialize a prototype for environments that were not
+        // bootstrapped by main (unit tests, embedded contexts). This keeps
+        // method resolution on the prototype chain instead of @@type.
+        const impl = self.getBuiltinObject(name) orelse return null;
+        return self.createLazyBuiltinPrototype(impl) catch null;
+    }
+
+    fn createLazyBuiltinPrototype(self: *Environment, impl: *const builtinsTypes.BuiltinObjectImpl) !*ast.ObjectValue {
+        const objectPrototypeMod = @import("./builtins/object/prototype.zig");
+        const proto = try objectPrototypeMod.createBuiltinPrototype(self.allocator, &self.objects, self.object_prototype, impl.name);
+        errdefer proto.deinit();
+        try proto.properties.put("@@lazy_proto", .{ .boolean = true });
+        try self.builtin_prototypes.append(self.allocator, proto);
+        try self.builtin_prototypes_by_name.put(self.allocator, impl.name, proto);
+        const method_names = try self.allocator.alloc([]const u8, impl.methods.len);
+        defer self.allocator.free(method_names);
+        for (impl.methods, 0..) |method, i| method_names[i] = method.name;
+        try objectPrototypeMod.addMethodStubs(self.allocator, proto, &self.objects, impl.name, method_names);
+        try proto.properties.put("constructor", .{ .object = @ptrCast(@alignCast(impl)) });
+        return proto;
     }
 
     /// The single Object.prototype owned by the root environment. Derived
@@ -850,10 +905,50 @@ pub const Environment = struct {
     }
 
     pub fn deinit(self: *Environment) void {
+        if (self.deinited) return;
         if (self.outer) |outer| {
             if (outer.deinited) self.outer = null;
         }
         self.deinited = true;
+        // Reparent heap envs registered on the root (and live generator
+        // envs) whose lexical parent is this scope. Without this their
+        // `outer` dangles once this scope is destroyed, and the promotion
+        // appends below (and at root teardown) read freed memory: a
+        // ReleaseFast-only segfault in async-generator teardown that the
+        // debug allocator masks by leaving freed pages readable. The flag
+        // (and the root case) keeps this O(1) for scopes that never
+        // parented a registered env.
+        if (self.has_registered_children or self.outer == null) {
+            const root_env = self.root();
+            const new_outer = self.outer;
+            for (root_env.iter_envs.items) |child| {
+                if (child.outer == self) {
+                    child.outer = new_outer;
+                    if (new_outer) |o| o.has_registered_children = true;
+                }
+            }
+            for (root_env.closure_envs.items) |child| {
+                if (child.outer == self) {
+                    child.outer = new_outer;
+                    if (new_outer) |o| o.has_registered_children = true;
+                }
+            }
+            for (root_env.module_envs.items) |child| {
+                if (child.outer == self) {
+                    child.outer = new_outer;
+                    if (new_outer) |o| o.has_registered_children = true;
+                }
+            }
+            for (self.generators.items) |gen| {
+                if (gen.gen_env) |env_ptr| {
+                    const gen_env: *Environment = @ptrCast(@alignCast(env_ptr));
+                    if (gen_env.outer == self) {
+                        gen_env.outer = new_outer;
+                        if (new_outer) |o| o.has_registered_children = true;
+                    }
+                }
+            }
+        }
         // Drain both heap-tracked env lists. These were kept alive past
         // their natural scope so closures could safely reference them.
         // We deinit each one (their own lists are drained recursively)
@@ -898,6 +993,15 @@ pub const Environment = struct {
             }
         }
         self.generators.deinit(self.allocator);
+
+        if (self.outer) |outer| {
+            for (self.intl_handles.items) |handle| {
+                outer.intl_handles.append(outer.allocator, handle) catch {};
+            }
+        } else {
+            for (self.intl_handles.items) |handle| handle.close(handle.ptr);
+        }
+        self.intl_handles.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.owned_strings.items) |s| {

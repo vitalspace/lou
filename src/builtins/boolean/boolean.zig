@@ -85,6 +85,7 @@ pub fn makeBooleanWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value
     const tag = try env.allocator.dupe(u8, "Boolean");
     errdefer env.allocator.free(tag);
     try env.owned_strings.append(env.allocator, tag);
+    obj.prototype = env.getBuiltinPrototype("Boolean");
     try obj.properties.put("@@type", .{ .string = tag });
     try obj.properties.put("@@primitive", v);
     try env.objects.append(env.allocator, obj);

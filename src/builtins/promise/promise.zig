@@ -45,6 +45,7 @@ fn makeObject(env: *Types.Environment) !*ast.ObjectValue {
 
 pub fn createPromise(env: *Types.Environment, state: []const u8, value: Types.Value) Types.Value {
     const obj = makeObject(env) catch return .{ .void = {} };
+    obj.prototype = env.getBuiltinPrototype("Promise");
     obj.properties.put("@@type", .{ .string = "Promise" }) catch {};
     obj.properties.put("@@promise_state", .{ .string = state }) catch {};
     obj.properties.put("@@promise_value", value) catch {};

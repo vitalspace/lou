@@ -93,6 +93,7 @@ pub fn Move(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         new_obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
+    new_obj.prototype = env.getBuiltinPrototype("DisposableStack");
     new_obj.properties.put("@@type", .{ .string = "DisposableStack" }) catch {};
 
     // Move callbacks array from old to new.

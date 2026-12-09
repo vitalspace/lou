@@ -75,6 +75,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
         return .{ .value = .{ .void = {} } };
     };
 
+    obj.prototype = env.getBuiltinPrototype("Map");
     obj.properties.put("@@type", .{ .string = "Map" }) catch {};
     obj.properties.put("entries", .{ .array = entries_arr }) catch {};
 
@@ -153,6 +154,31 @@ pub fn MapSet(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
     }
 
     return .{ .value = map_val };
+}
+
+/// `Map.prototype.getOrInsert(key, value)` (ES2026): returns the existing
+/// value for `key`, or inserts and returns `value` when absent.
+pub fn MapGetOrInsert(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const map_val = getMap(args) orelse return .{ .value = .{ .void = {} } };
+    const entries = getEntries(map_val) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 3) return .{ .value = .{ .void = {} } };
+    const key = args[1];
+    if (findEntryIndex(entries, key)) |idx| {
+        const pair = entries.elements.items[idx];
+        if (pair == .array and pair.array.elements.items.len >= 2) {
+            return .{ .value = pair.array.elements.items[1] };
+        }
+    }
+    const value = args[2];
+    const pair = Ast.ArrayObject.init(env.allocator) catch return .{ .value = value };
+    env.arrays.append(env.allocator, pair) catch {
+        pair.deinit();
+        return .{ .value = value };
+    };
+    pair.elements.append(env.allocator, key) catch {};
+    pair.elements.append(env.allocator, value) catch {};
+    entries.elements.append(env.allocator, .{ .array = pair }) catch {};
+    return .{ .value = value };
 }
 
 pub fn MapGet(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
@@ -367,6 +393,7 @@ pub fn MapGroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
         entries.deinit();
         return .{ .value = .{ .void = {} } };
     };
+    result_obj.prototype = env.getBuiltinPrototype("Map");
     result_obj.properties.put("@@type", Ast.Value{ .string = "Map" }) catch {};
     result_obj.properties.put("entries", Ast.Value{ .array = entries }) catch {};
 
@@ -477,6 +504,7 @@ const callbackThrow = @import("../callbacks.zig");
 const MAP_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "set", .func = MapSet },
     .{ .name = "get", .func = MapGet },
+    .{ .name = "getOrInsert", .func = MapGetOrInsert },
     .{ .name = "has", .func = MapHas },
     .{ .name = "delete", .func = MapDelete },
     .{ .name = "clear", .func = MapClear },
@@ -492,6 +520,15 @@ const MAP_METHODS = [_]Types.BuiltinMethod{
 pub const MAP_OBJECT = Types.BuiltinObjectImpl{
     .name = "Map",
     .methods = &MAP_METHODS,
+};
+
+/// Internal method table behind the `Map.prototype.size` accessor (see the
+/// equivalent Set table). Not exposed as a public Map method.
+pub const MAP_SIZE_GETTER = Types.BuiltinObjectImpl{
+    .name = "MapSizeGetter",
+    .methods = &[_]Types.BuiltinMethod{
+        .{ .name = "get", .func = MapSize },
+    },
 };
 
 const testing = std.testing;
@@ -576,4 +613,19 @@ test "Map size" {
     _ = MapSet(&sb3, &env);
     var sz2b = [_]Types.Value{map_val};
     try testing.expectEqual(@as(i64, 2), MapSize(&sz2b, &env).value.integer);
+}
+test "Map getOrInsert inserts once and returns the existing value" {
+    const allocator = testing.allocator;
+    var env = try Environment.init(allocator, null);
+    defer env.deinit();
+
+    const map_val = MapConstructor(&.{}, &env).value;
+    var first = [_]Types.Value{ map_val, .{ .string = "k" }, .{ .integer = 1 } };
+    try testing.expectEqual(@as(i64, 1), MapGetOrInsert(&first, &env).value.integer);
+
+    var second = [_]Types.Value{ map_val, .{ .string = "k" }, .{ .integer = 2 } };
+    try testing.expectEqual(@as(i64, 1), MapGetOrInsert(&second, &env).value.integer);
+
+    var size_args = [_]Types.Value{map_val};
+    try testing.expectEqual(@as(i64, 1), MapSize(&size_args, &env).value.integer);
 }
