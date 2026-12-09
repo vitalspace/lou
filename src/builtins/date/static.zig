@@ -18,7 +18,7 @@ pub fn DateParse(args: []Types.Value, env: *Types.Environment) Types.BuiltinResu
     if (args.len < 1) return .{ .value = .{ .float = std.math.nan(f64) } };
     const arg = args[0];
     if (arg != .string) return .{ .value = .{ .float = std.math.nan(f64) } };
-    if (DateUtils.parseIsoDate(arg.string)) |ts| {
+    if (DateUtils.parseDateString(arg.string)) |ts| {
         return .{ .value = .{ .float = @as(f64, @floatFromInt(ts)) } };
     }
     return .{ .value = .{ .float = std.math.nan(f64) } };

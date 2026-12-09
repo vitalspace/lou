@@ -460,3 +460,55 @@ char *lou_icu_canonicalize_locale(const char *locale, int32_t *out_len, int32_t 
     *status = (int32_t)U_ZERO_ERROR;
     return result;
 }
+
+// --- System-default time zone (used by Date local-time getters/setters) ---
+
+// Process-wide calendar in the system default zone. Lou is single-agent:
+// the event loop and embedders share one thread, so no locking is needed.
+static UCalendar *lou_local_calendar(void) {
+    static UCalendar *cal = NULL;
+    if (cal != NULL) return cal;
+    UErrorCode status = U_ZERO_ERROR;
+    cal = ucal_open(NULL, -1, "", UCAL_DEFAULT, &status);
+    if (U_FAILURE(status)) {
+        cal = NULL;
+        return NULL;
+    }
+    return cal;
+}
+
+// Offset of local time from UTC, in milliseconds (east positive), at an
+// instant. Returns 1 on success and writes *out_ms (and *out_is_dst when
+// non-NULL); returns 0 when ICU has no usable time zone.
+int lou_tz_offset_ms(int64_t epoch_ms, int64_t *out_ms, int *out_is_dst) {
+    if (out_ms == NULL) return 0;
+    UCalendar *cal = lou_local_calendar();
+    if (cal == NULL) return 0;
+    UErrorCode status = U_ZERO_ERROR;
+    ucal_setMillis(cal, (UDate)epoch_ms, &status);
+    if (U_FAILURE(status)) return 0;
+    int32_t zone = ucal_get(cal, UCAL_ZONE_OFFSET, &status);
+    int32_t dst = ucal_get(cal, UCAL_DST_OFFSET, &status);
+    if (U_FAILURE(status)) return 0;
+    *out_ms = (int64_t)zone + (int64_t)dst;
+    if (out_is_dst != NULL) *out_is_dst = (dst != 0) ? 1 : 0;
+    return 1;
+}
+
+// Localized display name ("Central Standard Time", ...) of the system zone
+// at an instant, as malloc'd UTF-8. Caller frees with free().
+char *lou_tz_display_name(int64_t epoch_ms, int32_t *out_len) {
+    if (out_len == NULL) return NULL;
+    UCalendar *cal = lou_local_calendar();
+    if (cal == NULL) return NULL;
+    UErrorCode status = U_ZERO_ERROR;
+    ucal_setMillis(cal, (UDate)epoch_ms, &status);
+    if (U_FAILURE(status)) return NULL;
+    int32_t dst = ucal_get(cal, UCAL_DST_OFFSET, &status);
+    if (U_FAILURE(status)) return NULL;
+    UChar buf[128];
+    int32_t len = ucal_getTimeZoneDisplayName(cal, (dst != 0) ? UCAL_DST : UCAL_STANDARD, "en", buf, 128, &status);
+    if (U_FAILURE(status) || len <= 0) return NULL;
+    if (len > 128) len = 128;
+    return uchar_to_utf8(buf, len, out_len, &status);
+}

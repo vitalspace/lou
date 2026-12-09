@@ -1,8 +1,8 @@
 //! Date/time math helpers for the `Date` builtin.
 //!
-//! Lou uses UTC throughout for `Date` (no local timezone support yet). The
-//! conversions here match the JS `Date.UTC(...)` constructor and the
-//! `getUTC*` family of getters.
+//! UTC conversions match the JS `Date.UTC(...)` constructor and the
+//! `getUTC*` family of getters. Local-time conversions apply the system
+//! default time zone (ICU, honoring `TZ`) at each instant, including DST.
 //!
 //! The conversion from days-since-epoch to (year, month, day) uses Howard
 //! Hinnant's `civil_from_days` algorithm (public domain, ISO C++ proposal
@@ -42,26 +42,41 @@ pub const LocalParts = struct {
     timezone_offset_minutes: i32, // minutes west of UTC (positive = behind UTC)
 };
 
-/// Return the system's local timezone offset in minutes west of UTC.
-/// Currently returns 0 (UTC) — proper local timezone detection requires
-/// platform-specific syscalls (e.g. `gettimeofday(tz)` on POSIX) that
-/// would pull in libc. Lou tests skip local-timezone-dependent outputs
-/// in the compat suite.
-pub fn localTimezoneOffsetMinutes() i32 {
+extern fn lou_tz_offset_ms(epoch_ms: i64, out_ms: *i64, out_is_dst: ?*c_int) c_int;
+extern fn lou_tz_display_name(epoch_ms: i64, out_len: *i32) ?[*]u8;
+
+/// Local-minus-UTC offset in milliseconds (east positive) of the system
+/// default time zone at an instant, DST included. Falls back to 0 (UTC)
+/// when ICU has no usable zone, matching the previous stub behavior.
+pub fn offsetEastMsAt(ts_ms: i64) i64 {
+    var out: i64 = 0;
+    if (lou_tz_offset_ms(ts_ms, &out, null) == 1) return out;
     return 0;
 }
 
-/// Split a Unix-epoch millisecond timestamp into local date/time parts.
-/// Applies the system's local timezone offset (minutes west of UTC) so the
-/// returned components match what `Date.getFullYear()` etc. would return
-/// in JS when running on the same system.
+/// Localized zone display name at an instant (malloc'd by the C shim;
+/// the caller owns the slice and must free it with `std.c.free`).
+pub fn tzDisplayName(ts_ms: i64) ?[]u8 {
+    var len: i32 = 0;
+    const raw = lou_tz_display_name(ts_ms, &len) orelse return null;
+    if (len <= 0) {
+        std.c.free(raw);
+        return null;
+    }
+    return raw[0..@intCast(len)];
+}
+
+/// Minutes west of UTC at an instant (positive behind UTC), truncating
+/// any seconds — the value JS `getTimezoneOffset()` returns.
+pub fn timezoneOffsetMinutesAt(ts_ms: i64) i32 {
+    return @intCast(@divTrunc(-offsetEastMsAt(ts_ms), @as(i64, 60_000)));
+}
+
+/// Split a Unix-epoch millisecond timestamp into local date/time parts,
+/// applying the system zone offset at that instant (DST-aware).
 pub fn partsFromTimestampLocal(ts_ms: i64) LocalParts {
-    const offset_min = localTimezoneOffsetMinutes();
-    // offset_min is "minutes west" (positive west). To convert UTC to local
-    // we SUBTRACT (so for UTC-6: local = UTC - (-360min) = UTC + 360min? no).
-    // JS: local = UTC + (-minuteswest). For UTC-6 (minuteswest=360), local = UTC - 6h.
-    const local_ts = ts_ms - (@as(i64, offset_min) * 60 * 1000);
-    const utc = partsFromTimestamp(local_ts);
+    const offset_east_ms = offsetEastMsAt(ts_ms);
+    const utc = partsFromTimestamp(ts_ms + offset_east_ms);
     return .{
         .year = utc.year,
         .month = utc.month,
@@ -71,7 +86,7 @@ pub fn partsFromTimestampLocal(ts_ms: i64) LocalParts {
         .minute = utc.minute,
         .second = utc.second,
         .millisecond = utc.millisecond,
-        .timezone_offset_minutes = offset_min,
+        .timezone_offset_minutes = @intCast(@divTrunc(-offset_east_ms, @as(i64, 60_000))),
     };
 }
 
@@ -79,10 +94,35 @@ pub fn partsFromTimestampLocal(ts_ms: i64) LocalParts {
 /// with `(year, month, ...)` arguments). The components are interpreted in
 /// the system's local timezone. Mirrors JS two-digit year extension
 /// (`0–99` map to `1900–1999`).
+///
+/// DST resolution follows the ECMAScript LocalTimeToUTC policy (as
+/// implemented by V8): an ambiguous wall time (fall-back) resolves to
+/// the earlier instant (the DST occurrence), and a nonexistent wall
+/// time (spring-forward gap) resolves with the post-transition offset,
+/// shifting the result past the gap. Both fall out of collecting the
+/// candidate instants from the offsets in effect around the wall time
+/// (±26h probes span any single transition): keep the candidates that
+/// round-trip to the requested wall time and take the earliest; when
+/// none round-trips (gap), take the latest candidate.
 pub fn timestampFromLocalParts(year: i64, month: u8, day: u8, hour: u8, minute: u8, second: u8, millisecond: u16) i64 {
-    const local_ts = timestampFromParts(year, month, day, hour, minute, second, millisecond);
-    const offset_min = localTimezoneOffsetMinutes();
-    return local_ts + (@as(i64, offset_min) * 60 * 1000);
+    const wall_as_utc = timestampFromParts(year, month, day, hour, minute, second, millisecond);
+    const want = partsFromTimestamp(wall_as_utc);
+    const window: i64 = 26 * MS_PER_HOUR;
+    const probes = [_]i64{ wall_as_utc, wall_as_utc - window, wall_as_utc + window };
+    var best_valid: ?i64 = null;
+    var best_any: ?i64 = null;
+    for (probes) |probe| {
+        const cand = wall_as_utc - offsetEastMsAt(probe);
+        if (best_any == null or cand > best_any.?) best_any = cand;
+        const got = partsFromTimestamp(cand + offsetEastMsAt(cand));
+        if (want.year == got.year and want.month == got.month and want.day == got.day and
+            want.hour == got.hour and want.minute == got.minute and want.second == got.second and
+            want.millisecond == got.millisecond)
+        {
+            if (best_valid == null or cand < best_valid.?) best_valid = cand;
+        }
+    }
+    return best_valid orelse best_any orelse wall_as_utc;
 }
 
 /// Split a Unix-epoch millisecond timestamp into UTC date/time parts.
@@ -123,11 +163,37 @@ pub fn timestampFromParts(year: i64, month: u8, day: u8, hour: u8, minute: u8, s
         @as(i64, millisecond);
 }
 
+const IsoParts = struct {
+    ts_as_utc: i64,
+    has_time: bool,
+    has_z: bool,
+};
+
 /// Parse a subset of ISO 8601 strings (`YYYY-MM-DDTHH:MM:SS[.sss][Z]`).
-/// Returns null if the input doesn't match the supported shape.
+/// Returns null if the input doesn't match the supported shape. The
+/// components are interpreted as UTC (used by Temporal civil times).
 pub fn parseIsoDate(s: []const u8) ?i64 {
+    const p = parseIsoParts(s) orelse return null;
+    return p.ts_as_utc;
+}
+
+/// Like `parseIsoDate`, but follows ECMAScript `Date` parsing for
+/// zone-less date-times: a time component without `Z` is local time,
+/// while a date-only string stays UTC midnight.
+pub fn parseDateString(s: []const u8) ?i64 {
+    const p = parseIsoParts(s) orelse return null;
+    if (p.has_time and !p.has_z) {
+        const wall = partsFromTimestamp(p.ts_as_utc);
+        return timestampFromLocalParts(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second, wall.millisecond);
+    }
+    return p.ts_as_utc;
+}
+
+fn parseIsoParts(s: []const u8) ?IsoParts {
     // Accept "YYYY-MM-DD" and "YYYY-MM-DDTHH:MM:SS" / "YYYY-MM-DDTHH:MM:SS.sss",
     // both with optional trailing "Z".
+    var has_time = false;
+    var has_z = false;
     var i: usize = 0;
     const year = parseIntNS(s, &i, 4) orelse return null;
     if (i >= s.len or s[i] != '-') return null;
@@ -143,6 +209,7 @@ pub fn parseIsoDate(s: []const u8) ?i64 {
     var millisecond: u16 = 0;
 
     if (i < s.len and s[i] == 'T') {
+        has_time = true;
         i += 1;
         hour = @intCast(parseIntNS(s, &i, 2) orelse return null);
         if (i >= s.len or s[i] != ':') return null;
@@ -165,8 +232,11 @@ pub fn parseIsoDate(s: []const u8) ?i64 {
             millisecond = parseU16(frac_buf[0..3]) orelse return null;
         }
     }
-    // Optional trailing 'Z' (UTC) — we treat all parsed dates as UTC anyway.
-    if (i < s.len and s[i] == 'Z') i += 1;
+    // Optional trailing 'Z' (UTC).
+    if (i < s.len and s[i] == 'Z') {
+        has_z = true;
+        i += 1;
+    }
     // Skip trailing whitespace if any.
     while (i < s.len and s[i] == ' ') i += 1;
     if (i != s.len) return null;
@@ -175,7 +245,11 @@ pub fn parseIsoDate(s: []const u8) ?i64 {
     if (day < 1 or day > 31) return null;
     if (hour > 23 or minute > 59 or second > 59) return null;
 
-    return timestampFromParts(year, @intCast(month - 1), @intCast(day), hour, minute, second, millisecond);
+    return .{
+        .ts_as_utc = timestampFromParts(year, @intCast(month - 1), @intCast(day), hour, minute, second, millisecond),
+        .has_time = has_time,
+        .has_z = has_z,
+    };
 }
 
 // --- internals ---

@@ -36,7 +36,7 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         const arg = args[0];
         switch (arg) {
             .string => |s| {
-                if (DateUtils.parseIsoDate(s)) |parsed| {
+                if (DateUtils.parseDateString(s)) |parsed| {
                     obj.properties.put("timestamp_ms", .{ .float = @as(f64, @floatFromInt(parsed)) }) catch {};
                     return .{ .value = .{ .js_object = obj } };
                 }

@@ -169,6 +169,109 @@ pub fn DateGetUTCMilliseconds(args: []Types.Value, env: *Types.Environment) Type
     return .{ .value = .{ .integer = p.millisecond } };
 }
 
+/// `Date.prototype.getTimezoneOffset()` → minutes west of UTC at this
+/// instant (positive behind UTC), or NaN for an invalid date.
+pub fn DateGetTimezoneOffset(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .float = std.math.nan(f64) } };
+    return .{ .value = .{ .integer = DateUtils.timezoneOffsetMinutesAt(ts) } };
+}
+
+/// `Date.prototype.setUTCFullYear(year, month?, day?)` — UTC variant of
+/// `setFullYear`.
+pub fn DateSetUTCFullYear(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const year = toI64(args[1]);
+    const month: u8 = if (args.len >= 3) @intCast(toI64(args[2])) else p.month;
+    const day: u8 = if (args.len >= 4) @intCast(toI64(args[3])) else p.day;
+    const new_ts = DateUtils.timestampFromParts(year, month, day, p.hour, p.minute, p.second, p.millisecond);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCMonth(month, day?)` — UTC variant of `setMonth`.
+pub fn DateSetUTCMonth(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const month: u8 = @intCast(toI64(args[1]));
+    const day: u8 = if (args.len >= 3) @intCast(toI64(args[2])) else p.day;
+    const new_ts = DateUtils.timestampFromParts(p.year, month, day, p.hour, p.minute, p.second, p.millisecond);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCDate(day)` — UTC variant of `setDate`.
+pub fn DateSetUTCDate(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const day: u8 = @intCast(toI64(args[1]));
+    const new_ts = DateUtils.timestampFromParts(p.year, p.month, day, p.hour, p.minute, p.second, p.millisecond);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCHours(h, m?, s?, ms?)` — UTC variant of `setHours`.
+pub fn DateSetUTCHours(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const hour: u8 = @intCast(toI64(args[1]));
+    const minute: u8 = if (args.len >= 3) @intCast(toI64(args[2])) else p.minute;
+    const second: u8 = if (args.len >= 4) @intCast(toI64(args[3])) else p.second;
+    const ms: u16 = if (args.len >= 5) @intCast(toI64(args[4])) else p.millisecond;
+    const new_ts = DateUtils.timestampFromParts(p.year, p.month, p.day, hour, minute, second, ms);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCMinutes(m, s?, ms?)` — UTC variant of `setMinutes`.
+pub fn DateSetUTCMinutes(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const minute: u8 = @intCast(toI64(args[1]));
+    const second: u8 = if (args.len >= 3) @intCast(toI64(args[2])) else p.second;
+    const ms: u16 = if (args.len >= 4) @intCast(toI64(args[3])) else p.millisecond;
+    const new_ts = DateUtils.timestampFromParts(p.year, p.month, p.day, p.hour, minute, second, ms);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCSeconds(s, ms?)` — UTC variant of `setSeconds`.
+pub fn DateSetUTCSeconds(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const second: u8 = @intCast(toI64(args[1]));
+    const ms: u16 = if (args.len >= 3) @intCast(toI64(args[2])) else p.millisecond;
+    const new_ts = DateUtils.timestampFromParts(p.year, p.month, p.day, p.hour, p.minute, second, ms);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
+/// `Date.prototype.setUTCMilliseconds(ms)` — UTC variant of
+/// `setMilliseconds`.
+pub fn DateSetUTCMilliseconds(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    if (args.len < 2) return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const ms: u16 = @intCast(toI64(args[1]));
+    const new_ts = DateUtils.timestampFromParts(p.year, p.month, p.day, p.hour, p.minute, p.second, ms);
+    setTimestamp(args[0], new_ts);
+    return .{ .value = .{ .float = @as(f64, @floatFromInt(new_ts)) } };
+}
+
 /// `Date.prototype.setTime(ms)` — replaces the timestamp with `ms`.
 pub fn DateSetTime(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     _ = env;
@@ -296,10 +399,10 @@ pub fn DateToISOString(args: []Types.Value, env: *Types.Environment) Types.Built
     return .{ .value = .{ .string = buf } };
 }
 
-/// `Date.prototype.toDateString()` — formats as `Day Mon DD YYYY` (UTC).
+/// `Date.prototype.toDateString()` — formats as `Day Mon DD YYYY` (local).
 pub fn DateToDateString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
-    const p = DateUtils.partsFromTimestamp(ts);
+    const p = DateUtils.partsFromTimestampLocal(ts);
     const buf = std.fmt.allocPrint(env.allocator, "{s} {s} {d:0>2} {d}", .{
         DateUtils.DAY_NAMES[p.weekday],
         DateUtils.MONTH_NAMES[p.month],
@@ -310,12 +413,23 @@ pub fn DateToDateString(args: []Types.Value, env: *Types.Environment) Types.Buil
     return .{ .value = .{ .string = buf } };
 }
 
-/// `Date.prototype.toTimeString()` — formats as `HH:MM:SS GMT+0000` (UTC).
+/// `Date.prototype.toTimeString()` — formats as
+/// `HH:MM:SS GMT±HHMM (Zone Name)` in local time, matching Node/V8.
 pub fn DateToTimeString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
-    const p = DateUtils.partsFromTimestamp(ts);
-    const buf = std.fmt.allocPrint(env.allocator, "{d:0>2}:{d:0>2}:{d:0>2} GMT+0000", .{
-        p.hour, p.minute, p.second,
+    const p = DateUtils.partsFromTimestampLocal(ts);
+    const offset_east_ms = DateUtils.offsetEastMsAt(ts);
+    const sign: u8 = if (offset_east_ms >= 0) '+' else '-';
+    const abs_ms: i64 = if (offset_east_ms >= 0) offset_east_ms else -offset_east_ms;
+    // u32 (not i64): Zig's sign-aware zero padding prints "+6" for i64.
+    const off_h: u32 = @intCast(@divTrunc(abs_ms, DateUtils.MS_PER_HOUR));
+    const off_m: u32 = @intCast(@divTrunc(@mod(abs_ms, DateUtils.MS_PER_HOUR), DateUtils.MS_PER_MINUTE));
+    const zone_name = DateUtils.tzDisplayName(ts);
+    defer if (zone_name) |name| std.c.free(name.ptr);
+    const buf = if (zone_name) |name| std.fmt.allocPrint(env.allocator, "{d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2} ({s})", .{
+        p.hour, p.minute, p.second, sign, off_h, off_m, name,
+    }) catch return .{ .value = .{ .void = {} } } else std.fmt.allocPrint(env.allocator, "{d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
+        p.hour, p.minute, p.second, sign, off_h, off_m,
     }) catch return .{ .value = .{ .void = {} } };
     env.owned_strings.append(env.allocator, buf) catch {};
     return .{ .value = .{ .string = buf } };
@@ -365,21 +479,38 @@ test "Date prototype getters" {
 
     var args = [_]Types.Value{.{ .js_object = date_obj }};
 
+    // Local getters follow the system zone (TZ-dependent): assert them
+    // against the same conversion the getters use, and pin the UTC
+    // getters (and ISO output) to exact values.
+    const local = DateUtils.partsFromTimestampLocal(1705314600000);
+
     const yr = DateGetFullYear(&args, &env);
-    try std.testing.expectEqual(@as(i32, 2024), yr.value.integer);
+    try std.testing.expectEqual(local.year, yr.value.integer);
 
     const mo = DateGetMonth(&args, &env);
-    try std.testing.expectEqual(@as(u8, 0), @as(u8, @intCast(mo.value.integer)));
+    try std.testing.expectEqual(local.month, @as(u8, @intCast(mo.value.integer)));
 
     const d = DateGetDate(&args, &env);
-    try std.testing.expectEqual(@as(u8, 15), @as(u8, @intCast(d.value.integer)));
+    try std.testing.expectEqual(local.day, @as(u8, @intCast(d.value.integer)));
 
     const h = DateGetHours(&args, &env);
-    try std.testing.expectEqual(@as(u8, 10), @as(u8, @intCast(h.value.integer)));
+    try std.testing.expectEqual(local.hour, @as(u8, @intCast(h.value.integer)));
 
     const m = DateGetMinutes(&args, &env);
-    try std.testing.expectEqual(@as(u8, 30), @as(u8, @intCast(m.value.integer)));
+    try std.testing.expectEqual(local.minute, @as(u8, @intCast(m.value.integer)));
+
+    const utc_yr = DateGetUTCFullYear(&args, &env);
+    try std.testing.expectEqual(@as(i32, 2024), utc_yr.value.integer);
+
+    const utc_h = DateGetUTCHours(&args, &env);
+    try std.testing.expectEqual(@as(u8, 10), @as(u8, @intCast(utc_h.value.integer)));
+
+    const tzoff = DateGetTimezoneOffset(&args, &env);
+    try std.testing.expectEqual(DateUtils.timezoneOffsetMinutesAt(1705314600000), tzoff.value.integer);
 
     const iso = DateToISOString(&args, &env);
     try std.testing.expectEqualStrings("2024-01-15T10:30:00.000Z", iso.value.string);
+
+    // Round-trip: local components rebuild the original instant.
+    try std.testing.expectEqual(@as(i64, 1705314600000), DateUtils.timestampFromLocalParts(local.year, local.month, local.day, local.hour, local.minute, local.second, local.millisecond));
 }
