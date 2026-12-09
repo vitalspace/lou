@@ -1,8 +1,12 @@
 # Test262 conformance harness
 
 ## status
-🟡 PARCIAL — runner funcional con smoke test, cache, agrupación por feature
-y baseline real; async y module ya se ejecutan (sin SKIP automático).
+🟡 PARCIAL — runner funcional con smoke test, agrupación por feature y
+baseline de adopción completo (2026-12-09, binario `268d794`): 24.373 tests,
+45,8% PASS, en [`../test262-fail-report.md`](../test262-fail-report.md);
+async y module se ejecutan (sin SKIP automático). Los clusters de fallo
+viven en specs propios (class/parser, async generators, crashes,
+semántica residual).
 
 ## Problema
 
@@ -13,19 +17,29 @@ de CI más amplia y estable.
 
 ## Baseline
 
-- `tests/compat/`: 143 PASS, 0 FAIL, 0 SKIP.
-- `zig test`: 1,174 tests.
+- `tests/compat/`: 187 PASS, 0 FAIL (verificado 2026-12-09 con
+  `zig build test`).
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
-- Primer baseline real (`language/expressions`, 50 tests):
-  `PASS=50 FAIL=0 SKIP=0 CRASH=0`.
-- Suite `language/expressions/array` completa:
-  `PASS=52 FAIL=0 SKIP=0 CRASH=0`.
-- Suite `language/expressions/function` completa:
-  `PASS=264 FAIL=0 SKIP=0 CRASH=0`.
-- Suite `language/expressions/assignment`:
-  `PASS=485 FAIL=0 SKIP=0 CRASH=0`; IteratorClose y `yield` dentro de
-  patrones de destructuring cubiertos (incluye reanudación y cierre de
-  generadores).
+- **Baseline de adopción completo (2026-12-09, binario `268d794`)** —
+  detalle y clusters en [`../test262-fail-report.md`](../test262-fail-report.md):
+
+  | Suite | Total | PASS | FAIL | CRASH | % PASS |
+  |---|---|---|---|---|---|
+  | `language/expressions` | 11.293 | 5.615 | 5.648 | 30 | 49,7% |
+  | `language/statements` | 9.455 | 3.874 | 5.580 | 1 | 41,0% |
+  | `language/literals` | 536 | 491 | 45 | 0 | 91,6% |
+  | `built-ins/Array` | 3.089 | 1.175 | 1.876 | 38 | 38,0% |
+  | **Total** | **24.373** | **11.155** | **13.149** | **69** | **45,8%** |
+
+  SKIP=0. Generado con el runner por subdirectorios en paralelo (8
+  workers); la partición no cambia resultados por test.
+- Clusters derivados (specs nuevos, 2026-12-09):
+  `test262-class-parser.md`, `test262-async-generators.md`,
+  `test262-crash-robustness.md`, `test262-expression-semantics.md`.
+- Artefacto conocido del runner: `language/expressions/dynamic-import`
+  no copia fixtures hermanos al tempdir (645 FAIL por módulo no
+  encontrado, no atribuibles al motor sin más prueba); los tests `async`
+  con `$DONE` tampoco tienen el helper en el prelude.
 
 ## Quick verify (estado actual)
 
