@@ -5,7 +5,7 @@
 2.845 FAIL+CRASH de 4.451; `language/expressions/class` 1.465 PASS /
 2.676 FAIL de 4.141. Clusters dominantes: `error: ExpectedIdentifier`
 (2.250 en expressions + 1.955 en statements) y `ExpectedPropertyName`.
-Datos: [`../test262-fail-report.md`](../test262-fail-report.md).
+Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Mismo frente en object literals: `test262-computed-property-names.md`. Cobertura: [`../test262-coverage.md`](../test262-coverage.md).
 
 ## Problema
 

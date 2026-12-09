@@ -287,3 +287,10 @@ SKIP=0 en todo: el runner ejecuta variantes sloppy/strict, `module` y
 - `pendientes/test262-async-generators.md` (async generators, for-await-of, `$DONE`)
 - `pendientes/test262-crash-robustness.md` (crashes + timeouts)
 - `pendientes/test262-expression-semantics.md` (compound-assignment, for/for-of, object, try)
+- Detalle por subdirectorio: `pendientes/test262-computed-property-names.md`,
+  `test262-loops-head.md`, `test262-try-catch-using.md`,
+  `test262-dynamic-import.md`, `test262-array-builtins.md`,
+  `test262-generators-yield.md`, `test262-async-functions.md`,
+  `test262-operators.md`, `test262-literals-residual.md`,
+  `test262-statements-residual.md`; matriz completa en
+  `specs/todos/test262-coverage.md`.

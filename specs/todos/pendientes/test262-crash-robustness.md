@@ -4,7 +4,7 @@
 🔴 ABIERTO — baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
 15 s sobre 24.373 tests. Un crash del motor invalida todo el proceso;
 prioridad sobre cualquier FAIL de contenido.
-Datos: [`../test262-fail-report.md`](../test262-fail-report.md).
+Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Matriz subdirectorio→spec: [`../test262-coverage.md`](../test262-coverage.md).
 
 ## Baseline por área
 

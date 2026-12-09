@@ -4,7 +4,7 @@
 🟡 PARCIAL — baseline 2026-12-09: `language/expressions/async-generator`
 102 PASS / 529 FAIL de 631; `language/statements/async-generator` 38/267 de
 305; `language/statements/for-await-of` 93 PASS / 1.141 FAIL de 1.234.
-Datos: [`../test262-fail-report.md`](../test262-fail-report.md).
+Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Funciones async sin generators: `test262-async-functions.md`. Cobertura: [`../test262-coverage.md`](../test262-coverage.md).
 
 ## Problema
 

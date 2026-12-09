@@ -6,6 +6,10 @@ Este spec junta los clusters semánticos que no son parser de clase
 (`test262-class-parser.md`), async (`test262-async-generators.md`) ni
 crashes (`test262-crash-robustness.md`).
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md).
+Cobertura por subdirectorio: [`../test262-coverage.md`](../test262-coverage.md);
+specs hijos: `test262-loops-head.md`, `test262-try-catch-using.md`,
+`test262-dynamic-import.md`, `test262-array-builtins.md`,
+`test262-generators-yield.md`, `test262-operators.md`.
 
 ## Baseline por subdirectorio
 

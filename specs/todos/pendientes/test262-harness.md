@@ -36,6 +36,14 @@ de CI más amplia y estable.
 - Clusters derivados (specs nuevos, 2026-12-09):
   `test262-class-parser.md`, `test262-async-generators.md`,
   `test262-crash-robustness.md`, `test262-expression-semantics.md`.
+- Cobertura completa por subdirectorio: ver
+  [`../test262-coverage.md`](../test262-coverage.md) (93 subdirectorios,
+  13.218 FAIL+CRASH asignados a un spec responsable; specs detallados
+  `test262-computed-property-names`, `test262-loops-head`,
+  `test262-try-catch-using`, `test262-dynamic-import`,
+  `test262-array-builtins`, `test262-generators-yield`,
+  `test262-async-functions`, `test262-operators`,
+  `test262-literals-residual`, `test262-statements-residual`).
 - Artefacto conocido del runner: `language/expressions/dynamic-import`
   no copia fixtures hermanos al tempdir (645 FAIL por módulo no
   encontrado, no atribuibles al motor sin más prueba); los tests `async`
