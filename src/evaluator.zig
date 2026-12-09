@@ -23,6 +23,7 @@ const typedArrayMod = @import("./builtins/typedarray.zig");
 const iteratorMod = @import("./builtins/iterator.zig");
 const jsonMod = @import("./builtins/json/parse.zig");
 const eventEmitterMod = @import("./builtins/events.zig");
+const streamMod = @import("./builtins/stream.zig");
 const CjsRecord = env_mod.CjsRecord;
 
 pub const Environment = env_mod.Environment;
@@ -1246,7 +1247,8 @@ fn resolveCjsPath(env: *Environment, path: []const u8) !?[]u8 {
 fn isNodeBuiltin(name: []const u8) bool {
     return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "fs") or
         std.mem.eql(u8, name, "os") or std.mem.eql(u8, name, "events") or
-        std.mem.eql(u8, name, "buffer") or std.mem.eql(u8, name, "process");
+        std.mem.eql(u8, name, "buffer") or std.mem.eql(u8, name, "process") or
+        std.mem.eql(u8, name, "stream");
 }
 
 fn callerModuleEnvironment(env: *Environment) *Environment {
@@ -1471,6 +1473,12 @@ fn getNodeBuiltin(env: *Environment, name: []const u8) !?ast.Value {
         try root.objects.append(root.allocator, obj);
         try obj.properties.put("EventEmitter", .{ .object = @ptrCast(&eventEmitterMod.EVENT_EMITTER_OBJECT) });
         const value = ast.Value{ .js_object = obj };
+        try root.node_module_cache.put(name, value);
+        return value;
+    }
+    if (std.mem.eql(u8, name, "stream")) {
+        if (root.node_module_cache.get(name)) |cached| return cached;
+        const value = try streamMod.makeModule(env);
         try root.node_module_cache.put(name, value);
         return value;
     }
@@ -4688,14 +4696,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         .ConditionalExpression => |c| {
             // Lazy evaluation: only evaluate the chosen branch.
             const cond_val = try evaluate(c.condition, env);
-            const is_truthy = switch (cond_val) {
-                .boolean => |b| b,
-                .float => |f| f != 0.0,
-                .integer => |iv| iv != 0,
-                .string => |s| s.len > 0,
-                .void => false,
-                else => true,
-            };
+            const is_truthy = valueTruthy(cond_val);
             if (is_truthy) {
                 return try evaluate(c.consequent, env);
             } else {
@@ -7172,7 +7173,7 @@ fn constructClass(env: *Environment, class_val: ast.Value, args: []ast.Value) an
             // Implicit `super(...)` when the base is a builtin constructor:
             // adopt the object it returns (Array → array internals, …).
             const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(parent_val.object));
-            if (env.getBuiltin(impl.name)) |builtin_fn| {
+            if ((env.getBuiltin(impl.name) orelse impl.getMethod("constructor"))) |builtin_fn| {
                 env.throw_hit = false;
                 const res = builtin_fn(args, env);
                 if (env.throw_hit) return error.Thrown;
@@ -7307,7 +7308,7 @@ fn invokeSuperConstructor(env: *Environment, args: []ast.Value) anyerror!ast.Val
     const this_val = env.get("this") orelse return error.NotAConstructor;
     if (parent == .object) {
         const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(parent.object));
-        if (env.getBuiltin(impl.name)) |builtin_fn| {
+        if ((env.getBuiltin(impl.name) orelse impl.getMethod("constructor"))) |builtin_fn| {
             env.throw_hit = false;
             const res = builtin_fn(args, env);
             if (env.throw_hit) return error.Thrown;
@@ -9157,7 +9158,7 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
         },
         .object => |obj| {
             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj));
-            if (env.getBuiltin(bObjPtr.name)) |builtin_fn| {
+            if ((env.getBuiltin(bObjPtr.name) orelse bObjPtr.getMethod("constructor"))) |builtin_fn| {
                 env.throw_hit = false;
                 const result = builtin_fn(args, env);
                 if (env.throw_hit) return error.Thrown;

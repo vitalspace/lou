@@ -28,6 +28,7 @@ const PROMISE_OBJECT = @import("./promise/promise.zig").PROMISE_OBJECT;
 const REFLECT_OBJECT = @import("./reflect/reflect.zig").REFLECT_OBJECT;
 const JSON_OBJECT = @import("./json/json.zig").JSON_OBJECT;
 const intl = @import("./intl/intl.zig");
+const stream = @import("./stream.zig");
 const webUrl = @import("./web_url.zig");
 const webText = @import("./web_text.zig");
 const webAbort = @import("./web_abort.zig");
@@ -89,6 +90,12 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &intl.LISTFORMAT_OBJECT,
     &intl.DISPLAYNAMES_OBJECT,
     &intl.LOCALE_OBJECT,
+    &stream.STREAM_OBJECT,
+    &stream.READABLE_OBJECT,
+    &stream.WRITABLE_OBJECT,
+    &stream.DUPLEX_OBJECT,
+    &stream.TRANSFORM_OBJECT,
+    &stream.PASSTHROUGH_OBJECT,
     &webUrl.URL_OBJECT,
     &webUrl.URLSEARCHPARAMS_OBJECT,
     &webText.TEXTENCODER_OBJECT,

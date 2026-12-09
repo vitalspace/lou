@@ -2954,7 +2954,7 @@ pub const VM = struct {
                             self.push(r);
                         } else if (val == .object) {
                             const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(val.object));
-                            if (self.env.getBuiltin(bObjPtr.name)) |builtin_fn| {
+                            if ((self.env.getBuiltin(bObjPtr.name) orelse bObjPtr.getMethod("constructor"))) |builtin_fn| {
                                 self.env.throw_hit = false;
                                 const r = builtin_fn(args.items, self.env);
                                 if (try self.deliverBuiltinThrow()) continue;
@@ -3421,7 +3421,10 @@ pub const VM = struct {
                                         const r = try dispatchObjectProtoMethod(stub_name, obj, empty_args[0..], self.env);
                                         self.push(r);
                                     } else if (runtime.isCallable(prop_val)) {
-                                        var tmp = [_]Value{obj};
+                                        // Receiver travels separately; passing it in
+                                        // args too would duplicate it for method
+                                        // stubs (which prepend the receiver).
+                                        var tmp = [_]Value{};
                                         const r = try callFunctionValue(prop_val, tmp[0..], self.env, obj);
                                         self.push(r);
                                     } else {
@@ -3878,7 +3881,7 @@ pub const VM = struct {
 fn truthy(v: Value) bool {
     return switch (v) {
         .boolean => |b| b,
-        .float => |f| f != 0.0,
+        .float => |f| f != 0.0 and !std.math.isNan(f),
         .integer => |i| i != 0,
         .big_int => |b| !b.eqlZero(),
         .string => |s| s.len > 0,

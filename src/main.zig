@@ -254,6 +254,8 @@ pub fn main(init: std.process.Init) !void {
         "Temporal.PlainMonthDay", "Temporal.Duration",   "Temporal.Instant",
         "Temporal.ZonedDateTime", "Temporal.Calendar",   "Temporal.TimeZone",
         "Headers",              "Request",               "Response",
+        "Stream",               "Readable",              "Writable",
+        "Duplex",               "Transform",             "PassThrough",
     };
     for (platform_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
     // Error subtypes inherit from Error.prototype so `e.toString()` resolves
