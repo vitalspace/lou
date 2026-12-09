@@ -2,8 +2,10 @@
 
 ## status
 🟡 PARCIAL — Lou borra anotaciones y ejecuta `.ts` directamente. El checker
-es superficial, `enum` no existe en el parser, no se lee `tsconfig.json` y
-`Error.stack` es `undefined`.
+es superficial; `enum`, `tsconfig.json` (JSONC + descubrimiento + warnings +
+`checkJs`), el rechazo explícito de `.tsx` y `Error.stack` (evaluador) están
+implementados. Quedan P1: JSX real, `extends`/`paths` aplicados, VM con
+call-site para stacks (hoy línea 0 en frames del VM).
 
 ## Objetivo
 
@@ -16,10 +18,10 @@ razonable y errores que apunten al `.ts` original.
 | Caso | Lou | Node/tsc |
 |---|---|---|
 | anotaciones `: string` | se borran y ejecuta | se borran |
-| `enum Color { Red }` | error de runtime (`enum` es identificador) | objeto runtime |
-| `tsconfig.json` | no se lee | configura el proyecto |
-| `Error.stack` | `undefined` | string con frames |
-| `.tsx` | no hay parser JSX | transforma JSX |
+| `enum Color { Red }` | objeto runtime | objeto runtime |
+| `tsconfig.json` | se lee (JSONC, descubrimiento, warnings) | configura el proyecto |
+| `Error.stack` | string con frames (evaluador; VM línea 0) | string con frames |
+| `.tsx` | error explícito, sin parsear JSX | transforma JSX |
 | checker | literales y anotaciones simples | type system completo |
 
 El parser reconoce `: tipo`, `as`, `interface`, `type` y los borra. El

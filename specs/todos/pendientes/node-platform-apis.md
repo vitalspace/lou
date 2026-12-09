@@ -2,9 +2,11 @@
 
 ## status
 🟡 PARCIAL — P0 completo: `process`, `Buffer`, `require` CommonJS, `path`,
-`fs`, `os` y `events` están implementados. Faltan `http`/`stream` y
-`package.json#exports` condicionales. El contrato ejecutable del primer corte
-está en [`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
+`fs`, `os`, `events`, `stream` y `http` (servidor+cliente; cliente `https`
+con TLS) están implementados. Desviaciones: el servidor `https` sirve HTTP
+plano. Faltan `child_process` y casos residuales de
+`package.json#exports`. El contrato ejecutable del primer corte está en
+[`specs/node/p0-runtime.md`](../../node/p0-runtime.md).
 
 ## Problema
 
@@ -27,8 +29,10 @@ typeof require; // function
 - El loader ESM resuelve bare specifiers dentro de `node_modules` y
   extensiones `.ts`; el loader CJS lee `package.json#main`, paquetes con scope
   y subrutas. `package.json#exports` condicionales quedan pendientes.
-- Pendiente: `http`/`https`, `stream`, `child_process` y `exports`
-  condicionales.
+- Implementados: `stream` (Readable/Writable/Duplex/Transform/PassThrough,
+  pipe, pipelines básicos) y `http` (servidor con entrega al event loop y
+  cliente; `https` cliente con TLS, servidor `https` = HTTP plano).
+- Pendiente: `child_process` y casos residuales de `exports` condicionales.
 
 ## Alcance por etapas
 

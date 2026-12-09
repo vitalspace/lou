@@ -1,9 +1,13 @@
 # Intl completo y timezones IANA
 
 ## status
-🟡 PARCIAL — `PluralRules` y `Segmenter` agregados; siguen pendientes IANA
-real, `Date` con timezone local y el resto de Intl. El primer corte ejecutable
-está en [`specs/intl/p0-contract.md`](../../intl/p0-contract.md).
+🟡 PARCIAL — `Date` usa timezone local real vía ICU (con DST) y los
+constructores Intl (`DateTimeFormat`, `NumberFormat`, `RelativeTimeFormat`,
+`ListFormat`, `DisplayNames`, `Locale`, `PluralRules`, `Segmenter`) están
+cableados a ICU con opciones/partes. Sigue pendiente Temporal con IANA.
+Desviación: `typeof Intl === "function"` en Lou (Node: `"object"`). El
+primer corte ejecutable está en
+[`specs/intl/p0-contract.md`](../../intl/p0-contract.md).
 
 ## Problema
 
@@ -22,11 +26,13 @@ new Date(0).getHours();     // depende de TZ; Lou usa UTC
 Ver `tests/compat/intl-expanded.lou` (plurales en/es/fr, segmentación de
 palabras/graphemes/oraciones y `toLocaleString`).
 
-- `src/builtins/intl/` registra cinco constructores, pero `DateTimeFormat`
-  ignora opciones y `NumberFormat` usa tablas manuales.
-- `src/builtins/date/` usa UTC para getters/setters locales.
-- `src/builtins/temporal.zig` documenta el subset UTC-only; Temporal queda P1.
-- `globalThis.Intl` es `undefined`; solo funciona el binding léxico `Intl`.
+- `src/builtins/intl/` cablea los constructores a ICU (opciones, `formatToParts`,
+  `resolvedOptions`, `supportedValuesOf`); `roundingIncrement` se resuelve
+  pero no se aplica al formatear en el skeleton.
+- `src/builtins/date/` resuelve la zona local por instante vía ICU (`ucal`)
+  con DST; fallback UTC si ICU no tiene zona utilizable.
+- `src/builtins/temporal.zig` documenta el subset UTC-only; Temporal IANA queda P1.
+- `globalThis.Intl` está expuesto.
 
 ## Objetivo
 

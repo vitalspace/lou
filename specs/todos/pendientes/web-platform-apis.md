@@ -4,9 +4,9 @@
 🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData), P1
 con `fetch`/`Headers`/`Request`/`Response` (cuerpo bufferizado) y P2 parcial
 (`crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle.digest` con
-SHA-1/256/384/512 y `performance.now`); faltan WebSocket, streaming y
-`crypto.subtle` restante. El contrato de fetch está en
-[`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
+SHA-1/256/384/512 y `performance.now`); cliente `WebSocket` (`ws://`) listo.
+Faltan `wss://`, streaming y `crypto.subtle` restante. El contrato de fetch
+está en [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
 
 ## Problema
 

@@ -1,9 +1,12 @@
 # TypeScript tooling y source maps
 
 ## status
-🟡 PARCIAL — type stripping, checker básico, imports `.ts` y `enum` listos;
-faltan `tsconfig.json`, `.tsx`, source maps y debugger. El contrato P0 está
-en [`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md).
+🟡 PARCIAL — type stripping, checker básico, imports `.ts`, `enum`,
+`tsconfig.json` (JSONC, descubrimiento hacia arriba, `--tsconfig`/
+`--no-tsconfig`, warnings, `checkJs`) y `Error.stack` con archivo/línea
+listos; `.tsx`/JSX se rechaza con error explícito en P0. Quedan P1: JSX
+real, source maps y debugger. El contrato P0 está en
+[`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md).
 
 ## Problema
 
@@ -20,7 +23,9 @@ definir el subconjunto y medirlo.
   type-only.
 - `src/ast.zig` guarda `type_annotation`, `param_types`, `return_type` y línea
   para el checker; no se emite JS.
-- No hay `tsconfig.json`, source maps ni debugger.
+- `tsconfig.json` se lee con parser JSONC propio; sin source maps ni
+  debugger. `Error.stack` se captura en el evaluador (los frames del VM
+  quedan con línea 0, brecha P0 documentada).
 - `.ts` se ejecuta con el mismo parser/evaluador que `.js`.
 
 ## Decisión de alcance
