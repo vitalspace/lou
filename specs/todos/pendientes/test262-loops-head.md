@@ -1,7 +1,11 @@
 # Test262: encabezados de bucles (for / for-of / for-in)
 
 ## status
-🟡 PARCIAL — ver baseline. `for-await-of` va en `test262-async-generators.md`.
+🟡 PARCIAL — progreso medido (`ea76021`/`9a4b709`): `for` 99→361 PASS
+(+262), `for-of` 350→540 (+190), `for-in` 79→86 (+7). 3 crashes nuevos
+en dstr init-err corregidos (doble-free en rutas de error). Residual:
+for-of 208 FAIL (dstr semántico), for 26. `for-await-of` va en
+`test262-async-generators.md`.
 
 ## Baseline (2026-12-09)
 

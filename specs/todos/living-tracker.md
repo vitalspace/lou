@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-12-09 16:22:51 |
-| Commit | `7ec3860` |
+| Snapshot | 2026-12-09 17:35:41 |
+| Commit | `9a4b709` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 187 |
 | PASS | 187 |
@@ -42,18 +42,18 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | `test262-array-builtins.md` | 🟡 PARCIAL — ver baseline. Crashes/timeouts de Array van también en `t… | — | sin test |
 | `test262-async-functions.md` | 🟡 PARCIAL — ver baseline. Reanudación de `await`: `test262-async-gene… | — | sin test |
 | `test262-async-generators.md` | 🟡 PARCIAL — baseline 2026-12-09: `language/expressions/async-generato… | — | sin test |
-| `test262-class-parser.md` | 🟡 PARCIAL — baseline 2026-12-09: `language/statements/class` 1.606 PA… | — | sin test |
-| `test262-computed-property-names.md` | 🟡 PARCIAL — ver baseline. Mismo frente de parser que `test262-class-p… | — | sin test |
+| `test262-class-parser.md` | 🟡 PARCIAL — progreso: nombres computados (`ea76021`) +152 PASS en | — | sin test |
+| `test262-computed-property-names.md` | 🟡 PARCIAL — progreso: accessors computados (`ea76021`) + métodos | — | sin test |
 | `test262-crash-robustness.md` | 🔴 ABIERTO — baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de | — | sin test |
-| `test262-dynamic-import.md` | 🟡 PARCIAL — dos causas separadas verificadas (ver Problema). | — | sin test |
+| `test262-dynamic-import.md` | 🟡 PARCIAL — progreso: fixtures copiados (`03263df`) 421→434 PASS; | — | sin test |
 | `test262-expression-semantics.md` | 🟡 PARCIAL — baseline 2026-12-09 sobre 24.373 tests (45,8% PASS global… | — | sin test |
 | `test262-generators-yield.md` | 🟡 PARCIAL — ver baseline. Async generators: `test262-async-generators… | — | sin test |
 | `test262-harness.md` | 🟡 PARCIAL — runner funcional con smoke test, agrupación por feature y | — | sin test |
 | `test262-literals-residual.md` | 🟡 PARCIAL — ver baseline. `language/literals` ya es la suite más verd… | — | sin test |
-| `test262-loops-head.md` | 🟡 PARCIAL — ver baseline. `for-await-of` va en `test262-async-generat… | — | sin test |
+| `test262-loops-head.md` | 🟡 PARCIAL — progreso medido (`ea76021`/`9a4b709`): `for` 99→361 PASS | — | sin test |
 | `test262-operators.md` | 🟡 PARCIAL — ver baseline. `compound-assignment` tiene muestra verific… | — | sin test |
 | `test262-statements-residual.md` | 🟡 PARCIAL — ver baseline. Cola larga tras los clusters grandes; ningú… | — | sin test |
-| `test262-try-catch-using.md` | 🟡 PARCIAL — ver baseline. | — | sin test |
+| `test262-try-catch-using.md` | 🟡 PARCIAL — progreso: patrones en `catch` (`ea76021`) 73→91 PASS (+18) | — | sin test |
 | `typescript-tooling.md` | 🟡 PARCIAL — type stripping, checker básico, imports `.ts`, `enum`, | — | sin test |
 | `web-platform-apis.md` | 🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData… | — | sin test |
 

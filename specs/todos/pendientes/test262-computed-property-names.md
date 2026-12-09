@@ -1,7 +1,12 @@
 # Test262: nombres computados en literales objeto
 
 ## status
-🟡 PARCIAL — ver baseline. Mismo frente de parser que `test262-class-parser.md` (allí class; aquí object literals y métodos).
+🟡 PARCIAL — progreso: accessors computados (`ea76021`) + métodos
+generadores y llaves numéricas canónicas (`edb08b7`): `object`
+590→945 PASS (+355) medido. Residual `ExpectedPropertyName` en
+re-medición pendiente (era 495 tras el lote 1).
+Mismo frente de parser que `test262-class-parser.md` (allí class; aquí
+object literals y métodos).
 
 ## Baseline (2026-12-09)
 

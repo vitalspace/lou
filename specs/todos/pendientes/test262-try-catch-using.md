@@ -1,7 +1,14 @@
 # Test262: try/catch con patrones, with y declaraciones using
 
 ## status
-🟡 PARCIAL — ver baseline.
+🟡 PARCIAL — progreso: patrones en `catch` (`ea76021`) 73→91 PASS (+18)
+en `try`; `using`/`await using` implementados (`9a4b709`): binding,
+registro por bloque y dispose en todos los exits (sync/async con
+await), raíz dispuesto en `main`. Limitación: en funciones nombradas
+compiladas al VM con return/throw dentro del bloque con `using`, el
+dispose ocurre al final del programa y no al salir del bloque.
+Residual `try`: `Thrown` 61, `InvalidAssignment` 16. Pendiente
+re-medición de `using`/`await-using`/`with`.
 
 ## Baseline (2026-12-09)
 

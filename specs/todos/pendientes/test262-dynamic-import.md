@@ -1,7 +1,11 @@
 # Test262: dynamic import() — runner y argumento-expresión
 
 ## status
-🟡 PARCIAL — dos causas separadas verificadas (ver Problema).
+🟡 PARCIAL — progreso: fixtures copiados (`03263df`) 421→434 PASS;
+`import(expr)` con specifier general implementado (`9a4b709`:
+evaluación síncrona abrupta, ToString rechazado, resolución vía
+scope chain) pendiente de re-medición completa. Residual previo:
+`async $DONE reported failure`×109 (semántica de módulos/async).
 
 ## Baseline (2026-12-09)
 
