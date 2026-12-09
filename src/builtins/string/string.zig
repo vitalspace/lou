@@ -38,6 +38,7 @@ const StartsWith = @import("startsWith.zig").StartsWith;
 const Raw = @import("raw.zig").Raw;
 const typedArrayMod = @import("../typedarray.zig");
 const coercion = @import("../../coercion.zig");
+const throwError = @import("../error.zig").throwError;
 
 /// Create a String wrapper js_object for `new String(value)`. The wrapper
 /// carries the primitive in `@@primitive`, inherits from `String.prototype`
@@ -112,15 +113,17 @@ fn valueToString(env: *Types.Environment, v: Types.Value) Types.Value {
             }
             return .{ .string = "Symbol()" };
         },
-        .function, .closure => return .{ .string = "function" },
-        .generator => return .{ .string = "function" },
-        .array => {
-            var buf = std.ArrayList(u8).initCapacity(env.allocator, 16) catch return .{ .void = {} };
-            defer buf.deinit(env.allocator);
-            coercion.appendToString(env.allocator, &buf, v) catch return .{ .void = {} };
-            const s = env.allocator.dupe(u8, buf.items) catch return .{ .void = {} };
-            env.owned_strings.append(env.allocator, s) catch {};
-            return .{ .string = s };
+        .array, .js_object, .function, .closure, .generator => {
+            // ToPrimitive with the string hint, then ToString of the
+            // resulting primitive (@@toPrimitive / toString / valueOf,
+            // array join semantics, function source text).
+            const evaluator = @import("../../evaluator.zig");
+            const prim = evaluator.toPrimitiveStringHint(v, env) catch return .{ .void = {} };
+            if (prim == .symbol) {
+                _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+                return .{ .void = {} };
+            }
+            return valueToString(env, prim);
         },
         .regexp => |re| {
             var buf = std.ArrayList(u8).initCapacity(env.allocator, re.pattern.len + 8) catch return .{ .void = {} };
@@ -144,12 +147,6 @@ fn valueToString(env: *Types.Environment, v: Types.Value) Types.Value {
             const s = env.allocator.dupe(u8, buf.items) catch return .{ .void = {} };
             env.owned_strings.append(env.allocator, s) catch {};
             return .{ .string = s };
-        },
-        .js_object => |obj| {
-            if (obj.properties.get("@@primitive")) |prim| {
-                return valueToString(env, prim);
-            }
-            return .{ .string = "[object Object]" };
         },
         else => return .{ .string = "[object]" },
     }

@@ -2265,6 +2265,20 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         return val;
                     }
+                    if (obj_val == .array) {
+                        const val = try evaluate(b.right, env);
+                        const prop_name = b.left.MemberAccess.property;
+                        if (std.mem.eql(u8, prop_name, "length")) {
+                            try arraySetLength(env, obj_val.array, val);
+                            return val;
+                        }
+                        if (obj_val.array.extras == null) {
+                            const extras = try ast.ObjectValue.init(env.allocator);
+                            obj_val.array.extras = extras;
+                        }
+                        try obj_val.array.extras.?.properties.put(prop_name, val);
+                        return val;
+                    }
                     if (obj_val != .js_object) return error.InvalidAssignment;
                     const val = try evaluate(b.right, env);
                     const prop_name = b.left.MemberAccess.property;
@@ -2417,6 +2431,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (proxyMod.isProxy(obj_val)) {
                             break :blk try proxyGet(env, obj_val, m.property, obj_val);
                         }
+                        if (obj_val == .array) {
+                            if (std.mem.eql(u8, m.property, "length")) {
+                                break :blk ast.Value{ .integer = @intCast(obj_val.array.elements.items.len) };
+                            }
+                            if (obj_val.array.extras) |extras| {
+                                if (extras.properties.get(m.property)) |v| break :blk v;
+                            }
+                            break :blk ast.Value{ .void = {} };
+                        }
                         if (obj_val != .js_object) return error.InvalidAssignment;
                         break :blk obj_val.js_object.properties.get(m.property) orelse ast.Value{ .void = {} };
                     },
@@ -2546,6 +2569,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             } else {
                                 try env.setFunctionProperty(fn_node, m.property, result);
                             }
+                        } else if (obj_val == .array) {
+                            if (std.mem.eql(u8, m.property, "length")) {
+                                try arraySetLength(env, obj_val.array, result);
+                            } else {
+                                if (obj_val.array.extras == null) {
+                                    const extras = try ast.ObjectValue.init(env.allocator);
+                                    obj_val.array.extras = extras;
+                                }
+                                try obj_val.array.extras.?.properties.put(m.property, result);
+                            }
                         } else {
                             try obj_val.js_object.properties.put(m.property, result);
                         }
@@ -2628,6 +2661,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     try env.setFunctionPrototype(fn_node, val.js_object);
                                 } else {
                                     try env.setFunctionProperty(fn_node, m.property, val);
+                                }
+                            } else if (obj_val == .array) {
+                                if (std.mem.eql(u8, m.property, "length")) {
+                                    try arraySetLength(env, obj_val.array, val);
+                                } else {
+                                    if (obj_val.array.extras == null) {
+                                        const extras = try ast.ObjectValue.init(env.allocator);
+                                        obj_val.array.extras = extras;
+                                    }
+                                    try obj_val.array.extras.?.properties.put(m.property, val);
                                 }
                             } else if (obj_val == .js_object) {
                                 try obj_val.js_object.properties.put(m.property, val);
@@ -3237,6 +3280,14 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (proxyMod.isProxy(obj_val)) {
                             break :blk try proxyGet(env, obj_val, m.property, obj_val);
                         }
+                        if (obj_val == .array) {
+                            if (std.mem.eql(u8, m.property, "length")) {
+                                break :blk ast.Value{ .integer = @intCast(obj_val.array.elements.items.len) };
+                            }
+                            if (obj_val.array.extras) |extras| {
+                                if (extras.properties.get(m.property)) |val| break :blk val;
+                            }
+                        }
                         if (obj_val == .js_object) {
                             if (obj_val.js_object.properties.get(m.property)) |val| {
                                 break :blk val;
@@ -3323,6 +3374,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             try env.setFunctionPrototype(fn_node, new_val.js_object);
                         } else {
                             try env.setFunctionProperty(fn_node, m.property, new_val);
+                        }
+                    } else if (obj_val == .array) {
+                        if (std.mem.eql(u8, m.property, "length")) {
+                            try arraySetLength(env, obj_val.array, new_val);
+                        } else {
+                            if (obj_val.array.extras == null) {
+                                const extras = try ast.ObjectValue.init(env.allocator);
+                                obj_val.array.extras = extras;
+                            }
+                            try obj_val.array.extras.?.properties.put(m.property, new_val);
                         }
                     } else if (obj_val == .js_object) {
                         try obj_val.js_object.properties.put(m.property, new_val);
@@ -7349,6 +7410,17 @@ fn isObjectValue(value: ast.Value) bool {
 /// `Symbol.toPrimitive`, then OrdinaryToPrimitive (valueOf, toString).
 /// Symbol results are left for the caller, which rejects them.
 pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.Value {
+    return toPrimitiveHint(value, env, "default");
+}
+
+/// ToPrimitive with the string hint (used by `String()` and array join):
+/// `Symbol.toPrimitive`, then OrdinaryToPrimitive (toString, valueOf).
+pub fn toPrimitiveStringHint(value: ast.Value, env: *Environment) anyerror!ast.Value {
+    return toPrimitiveHint(value, env, "string");
+}
+
+fn toPrimitiveHint(value: ast.Value, env: *Environment, hint: []const u8) anyerror!ast.Value {
+    const string_hint = std.mem.eql(u8, hint, "string");
     if (value == .function or value == .closure) {
         const fn_node: *ast.Node = switch (value) {
             .function => @ptrCast(@alignCast(value.function)),
@@ -7362,8 +7434,8 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
                     _ = throwError(env, "TypeError", .{ .string = "Symbol.toPrimitive is not a function" });
                     return error.Thrown;
                 }
-                var hint = [_]ast.Value{.{ .string = "default" }};
-                const result = try callFunctionValue(exotic, &hint, env, value);
+                var hint_arg = [_]ast.Value{.{ .string = hint }};
+                const result = try callFunctionValue(exotic, &hint_arg, env, value);
                 if (env.throw_hit) return error.Thrown;
                 if (isObjectValue(result)) {
                     _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
@@ -7372,7 +7444,7 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
                 return result;
             }
         }
-        const order = [_][]const u8{ "valueOf", "toString" };
+        const order: []const []const u8 = if (string_hint) &.{ "toString", "valueOf" } else &.{ "valueOf", "toString" };
         for (order) |name| {
             const method = env.getFunctionProperty(fn_node, name) orelse continue;
             if (!isCallableValue(method)) continue;
@@ -7391,9 +7463,20 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
         return .{ .string = "function () { [native code] }" };
     }
     if (value == .array) {
+        // Array join semantics: null/undefined/holes are empty, every
+        // other element goes through ToString (string hint).
         var buf = std.ArrayList(u8).initCapacity(env.allocator, 16) catch return error.OutOfMemory;
         defer buf.deinit(env.allocator);
-        coercion.appendToString(env.allocator, &buf, value) catch return error.OutOfMemory;
+        for (value.array.elements.items, 0..) |element, idx| {
+            if (idx > 0) buf.append(env.allocator, ',') catch return error.OutOfMemory;
+            if (element == .null or element == .void or element == .hole) continue;
+            const prim = try toPrimitiveHint(element, env, "string");
+            if (prim == .symbol) {
+                _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+                return error.Thrown;
+            }
+            coercion.appendToString(env.allocator, &buf, prim) catch return error.OutOfMemory;
+        }
         const owned = try env.allocator.dupe(u8, buf.items);
         env.owned_strings.append(env.allocator, owned) catch {};
         return .{ .string = owned };
@@ -7415,8 +7498,8 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
                 _ = throwError(env, "TypeError", .{ .string = "Symbol.toPrimitive is not a function" });
                 return error.Thrown;
             }
-            var hint = [_]ast.Value{.{ .string = "default" }};
-            const result = try callFunctionValue(exotic, &hint, env, value);
+            var hint_arg = [_]ast.Value{.{ .string = hint }};
+            const result = try callFunctionValue(exotic, &hint_arg, env, value);
             if (env.throw_hit) return error.Thrown;
             if (isObjectValue(result)) {
                 _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
@@ -7448,7 +7531,7 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
             .void => {},
         }
     }
-    const order: []const []const u8 = if (is_date)
+    const order: []const []const u8 = if (is_date or string_hint)
         &[_][]const u8{ "toString", "valueOf" }
     else
         &[_][]const u8{ "valueOf", "toString" };
@@ -7538,6 +7621,46 @@ fn proxyGet(env: *Environment, proxy: ast.Value, key: []const u8, receiver: ast.
     var trap_args = [_]ast.Value{ target, key_val, receiver };
     if (try proxyTrap(env, proxy, "get", trap_args[0..])) |result| return result;
     return try proxyGetFallback(env, target, key, receiver);
+}
+
+/// ECMAScript ArraySetLength: truncate/extend `arr` to ToUint32(value),
+/// throwing RangeError when the value is not a valid array length and
+/// TypeError for BigInt/Symbol values.
+pub fn arraySetLength(env: *Environment, arr: *ast.ArrayObject, value: ast.Value) anyerror!void {
+    var num: f64 = undefined;
+    switch (value) {
+        .integer => |i| num = @floatFromInt(i),
+        .float => |f| num = f,
+        .string => |s| num = coercion.stringToNumber(s),
+        .boolean => |b| num = if (b) 1.0 else 0.0,
+        .null => num = 0.0,
+        .void, .hole => num = std.math.nan(f64),
+        .big_int => {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot convert a BigInt value to a number" });
+            return error.Thrown;
+        },
+        .symbol => {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a number" });
+            return error.Thrown;
+        },
+        else => {
+            const prim = try toPrimitiveForAddition(value, env);
+            return arraySetLength(env, arr, prim);
+        },
+    }
+    // NaN fails the trunc comparison (NaN != NaN) and lands here too:
+    // ToUint32(undefined/NaN) is 0, which != the original number, so
+    // the spec throws RangeError for both.
+    if (std.math.isInf(num) or @trunc(num) != num or num < 0 or num > 4294967295.0) {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid array length" });
+        return error.Thrown;
+    }
+    const new_len: usize = @intFromFloat(num);
+    if (new_len < arr.elements.items.len) {
+        arr.elements.shrinkRetainingCapacity(new_len);
+    } else {
+        while (arr.elements.items.len < new_len) try arr.elements.append(env.allocator, .{ .hole = {} });
+    }
 }
 
 fn proxySetFallback(env: *Environment, target: ast.Value, key: []const u8, value: ast.Value, receiver: ast.Value) anyerror!void {

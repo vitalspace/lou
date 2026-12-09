@@ -140,12 +140,18 @@ void lou_icu_free(char *ptr) { free(ptr); }
 #include <unicode/unumberformatter.h>
 #include <unicode/uformattednumber.h>
 #include <unicode/ufieldpositer.h>
+#include <unicode/ureldatefmt.h>
+#include <unicode/ulistformatter.h>
+#include <unicode/uformattedvalue.h>
+#include <unicode/ucurr.h>
 
 typedef struct lou_icu_formatter {
-    int32_t kind; // 0 = number, 1 = date
+    int32_t kind; // 0 = number, 1 = date, 2 = relative date, 3 = list
     union {
         UNumberFormatter *number;
         UDateFormat *date;
+        URelativeDateTimeFormatter *relative;
+        UListFormatter *list;
     } u;
 } lou_icu_formatter;
 
@@ -293,6 +299,10 @@ void lou_icu_formatter_close(lou_icu_formatter *handle) {
         if (handle->u.number != NULL) unumf_close(handle->u.number);
     } else if (handle->kind == 1) {
         if (handle->u.date != NULL) udat_close(handle->u.date);
+    } else if (handle->kind == 2) {
+        if (handle->u.relative != NULL) ureldatefmt_close(handle->u.relative);
+    } else if (handle->kind == 3) {
+        if (handle->u.list != NULL) ulistfmt_close(handle->u.list);
     }
     free(handle);
 }
@@ -511,4 +521,272 @@ char *lou_tz_display_name(int64_t epoch_ms, int32_t *out_len) {
     if (U_FAILURE(status) || len <= 0) return NULL;
     if (len > 128) len = 128;
     return uchar_to_utf8(buf, len, out_len, &status);
+}
+
+// --- Intl.RelativeTimeFormat / ListFormat / DisplayNames / Locale ---
+
+static lou_icu_formatter *wrap_formatter(int32_t kind, void *ptr, int32_t *status) {
+    lou_icu_formatter *handle = (lou_icu_formatter *)calloc(1, sizeof(lou_icu_formatter));
+    if (handle == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL; }
+    handle->kind = kind;
+    if (kind == 2) handle->u.relative = (URelativeDateTimeFormatter *)ptr;
+    if (kind == 3) handle->u.list = (UListFormatter *)ptr;
+    *status = (int32_t)U_ZERO_ERROR;
+    return handle;
+}
+
+// style: 0 = long, 1 = short, 2 = narrow.
+lou_icu_formatter *lou_icu_relative_open(const char *locale, int32_t style, int32_t *status) {
+    if (status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UDateRelativeDateTimeFormatterStyle width = UDAT_STYLE_LONG;
+    if (style == 1) width = UDAT_STYLE_SHORT;
+    if (style == 2) width = UDAT_STYLE_NARROW;
+    URelativeDateTimeFormatter *f = ureldatefmt_open(locale == NULL ? "" : locale, NULL, width, UDISPCTX_CAPITALIZATION_NONE, &ec);
+    if (f == NULL || U_FAILURE(ec)) {
+        if (f != NULL) ureldatefmt_close(f);
+        *status = (int32_t)ec;
+        return NULL;
+    }
+    return wrap_formatter(2, f, status);
+}
+
+// unit: 0 year, 1 quarter, 2 month, 3 week, 4 day, 5 hour, 6 minute, 7 second.
+// numeric_auto != 0 uses absolute forms ("yesterday"); 0 forces numeric.
+char *lou_icu_relative_format(lou_icu_formatter *handle, double value, int32_t unit,
+                              int32_t numeric_auto, int32_t *out_len, int32_t *status) {
+    if (handle == NULL || handle->kind != 2 || out_len == NULL || status == NULL) return NULL;
+    static const URelativeDateTimeUnit units[] = {
+        UDAT_REL_UNIT_YEAR, UDAT_REL_UNIT_QUARTER, UDAT_REL_UNIT_MONTH, UDAT_REL_UNIT_WEEK,
+        UDAT_REL_UNIT_DAY, UDAT_REL_UNIT_HOUR, UDAT_REL_UNIT_MINUTE, UDAT_REL_UNIT_SECOND,
+    };
+    if (unit < 0 || unit > 7) { *status = (int32_t)U_ILLEGAL_ARGUMENT_ERROR; return NULL; }
+    UErrorCode ec = U_ZERO_ERROR;
+    UChar buf[256];
+    int32_t len;
+    if (numeric_auto != 0) {
+        len = ureldatefmt_format(handle->u.relative, value, units[unit], buf, 256, &ec);
+    } else {
+        len = ureldatefmt_formatNumeric(handle->u.relative, value, units[unit], buf, 256, &ec);
+    }
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    if (len > 256) len = 256;
+    return uchar_to_utf8(buf, len, out_len, &ec);
+}
+
+// type: 0 conjunction, 1 disjunction, 2 unit. width: 0 wide, 1 short, 2 narrow.
+lou_icu_formatter *lou_icu_list_open(const char *locale, int32_t type, int32_t width, int32_t *status) {
+    if (status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UListFormatterType t = ULISTFMT_TYPE_AND;
+    if (type == 1) t = ULISTFMT_TYPE_OR;
+    if (type == 2) t = ULISTFMT_TYPE_UNITS;
+    UListFormatterWidth w = ULISTFMT_WIDTH_WIDE;
+    if (width == 1) w = ULISTFMT_WIDTH_SHORT;
+    if (width == 2) w = ULISTFMT_WIDTH_NARROW;
+    UListFormatter *f = ulistfmt_openForType(locale == NULL ? "" : locale, t, w, &ec);
+    if (f == NULL || U_FAILURE(ec)) {
+        if (f != NULL) ulistfmt_close(f);
+        *status = (int32_t)ec;
+        return NULL;
+    }
+    return wrap_formatter(3, f, status);
+}
+
+char *lou_icu_list_format(lou_icu_formatter *handle, const char *const *items,
+                          const int32_t *lens, int32_t count,
+                          int32_t *out_len, int32_t *status) {
+    if (handle == NULL || handle->kind != 3 || out_len == NULL || status == NULL || count < 0) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    const UChar **strs = NULL;
+    int32_t *slens = NULL;
+    char *result = NULL;
+    if (count > 0) {
+        strs = (const UChar **)calloc((size_t)count, sizeof(UChar *));
+        slens = (int32_t *)calloc((size_t)count, sizeof(int32_t));
+        if (strs == NULL || slens == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; goto done; }
+        int32_t total = 0;
+        for (int32_t i = 0; i < count; i++) {
+            strs[i] = utf8_to_uchar(items[i], lens[i], &slens[i], &ec);
+            if (strs[i] == NULL) { *status = (int32_t)ec; goto done; }
+            total += slens[i];
+        }
+        (void)total;
+    }
+    {
+        UChar buf[1024];
+        int32_t cap = 1024;
+        int32_t len = ulistfmt_format(handle->u.list, strs, slens, count, buf, cap, &ec);
+        if (ec == U_BUFFER_OVERFLOW_ERROR && len > cap) {
+            UChar *big = (UChar *)malloc(((size_t)len + 1) * sizeof(UChar));
+            if (big == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; goto done; }
+            ec = U_ZERO_ERROR;
+            len = ulistfmt_format(handle->u.list, strs, slens, count, big, len + 1, &ec);
+            if (U_FAILURE(ec)) { free(big); *status = (int32_t)ec; goto done; }
+            result = uchar_to_utf8(big, len, out_len, &ec);
+            free(big);
+            if (result == NULL) { *status = (int32_t)ec; goto done; }
+        } else if (U_FAILURE(ec)) {
+            *status = (int32_t)ec;
+            goto done;
+        } else {
+            result = uchar_to_utf8(buf, len, out_len, &ec);
+            if (result == NULL) { *status = (int32_t)ec; goto done; }
+        }
+    }
+    *status = (int32_t)U_ZERO_ERROR;
+done:
+    if (strs != NULL) {
+        for (int32_t i = 0; i < count; i++) free((void *)strs[i]);
+        free(strs);
+    }
+    free(slens);
+    return result;
+}
+
+// Parts variant of lou_icu_list_format: types are UListFormatterField
+// values (0 = literal, 1 = element) with UChar offsets into text.
+lou_icu_result *lou_icu_list_format_parts(lou_icu_formatter *handle, const char *const *items,
+                                          const int32_t *lens, int32_t count,
+                                          int32_t *status) {
+    if (handle == NULL || handle->kind != 3 || status == NULL || count < 0) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    const UChar **strs = NULL;
+    int32_t *slens = NULL;
+    lou_icu_result *result = NULL;
+    UFormattedList *uresult = NULL;
+    UConstrainedFieldPosition *ucfpos = NULL;
+    if (count > 0) {
+        strs = (const UChar **)calloc((size_t)count, sizeof(UChar *));
+        slens = (int32_t *)calloc((size_t)count, sizeof(int32_t));
+        if (strs == NULL || slens == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; goto done; }
+        for (int32_t i = 0; i < count; i++) {
+            strs[i] = utf8_to_uchar(items[i], lens[i], &slens[i], &ec);
+            if (strs[i] == NULL) { *status = (int32_t)ec; goto done; }
+        }
+    }
+    uresult = ulistfmt_openResult(&ec);
+    if (uresult == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+    ulistfmt_formatStringsToResult(handle->u.list, strs, slens, count, uresult, &ec);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+    {
+        const UFormattedValue *fv = ulistfmt_resultAsValue(uresult, &ec);
+        if (fv == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+        int32_t len = 0;
+        const UChar *text = ufmtval_getString(fv, &len, &ec);
+        if (text == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+        result = (lou_icu_result *)calloc(1, sizeof(lou_icu_result));
+        if (result == NULL) { *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; goto done; }
+        result->text = uchar_to_utf8(text, len, &result->text_len, &ec);
+        if (result->text == NULL) { *status = (int32_t)ec; goto done; }
+        ucfpos = ucfpos_open(&ec);
+        if (ucfpos == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+        ucfpos_constrainCategory(ucfpos, UFIELD_CATEGORY_LIST_SPAN, &ec);
+        if (U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+        int32_t types[128];
+        int32_t starts[128];
+        int32_t ends[128];
+        int32_t n = 0;
+        while (n < 128 && ufmtval_nextPosition(fv, ucfpos, &ec)) {
+            types[n] = ucfpos_getField(ucfpos, &ec);
+            ucfpos_getIndexes(ucfpos, &starts[n], &ends[n], &ec);
+            if (U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+            n++;
+        }
+        if (U_FAILURE(ec)) { *status = (int32_t)ec; goto done; }
+        if (n > 0) {
+            result->types = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+            result->starts = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+            result->ends = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+            if (result->types == NULL || result->starts == NULL || result->ends == NULL) {
+                *status = (int32_t)U_MEMORY_ALLOCATION_ERROR;
+                goto done;
+            }
+            memcpy(result->types, types, (size_t)n * sizeof(int32_t));
+            memcpy(result->starts, starts, (size_t)n * sizeof(int32_t));
+            memcpy(result->ends, ends, (size_t)n * sizeof(int32_t));
+            result->count = n;
+        }
+    }
+    *status = (int32_t)U_ZERO_ERROR;
+done:
+    if (ucfpos != NULL) ucfpos_close(ucfpos);
+    if (uresult != NULL) ulistfmt_closeResult(uresult);
+    if (strs != NULL) {
+        for (int32_t i = 0; i < count; i++) free((void *)strs[i]);
+        free(strs);
+    }
+    free(slens);
+    if (result != NULL && *status != 0) {
+        lou_icu_result_free(result);
+        return NULL;
+    }
+    return result;
+}
+
+// kind: 0 region, 1 language, 2 script, 3 currency, 4 full locale name.
+char *lou_icu_display_name(const char *code, const char *in_locale, int32_t kind,
+                           int32_t *out_len, int32_t *status) {
+    if (code == NULL || out_len == NULL || status == NULL) return NULL;
+    const char *loc = (in_locale == NULL) ? "" : in_locale;
+    UErrorCode ec = U_ZERO_ERROR;
+    UChar buf[256];
+    int32_t len = 0;
+    if (kind == 3) {
+        int32_t code_len = 0;
+        UChar *code16 = utf8_to_uchar(code, -1, &code_len, &ec);
+        if (code16 == NULL) { *status = (int32_t)ec; return NULL; }
+        UBool choice = 0;
+        int32_t name_len = 0;
+        const UChar *name = ucurr_getName(code16, loc, UCURR_LONG_NAME, &choice, &name_len, &ec);
+        free(code16);
+        if (U_FAILURE(ec) || name == NULL || name_len <= 0) { *status = (int32_t)ec; return NULL; }
+        *status = (int32_t)U_ZERO_ERROR;
+        return uchar_to_utf8(name, name_len, out_len, &ec);
+    } else if (kind == 0 || kind == 2) {
+        // uloc_getDisplayCountry/Script take a locale ID whose country /
+        // script component is extracted, not a bare code: "und_US".
+        char locbuf[80];
+        size_t clen = strlen(code);
+        if (clen + 5 >= sizeof(locbuf)) { *status = (int32_t)U_ILLEGAL_ARGUMENT_ERROR; return NULL; }
+        memcpy(locbuf, "und_", 4);
+        memcpy(locbuf + 4, code, clen);
+        locbuf[4 + clen] = 0;
+        if (kind == 0) {
+            len = uloc_getDisplayCountry(locbuf, loc, buf, 256, &ec);
+        } else {
+            len = uloc_getDisplayScript(locbuf, loc, buf, 256, &ec);
+        }
+    } else if (kind == 1) {
+        len = uloc_getDisplayLanguage(code, loc, buf, 256, &ec);
+    } else {
+        len = uloc_getDisplayName(code, loc, buf, 256, &ec);
+    }
+    if (U_FAILURE(ec) || len <= 0) { *status = (int32_t)ec; return NULL; }
+    if (len > 256) len = 256;
+    *status = (int32_t)U_ZERO_ERROR;
+    return uchar_to_utf8(buf, len, out_len, &ec);
+}
+
+// Maximize a BCP47 tag with likely subtags ("en" -> "en_Latn_US" as a
+// language tag). Returns malloc'd UTF-8; caller frees with free().
+char *lou_icu_maximize_locale(const char *locale, int32_t *out_len, int32_t *status) {
+    if (locale == NULL || out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    // uloc_addLikelySubtags takes an underscore locale ID; convert in/out.
+    char id[128];
+    size_t id_len = strlen(locale);
+    if (id_len >= sizeof(id)) { *status = (int32_t)U_ILLEGAL_ARGUMENT_ERROR; return NULL; }
+    for (size_t i = 0; i < id_len; i++) id[i] = (locale[i] == '-') ? '_' : locale[i];
+    id[id_len] = 0;
+    char buf[256];
+    int32_t needed = uloc_addLikelySubtags(id, buf, 256, &ec);
+    if (U_FAILURE(ec) || needed <= 0) { *status = (int32_t)ec; return NULL; }
+    if (needed >= 256) { *status = (int32_t)U_BUFFER_OVERFLOW_ERROR; return NULL; }
+    for (int32_t i = 0; i < needed; i++) {
+        if (buf[i] == '_') buf[i] = '-';
+    }
+    *status = (int32_t)U_ZERO_ERROR;
+    *out_len = needed;
+    return copy_bytes((const uint8_t *)buf, needed);
 }

@@ -16,6 +16,7 @@ const callFunctionValue = @import("evaluator.zig").callFunctionValue;
 const bodyHasUseStrict = @import("evaluator.zig").bodyHasUseStrict;
 const canPutProperty = @import("evaluator.zig").canPutProperty;
 const toPrimitiveForAddition = @import("evaluator.zig").toPrimitiveForAddition;
+const arraySetLength = @import("evaluator.zig").arraySetLength;
 const bindArgumentsObject = @import("evaluator.zig").bindArgumentsObject;
 const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
 const throwError = @import("./builtins/error.zig").throwError;
@@ -2813,15 +2814,26 @@ pub const VM = struct {
                         regexpMod.setProperty(obj.regexp, p, val) catch {};
                         self.push(val);
                     } else if (obj == .array) {
-                        if (obj.array.extras == null) {
-                            const extras = ast.ObjectValue.init(self.env.allocator) catch {
-                                self.push(.{ .void = {} });
-                                continue;
+                        if (std.mem.eql(u8, p, "length")) {
+                            arraySetLength(self.env, obj.array, val) catch |err| {
+                                if (self.env.throw_hit) {
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    return error.Thrown;
+                                }
+                                return err;
                             };
-                            obj.array.extras = extras;
+                            self.push(val);
+                        } else {
+                            if (obj.array.extras == null) {
+                                const extras = ast.ObjectValue.init(self.env.allocator) catch {
+                                    self.push(.{ .void = {} });
+                                    continue;
+                                };
+                                obj.array.extras = extras;
+                            }
+                            obj.array.extras.?.properties.put(p, val) catch {};
+                            self.push(val);
                         }
-                        obj.array.extras.?.properties.put(p, val) catch {};
-                        self.push(val);
                     } else if (obj == .object) {
                         _ = eventEmitterMod.setStaticProperty(self.env, obj, p, val);
                         self.push(val);

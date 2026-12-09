@@ -2,26 +2,43 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const arrayLike = @import("array_like.zig");
+const throwError = @import("../error.zig").throwError;
 
-fn valToString(val: Types.Value, allocator: std.mem.Allocator) ![]const u8 {
+fn valToString(val: Types.Value, env: *Types.Environment) ![]const u8 {
+    const allocator = env.allocator;
     return switch (val) {
         .integer => |i| std.fmt.allocPrint(allocator, "{d}", .{i}),
         .float => |f| std.fmt.allocPrint(allocator, "{d}", .{f}),
         .string => |s| try allocator.dupe(u8, s),
         .boolean => |b| try allocator.dupe(u8, if (b) "true" else "false"),
-        .null, .void => try allocator.dupe(u8, ""),
-        else => try allocator.dupe(u8, ""),
+        .big_int => |b| b.toString(allocator),
+        .null, .void, .hole => try allocator.dupe(u8, ""),
+        else => blk: {
+            const evaluator = @import("../../evaluator.zig");
+            const prim = evaluator.toPrimitiveStringHint(val, env) catch return error.Thrown;
+            if (prim == .symbol) {
+                _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+                return error.Thrown;
+            }
+            break :blk try valToString(prim, env);
+        },
     };
 }
 
 pub fn Join(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .void = {} } };
-    if (args[0] != .array) return .{ .value = .{ .void = {} } };
+    if (args[0] == .null or args[0] == .void) {
+        _ = throwError(env, "TypeError", .{ .string = "Array.prototype.join called on null or undefined" });
+        return .{ .value = .{ .void = {} } };
+    }
+    const source = arrayLike.toArray(env, args[0]) orelse return .{ .value = .{ .void = {} } };
 
-    const source = args[0].array;
-    const separator = if (args.len > 1) switch (args[1]) {
-        .string => |s| s,
-        else => ",",
+    const separator: []const u8 = if (args.len > 1 and args[1] != .void) blk: {
+        if (args[1] == .string) break :blk args[1].string;
+        const s = valToString(args[1], env) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, s) catch {};
+        break :blk s;
     } else ",";
 
     if (source.elements.items.len == 0) return .{ .value = .{ .string = "" } };
@@ -33,7 +50,7 @@ pub fn Join(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         if (i > 0) {
             buf.appendSlice(env.allocator, separator) catch return .{ .value = .{ .void = {} } };
         }
-        const str = valToString(element, env.allocator) catch return .{ .value = .{ .void = {} } };
+        const str = valToString(element, env) catch return .{ .value = .{ .void = {} } };
         buf.appendSlice(env.allocator, str) catch {
             env.allocator.free(str);
             return .{ .value = .{ .void = {} } };

@@ -380,7 +380,7 @@ pub fn main(init: std.process.Init) !void {
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
     }
-    for ([_][]const u8{ "crypto", "performance", "Headers", "Request", "Response" }) |name| {
+    for ([_][]const u8{ "crypto", "performance", "Headers", "Request", "Response", "Intl", "URL", "URLSearchParams", "TextEncoder", "TextDecoder" }) |name| {
         if (env_.getBuiltinObject(name)) |obj| {
             try global_this_obj.properties.put(name, .{ .object = @ptrCast(@alignCast(obj)) });
         }
