@@ -2438,14 +2438,22 @@ pub const Parser = struct {
             if ((std.mem.eql(u8, key, "get") or std.mem.eql(u8, key, "set")) and
                 this.current_token.type != .Colon and this.current_token.type != .LParen)
             {
+                var accessor_key_expr: ?*ast.Node = null;
                 const accessor_key = switch (this.current_token.type) {
                     .String, .Integer, .Float => this.current_token.literal,
+                    .LBracket => blk: {
+                        this.nextToken(); // consume '['
+                        accessor_key_expr = try this.parseExpression();
+                        if (this.current_token.type != .RBracket) return error.ExpectedRBracket;
+                        this.nextToken(); // consume ']'
+                        break :blk "";
+                    },
                     else => blk: {
                         if (!isPropertyName(this.current_token.type)) return error.ExpectedPropertyName;
                         break :blk this.current_token.literal;
                     },
                 };
-                this.nextToken(); // consume accessor name
+                if (accessor_key_expr == null) this.nextToken(); // consume accessor name
 
                 if (this.current_token.type != .LParen) return error.ExpectedLParen;
                 this.nextToken(); // consume '('
@@ -2491,6 +2499,7 @@ pub const Parser = struct {
                     .key = accessor_key,
                     .value = fn_node,
                     .kind = if (std.mem.eql(u8, key, "get")) .get else .set,
+                    .key_expr = accessor_key_expr,
                 });
 
                 if (this.current_token.type == .Comma) {
@@ -2744,6 +2753,72 @@ pub const Parser = struct {
             this.peek_token = saved_peek;
         }
 
+        // No-declaration for-of/for-in: `for (x of y)`, `for ([a.b] of y)`.
+        if (this.current_token.type == .Identifier or this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
+            const nd_saved_lexer = this.lexer.*;
+            const nd_saved_current = this.current_token;
+            const nd_saved_peek = this.peek_token;
+            if (this.current_token.type == .Identifier and this.peek_token.type != .Dot and this.peek_token.type != .LBracket) {
+                const variable = this.current_token.literal;
+                this.nextToken(); // consume identifier
+                if (this.current_token.type == .Of) {
+                    this.nextToken(); // consume 'of'
+                    const iterable = try this.parseExpression();
+                    if (this.current_token.type != .RParen) return error.ExpectedRParen;
+                    this.nextToken(); // consume ')'
+                    const body = try this.parseStatement();
+                    const node = try this.allocator.create(ast.Node);
+                    node.* = .{ .ForOfLoop = .{ .kind = .Var, .variable = variable, .iterable = iterable, .body = body, .is_await = is_await } };
+                    return node;
+                }
+                if (this.current_token.type == .In) {
+                    if (is_await) return error.UnexpectedToken;
+                    this.nextToken(); // consume 'in'
+                    const object = try this.parseExpression();
+                    if (this.current_token.type != .RParen) return error.ExpectedRParen;
+                    this.nextToken(); // consume ')'
+                    const body = try this.parseStatement();
+                    const node = try this.allocator.create(ast.Node);
+                    node.* = .{ .ForInLoop = .{ .kind = .Var, .variable = variable, .object = object, .body = body } };
+                    return node;
+                }
+            } else if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
+                var nd_stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 8);
+                const temp_name = try this.genDestTempName();
+                const temp_ident = try this.makeIdentNode(temp_name);
+                const pat_res = this.parseDestructuredPattern(temp_ident, &nd_stmts, false);
+                if (pat_res) |_| {
+                  if (this.current_token.type == .Of or this.current_token.type == .In) {
+                    const is_of = this.current_token.type == .Of;
+                    if (!is_of and is_await) return error.UnexpectedToken;
+                    this.nextToken(); // consume 'of'/'in'
+                    const iterable = try this.parseExpression();
+                    if (this.current_token.type != .RParen) return error.ExpectedRParen;
+                    this.nextToken(); // consume ')'
+                    const original_body = try this.parseStatement();
+                    var body_stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, nd_stmts.items.len + 1);
+                    defer body_stmts.deinit(this.allocator);
+                    for (nd_stmts.items) |s| try body_stmts.append(this.allocator, s);
+                    try body_stmts.append(this.allocator, original_body);
+                    const new_body = try this.allocator.create(ast.Node);
+                    new_body.* = .{ .BlockStatement = .{ .statements = try body_stmts.toOwnedSlice(this.allocator) } };
+                    nd_stmts.deinit(this.allocator);
+                    const node = try this.allocator.create(ast.Node);
+                    if (is_of) {
+                        node.* = .{ .ForOfLoop = .{ .kind = .Var, .variable = temp_name, .iterable = iterable, .body = new_body, .is_await = is_await } };
+                    } else {
+                        node.* = .{ .ForInLoop = .{ .kind = .Var, .variable = temp_name, .object = iterable, .body = new_body } };
+                    }
+                    return node;
+                  }
+                } else |_| {}
+                nd_stmts.deinit(this.allocator);
+            }
+            this.lexer.* = nd_saved_lexer;
+            this.current_token = nd_saved_current;
+            this.peek_token = nd_saved_peek;
+        }
+
         // `for await` only supports the `of` form.
         if (is_await) return error.UnexpectedToken;
 
@@ -2753,7 +2828,46 @@ pub const Parser = struct {
         // `for (let x;;)`). `const` always requires `=` per ES2015.
         var init_stmt: ?*ast.Node = null;
         if (this.current_token.type != .Semicolon) {
-            if (this.current_token.type == .Var or this.current_token.type == .Let or this.current_token.type == .Const) {
+            if ((this.current_token.type == .Var or this.current_token.type == .Let or this.current_token.type == .Const) and
+                (this.peek_token.type == .LBracket or this.peek_token.type == .LBrace))
+            {
+                const decl_type = this.current_token.type;
+                this.nextToken(); // consume 'var'/'let'/'const'
+                var pat_stmts = try std.ArrayList(*ast.Node).initCapacity(this.allocator, 2);
+                defer pat_stmts.deinit(this.allocator);
+                try pat_stmts.append(this.allocator, try this.parseDestructuredDecl(decl_type));
+                while (this.current_token.type == .Comma) {
+                    this.nextToken(); // consume ','
+                    if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
+                        try pat_stmts.append(this.allocator, try this.parseDestructuredDecl(decl_type));
+                    } else {
+                        const name2 = this.current_token.literal;
+                        this.nextToken(); // consume identifier
+                        var opt_value2: ?*ast.Node = null;
+                        if (this.current_token.type == .Assign) {
+                            this.nextToken(); // consume '='
+                            opt_value2 = try this.parseExpression();
+                        } else if (decl_type == .Const) {
+                            return error.ExpectedAssign;
+                        }
+                        const n2 = try this.allocator.create(ast.Node);
+                        n2.* = switch (decl_type) {
+                            .Var => .{ .VariableDeclaration = .{ .name = name2, .value = opt_value2 } },
+                            .Let => .{ .LetDeclaration = .{ .name = name2, .value = opt_value2 } },
+                            .Const => .{ .ConstantDeclaration = .{ .name = name2, .value = opt_value2.? } },
+                            else => unreachable,
+                        };
+                        try pat_stmts.append(this.allocator, n2);
+                    }
+                }
+                if (pat_stmts.items.len == 1) {
+                    init_stmt = pat_stmts.items[0];
+                } else {
+                    const wrapped = try this.allocator.create(ast.Node);
+                    wrapped.* = .{ .BlockStatement = .{ .statements = try pat_stmts.toOwnedSlice(this.allocator), .is_scope = false } };
+                    init_stmt = wrapped;
+                }
+            } else if (this.current_token.type == .Var or this.current_token.type == .Let or this.current_token.type == .Const) {
                 const decl_type = this.current_token.type;
                 this.nextToken(); // consume 'var'/'let'/'const'
 
@@ -3112,6 +3226,7 @@ pub const Parser = struct {
         const body = try this.parseBlockStatement();
 
         var catch_param: ?[]const u8 = null;
+        var catch_pattern: ?*ast.Node = null;
         var catch_body: ?*ast.Node = null;
         var finally_body: ?*ast.Node = null;
 
@@ -3122,6 +3237,8 @@ pub const Parser = struct {
                 if (this.current_token.type == .Identifier) {
                     catch_param = this.current_token.literal;
                     this.nextToken(); // consume param name
+                } else if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
+                    catch_pattern = try this.parseExpression();
                 }
                 if (this.current_token.type == .RParen) {
                     this.nextToken(); // consume ')'
@@ -3150,6 +3267,7 @@ pub const Parser = struct {
             .catch_param = catch_param,
             .catch_body = catch_body,
             .finally_body = finally_body,
+            .catch_pattern = catch_pattern,
         } };
         return node;
     }
@@ -3409,7 +3527,14 @@ pub const Parser = struct {
             }
 
             var method_name: []const u8 = undefined;
-            if (this.current_token.type == .Hash) {
+            var method_key_expr: ?*ast.Node = null;
+            if (this.current_token.type == .LBracket) {
+                this.nextToken(); // consume '['
+                method_key_expr = try this.parseExpression();
+                if (this.current_token.type != .RBracket) return error.ExpectedRBracket;
+                this.nextToken(); // consume ']'
+                method_name = "";
+            } else if (this.current_token.type == .Hash) {
                 this.nextToken();
                 if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
                 method_name = try std.fmt.allocPrint(this.allocator, "#{s}", .{this.current_token.literal});
@@ -3431,13 +3556,13 @@ pub const Parser = struct {
                     value = try this.parseExpression();
                 }
                 if (this.current_token.type == .Semicolon) this.nextToken();
-                try fields.append(this.allocator, .{ .name = method_name, .value = value, .is_static = is_static });
+                try fields.append(this.allocator, .{ .name = method_name, .value = value, .is_static = is_static, .key_expr = method_key_expr });
                 continue;
             }
             // A field without an initializer: `x: number;`.
             if (this.current_token.type == .Semicolon or this.current_token.type == .RBrace) {
                 if (this.current_token.type == .Semicolon) this.nextToken();
-                try fields.append(this.allocator, .{ .name = method_name, .value = null, .is_static = is_static });
+                try fields.append(this.allocator, .{ .name = method_name, .value = null, .is_static = is_static, .key_expr = method_key_expr });
                 continue;
             }
 
@@ -3479,7 +3604,7 @@ pub const Parser = struct {
                 .source = this.lexer.input,
                 .source_end = this.last_token_end,
             } };
-            try methods.append(this.allocator, .{ .name = method_name, .function = func_node, .is_static = is_static, .kind = kind });
+            try methods.append(this.allocator, .{ .name = method_name, .function = func_node, .is_static = is_static, .kind = kind, .key_expr = method_key_expr });
         }
 
         if (this.current_token.type != .RBrace) return error.ExpectedRBrace;

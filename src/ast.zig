@@ -111,12 +111,14 @@ pub const ClassMethod = struct {
     function: *Node,
     is_static: bool = false,
     kind: ClassMethodKind = .method,
+    key_expr: ?*Node = null,
 };
 
 pub const ClassField = struct {
     name: []const u8,
     value: ?*Node = null,
     is_static: bool = false,
+    key_expr: ?*Node = null,
 };
 
 pub const Node = union(NodeType) {
@@ -392,6 +394,7 @@ pub const Node = union(NodeType) {
         catch_param: ?[]const u8,
         catch_body: ?*Node,
         finally_body: ?*Node,
+        catch_pattern: ?*Node = null,
     },
     ThrowStatement: struct {
         value: *Node,
@@ -1358,6 +1361,7 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
             freeAst(allocator, tc.body);
             if (tc.catch_body) |cb| freeAst(allocator, cb);
             if (tc.finally_body) |fb| freeAst(allocator, fb);
+            if (tc.catch_pattern) |cp| freeAst(allocator, cp);
         },
         .ThrowStatement => |ts| {
             freeAst(allocator, ts.value);
@@ -1387,16 +1391,28 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
         .DynamicImportExpression => {},
         .ClassDeclaration => |c| {
             if (c.superclass) |s| freeAst(allocator, s);
-            for (c.methods) |m| freeAst(allocator, m.function);
+            for (c.methods) |m| {
+                freeAst(allocator, m.function);
+                if (m.key_expr) |ke| freeAst(allocator, ke);
+            }
             allocator.free(c.methods);
-            for (c.fields) |f| if (f.value) |v| freeAst(allocator, v);
+            for (c.fields) |f| {
+                if (f.value) |v| freeAst(allocator, v);
+                if (f.key_expr) |ke| freeAst(allocator, ke);
+            }
             allocator.free(c.fields);
         },
         .ClassExpression => |c| {
             if (c.superclass) |s| freeAst(allocator, s);
-            for (c.methods) |m| freeAst(allocator, m.function);
+            for (c.methods) |m| {
+                freeAst(allocator, m.function);
+                if (m.key_expr) |ke| freeAst(allocator, ke);
+            }
             allocator.free(c.methods);
-            for (c.fields) |f| if (f.value) |v| freeAst(allocator, v);
+            for (c.fields) |f| {
+                if (f.value) |v| freeAst(allocator, v);
+                if (f.key_expr) |ke| freeAst(allocator, ke);
+            }
             allocator.free(c.fields);
         },
     }

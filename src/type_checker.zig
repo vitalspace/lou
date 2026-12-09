@@ -230,6 +230,7 @@ pub const TypeChecker = struct {
             },
             .TryCatchFinally => |t| {
                 self.checkNode(t.body);
+                if (t.catch_pattern) |cp| self.checkExpr(cp);
                 if (t.catch_body) |cb| self.checkNode(cb);
                 if (t.finally_body) |fb| self.checkNode(fb);
             },
@@ -237,13 +238,25 @@ pub const TypeChecker = struct {
             .GeneratorDeclaration => |f| self.checkFunction(f.parameters, f.param_types, f.return_type, f.body, f.line),
             .ClassDeclaration => |c| {
                 if (c.superclass) |s| self.checkExpr(s);
-                for (c.methods) |m| self.checkNode(m.function);
-                for (c.fields) |field| if (field.value) |v| self.checkExpr(v);
+                for (c.methods) |m| {
+                    self.checkNode(m.function);
+                    if (m.key_expr) |ke| self.checkExpr(ke);
+                }
+                for (c.fields) |field| {
+                    if (field.value) |v| self.checkExpr(v);
+                    if (field.key_expr) |ke| self.checkExpr(ke);
+                }
             },
             .ClassExpression => |c| {
                 if (c.superclass) |s| self.checkExpr(s);
-                for (c.methods) |m| self.checkNode(m.function);
-                for (c.fields) |field| if (field.value) |v| self.checkExpr(v);
+                for (c.methods) |m| {
+                    self.checkNode(m.function);
+                    if (m.key_expr) |ke| self.checkExpr(ke);
+                }
+                for (c.fields) |field| {
+                    if (field.value) |v| self.checkExpr(v);
+                    if (field.key_expr) |ke| self.checkExpr(ke);
+                }
             },
             .ReturnStatement => |r| {
                 if (r.value) |v| {

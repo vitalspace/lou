@@ -936,6 +936,11 @@ pub const Compiler = struct {
 
     fn tryCatchFinally(self: *Compiler, n: *ast.Node) void {
         const tc = n.TryCatchFinally;
+        if (tc.catch_pattern != null) {
+            self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
+            self.c.op(.pop);
+            return;
+        }
         const has_catch = tc.catch_body != null;
         const has_finally = tc.finally_body != null;
 

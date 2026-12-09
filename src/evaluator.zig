@@ -4982,6 +4982,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     break :blk v;
                 } else .{ .void = {} };
                 if (tc.catch_param) |param| try env.setVar(param, error_val);
+                if (tc.catch_pattern) |pattern| try assignDestructuringPattern(env, pattern, error_val);
                 // A throw can interrupt a `return` in the try block; the
                 // pending control transfer must not skip the first catch
                 // statement (or its return value).
@@ -7128,7 +7129,8 @@ fn initClassFields(env: *Environment, class_val: ast.Value, instance: ast.Value)
     for (fields) |field| {
         if (field.is_static) continue;
         const value: ast.Value = if (field.value) |expr| try evaluate(expr, &field_env) else .{ .void = {} };
-        try instance.js_object.properties.put(field.name, value);
+        const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
+        try instance.js_object.properties.put(fname, value);
     }
 }
 
@@ -7295,14 +7297,15 @@ fn createClassValue(
         var ctor_val: ?ast.Value = null;
         for (methods) |method| {
             const closure = ast.Value{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(method.function), @ptrCast(scope)) };
+            const mname: []const u8 = if (method.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else method.name;
             if (method.kind == .constructor and !method.is_static) {
                 ctor_val = closure;
             } else if (method.kind == .get or method.kind == .set) {
                 const target = if (method.is_static) class_obj else proto;
-                try putClassAccessor(env, target, method.name, method.kind, closure);
+                try putClassAccessor(env, target, mname, method.kind, closure);
             } else {
                 const target = if (method.is_static) class_obj else proto;
-                try target.properties.put(method.name, closure);
+                try target.properties.put(mname, closure);
             }
         }
         if (ctor_val) |cv| try class_obj.properties.put("@@ctor", cv);
@@ -7311,7 +7314,8 @@ fn createClassValue(
             if (!field.is_static) continue;
             const value: ast.Value = if (field.value) |expr| try evaluate(expr, scope) else .{ .void = {} };
             if (!std.mem.startsWith(u8, field.name, "@@static_block")) {
-                try class_obj.properties.put(field.name, value);
+                const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
+                try class_obj.properties.put(fname, value);
             }
         }
     }
