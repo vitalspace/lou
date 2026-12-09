@@ -386,6 +386,16 @@ pub const Parser = struct {
         return n;
     }
 
+    /// Canonical JS property key for a numeric literal name (`1E+9` -> "1000000000").
+    fn canonicalNumericKey(this: *Parser, literal: []const u8) ![]const u8 {
+        const fmt = @import("builtins/number/format.zig");
+        const v = std.fmt.parseFloat(f64, literal) catch return literal;
+        var buf = std.ArrayList(u8).empty;
+        errdefer buf.deinit(this.allocator);
+        fmt.appendFloat(this.allocator, &buf, v);
+        return buf.toOwnedSlice(this.allocator);
+    }
+
     fn makeVarDeclNode(this: *Parser, name: []const u8, value: *ast.Node) !*ast.Node {
         const n = try this.allocator.create(ast.Node);
         n.* = .{ .VariableDeclaration = .{ .name = name, .value = value } };
@@ -2308,11 +2318,14 @@ pub const Parser = struct {
         return node;
     }
 
-    fn parseMethodProperty(this: *Parser, key: []const u8, key_expr: ?*ast.Node, is_async: bool) !ast.Property {
+    fn parseMethodProperty(this: *Parser, key: []const u8, key_expr: ?*ast.Node, is_async: bool, is_generator: bool) !ast.Property {
         // ES2015 method shorthand: `name(params) { ... }` inside an object
         // literal. The function is a normal (non-arrow) function so `this`
         // binds dynamically when it is called as a method.
         this.nextToken(); // consume '('
+        const saved_gen_depth = this.generator_depth;
+        if (is_generator) this.generator_depth = saved_gen_depth + 1;
+        defer this.generator_depth = saved_gen_depth;
         const params = try this.parseFunctionParameters();
         if (this.current_token.type != .RParen) return error.ExpectedRParen;
         this.nextToken(); // consume ')'
@@ -2345,14 +2358,25 @@ pub const Parser = struct {
             }
         } else body;
         const fn_node = try this.allocator.create(ast.Node);
-        fn_node.* = .{ .FunctionDeclaration = .{
-            .name = "",
-            .parameters = params.names,
-            .body = final_body,
-            .rest_param = params.rest_param,
-            .param_defaults = params.defaults,
-            .is_async = is_async,
-        } };
+        if (is_generator) {
+            fn_node.* = .{ .GeneratorDeclaration = .{
+                .name = "",
+                .parameters = params.names,
+                .body = final_body,
+                .rest_param = params.rest_param,
+                .param_defaults = params.defaults,
+                .is_async = is_async,
+            } };
+        } else {
+            fn_node.* = .{ .FunctionDeclaration = .{
+                .name = "",
+                .parameters = params.names,
+                .body = final_body,
+                .rest_param = params.rest_param,
+                .param_defaults = params.defaults,
+                .is_async = is_async,
+            } };
+        }
         return .{ .key = key, .value = fn_node, .key_expr = key_expr };
     }
 
@@ -2368,6 +2392,13 @@ pub const Parser = struct {
             if (this.current_token.type == .Async and this.peek_token.type != .LParen and this.peek_token.type != .Colon) {
                 is_async_method = true;
                 this.nextToken();
+            }
+
+            // Generator method shorthand: `*name() {}`, `async *[expr]() {}`.
+            var is_generator_method = false;
+            if (this.current_token.type == .Multiply) {
+                is_generator_method = true;
+                this.nextToken(); // consume '*'
             }
 
             // Handle spread property: {...expr}
@@ -2395,7 +2426,7 @@ pub const Parser = struct {
                 this.nextToken(); // consume ']'
 
                 if (this.current_token.type == .LParen) {
-                    const prop = try this.parseMethodProperty("", key_expr, is_async_method);
+                    const prop = try this.parseMethodProperty("", key_expr, is_async_method, is_generator_method);
                     setFunctionSpan(prop.value, computed_start, this.last_token_end, this.lexer.input);
                     try properties.append(this.allocator, prop);
                 } else {
@@ -2423,7 +2454,10 @@ pub const Parser = struct {
             // literal as the key" (e.g. `{ "fn": 1 }` vs `{ fn: 1 }`).
             const key_start = this.current_token.start;
             const key = switch (this.current_token.type) {
-                .String, .Integer, .Float => this.current_token.literal,
+                .String => this.current_token.literal,
+                .Integer, .Float => blk: {
+                    break :blk try this.canonicalNumericKey(this.current_token.literal);
+                },
                 else => blk: {
                     if (!isPropertyName(this.current_token.type)) return error.ExpectedPropertyName;
                     break :blk this.current_token.literal;
@@ -2440,7 +2474,10 @@ pub const Parser = struct {
             {
                 var accessor_key_expr: ?*ast.Node = null;
                 const accessor_key = switch (this.current_token.type) {
-                    .String, .Integer, .Float => this.current_token.literal,
+                    .String => this.current_token.literal,
+                    .Integer, .Float => blk: {
+                        break :blk try this.canonicalNumericKey(this.current_token.literal);
+                    },
                     .LBracket => blk: {
                         this.nextToken(); // consume '['
                         accessor_key_expr = try this.parseExpression();
@@ -2511,7 +2548,7 @@ pub const Parser = struct {
             }
 
             if (this.current_token.type == .LParen) {
-                const prop = try this.parseMethodProperty(key, null, is_async_method);
+                const prop = try this.parseMethodProperty(key, null, is_async_method, is_generator_method);
                 setFunctionSpan(prop.value, key_start, this.last_token_end, this.lexer.input);
                 try properties.append(this.allocator, prop);
 
@@ -3520,6 +3557,12 @@ pub const Parser = struct {
                 this.nextToken();
             }
 
+            var is_generator = false;
+            if (this.current_token.type == .Multiply) {
+                is_generator = true;
+                this.nextToken(); // consume '*'
+            }
+
             var kind: ast.ClassMethodKind = .method;
             if ((this.current_token.type == .Get or this.current_token.type == .Set) and this.peek_token.type != .LParen) {
                 kind = if (this.current_token.type == .Get) .get else .set;
@@ -3539,8 +3582,11 @@ pub const Parser = struct {
                 if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
                 method_name = try std.fmt.allocPrint(this.allocator, "#{s}", .{this.current_token.literal});
                 this.nextToken();
-            } else if (this.current_token.type == .Identifier or this.current_token.type == .String or this.current_token.type == .Integer) {
+            } else if (this.current_token.type == .Identifier or this.current_token.type == .String) {
                 method_name = this.current_token.literal;
+                this.nextToken();
+            } else if (this.current_token.type == .Integer or this.current_token.type == .Float) {
+                method_name = try this.canonicalNumericKey(this.current_token.literal);
                 this.nextToken();
             } else {
                 return error.ExpectedIdentifier;
@@ -3568,6 +3614,9 @@ pub const Parser = struct {
 
             if (this.current_token.type != .LParen) return error.ExpectedLParen;
             this.nextToken();
+            const saved_gen_depth = this.generator_depth;
+            if (is_generator) this.generator_depth = saved_gen_depth + 1;
+            defer this.generator_depth = saved_gen_depth;
             const params = try this.parseFunctionParameters();
             this.nextToken(); // consume )
             if (this.current_token.type == .Colon) _ = try this.parseTypeAnnotation();
@@ -3593,17 +3642,31 @@ pub const Parser = struct {
 
             if (!is_static and std.mem.eql(u8, method_name, "constructor")) kind = .constructor;
             const func_node = try this.allocator.create(ast.Node);
-            func_node.* = .{ .FunctionDeclaration = .{
-                .name = method_name,
-                .parameters = params.names,
-                .body = final_body,
-                .rest_param = params.rest_param,
-                .param_defaults = params.defaults,
-                .is_async = is_async,
-                .source_start = method_start,
-                .source = this.lexer.input,
-                .source_end = this.last_token_end,
-            } };
+            if (is_generator) {
+                func_node.* = .{ .GeneratorDeclaration = .{
+                    .name = method_name,
+                    .parameters = params.names,
+                    .body = final_body,
+                    .rest_param = params.rest_param,
+                    .param_defaults = params.defaults,
+                    .is_async = is_async,
+                    .source_start = method_start,
+                    .source = this.lexer.input,
+                    .source_end = this.last_token_end,
+                } };
+            } else {
+                func_node.* = .{ .FunctionDeclaration = .{
+                    .name = method_name,
+                    .parameters = params.names,
+                    .body = final_body,
+                    .rest_param = params.rest_param,
+                    .param_defaults = params.defaults,
+                    .is_async = is_async,
+                    .source_start = method_start,
+                    .source = this.lexer.input,
+                    .source_end = this.last_token_end,
+                } };
+            }
             try methods.append(this.allocator, .{ .name = method_name, .function = func_node, .is_static = is_static, .kind = kind, .key_expr = method_key_expr });
         }
 

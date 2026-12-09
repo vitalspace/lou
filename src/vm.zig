@@ -2380,10 +2380,55 @@ pub const VM = struct {
                                 }
                                 if (numeric_index) |i| {
                                     self.push(arrayGet(arr.array, i));
-                                } else if (arr.array.extras) |extras| {
-                                    self.push(extras.properties.get(key) orelse .{ .void = {} });
                                 } else {
-                                    self.push(.{ .void = {} });
+                                    var found = false;
+                                    if (arr.array.extras) |extras| {
+                                        if (extras.properties.get(key)) |v| {
+                                            if (self.accessorPart(v, "get")) |getter| {
+                                                const r = callFunctionValue(getter, &[_]Value{}, self.env, arr) catch |err| {
+                                                    if (self.env.throw_hit) {
+                                                        if (try self.deliverBuiltinThrow()) return;
+                                                        return error.Thrown;
+                                                    }
+                                                    return err;
+                                                };
+                                                self.push(r);
+                                            } else if (self.accessorPart(v, "set") != null) {
+                                                self.push(.{ .void = {} });
+                                            } else {
+                                                self.push(v);
+                                            }
+                                            found = true;
+                                        }
+                                    }
+                                    if (!found) {
+                                        var arr_proto: ?*ast.ObjectValue = if (arr.array.prototype_set)
+                                            arr.array.prototype
+                                        else
+                                            self.env.getBuiltinPrototype("Array");
+                                        while (arr_proto) |o| {
+                                            if (o.properties.get(key)) |v| {
+                                                if (self.accessorPart(v, "get")) |getter| {
+                                                    const r = callFunctionValue(getter, &[_]Value{}, self.env, arr) catch |err| {
+                                                        if (self.env.throw_hit) {
+                                                            if (try self.deliverBuiltinThrow()) return;
+                                                            return error.Thrown;
+                                                        }
+                                                        return err;
+                                                    };
+                                                    self.push(r);
+                                                } else if (self.accessorPart(v, "set") != null) {
+                                                    self.push(.{ .void = {} });
+                                                } else {
+                                                    self.push(v);
+                                                }
+                                                found = true;
+                                                break;
+                                            }
+                                            arr_proto = o.prototype;
+                                        }
+                                    }
+                                    if (!found) self.push(.{ .void = {} });
                                 }
                             }
                         } else if (idx == .big_int) {
@@ -2440,7 +2485,7 @@ pub const VM = struct {
                         if (idx == .symbol) {
                             const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.property_key});
                             defer self.env.allocator.free(prop_name);
-                            self.push(arr.js_object.properties.get(prop_name) orelse .{ .void = {} });
+                            try self.pushProperty(arr, prop_name);
                         } else {
                             const key = switch (idx) {
                                 .string => |s| s,
@@ -2460,7 +2505,7 @@ pub const VM = struct {
                                 },
                                 else => return error.InvalidIndex,
                             };
-                            self.push(arr.js_object.properties.get(key) orelse .{ .void = {} });
+                            try self.pushProperty(arr, key);
                         }
                     } else if (arr == .object) {
                         const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(arr.object));
