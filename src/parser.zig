@@ -394,7 +394,7 @@ pub const Parser = struct {
 
     fn makeCallNode(this: *Parser, name: []const u8, args: []*ast.Node) !*ast.Node {
         const n = try this.allocator.create(ast.Node);
-        n.* = .{ .FunctionCall = .{ .name = name, .arguments = args } };
+        n.* = .{ .FunctionCall = .{ .name = name, .arguments = args, .line = this.current_token.line } };
         return n;
     }
 
@@ -1354,7 +1354,7 @@ pub const Parser = struct {
                 args[1] = try this.allocator.create(ast.Node);
                 args[1].* = .{ .StringLiteral = .{ .value = pattern_token.regex_flags } };
                 const node = try this.allocator.create(ast.Node);
-                node.* = .{ .NewExpression = .{ .callee = callee, .arguments = args } };
+                node.* = .{ .NewExpression = .{ .callee = callee, .arguments = args, .line = pattern_token.line } };
                 base = node;
             },
             .Identifier => {
@@ -1509,6 +1509,7 @@ pub const Parser = struct {
                     if (this.current_token.type == .TemplateString) {
                         callee = try this.parseTaggedTemplate(callee);
                     }
+                    const new_line = this.current_token.line;
                     var arguments: []*ast.Node = &.{};
                     if (this.current_token.type == .LParen) {
                         this.nextToken(); // consume '('
@@ -1521,6 +1522,7 @@ pub const Parser = struct {
                     node.* = .{ .NewExpression = .{
                         .callee = callee,
                         .arguments = arguments,
+                        .line = new_line,
                     } };
                     base = node;
                 }
@@ -2014,9 +2016,10 @@ pub const Parser = struct {
                 .object = tag.MemberAccess.object,
                 .method = tag.MemberAccess.property,
                 .arguments = call_args,
+                .line = this.current_token.line,
             } };
         } else {
-            call.* = .{ .DirectCall = .{ .callee = tag, .arguments = call_args } };
+            call.* = .{ .DirectCall = .{ .callee = tag, .arguments = call_args, .line = this.current_token.line } };
         }
         this.nextToken();
         return call;
@@ -3100,7 +3103,7 @@ pub const Parser = struct {
         if (this.current_token.line != throw_line) return error.UnexpectedToken;
         const value = try this.parseExpression();
         const node = try this.allocator.create(ast.Node);
-        node.* = .{ .ThrowStatement = .{ .value = value } };
+        node.* = .{ .ThrowStatement = .{ .value = value, .line = throw_line } };
         return node;
     }
 
@@ -3850,6 +3853,7 @@ pub const Parser = struct {
         } else {
             return error.ExpectedIdentifier;
         }
+        const call_line = this.current_token.line;
         this.nextToken(); // consume property name
 
         // Si hay paréntesis, es una llamada a método
@@ -3865,6 +3869,7 @@ pub const Parser = struct {
                 .object = object,
                 .method = property,
                 .arguments = try arguments.toOwnedSlice(this.allocator),
+                .line = call_line,
             } };
             return node;
         }
@@ -3963,6 +3968,7 @@ pub const Parser = struct {
     }
 
     fn parseFunctionCall(this: *Parser) anyerror!*ast.Node {
+        const call_line = this.current_token.line;
         const name = this.current_token.literal;
         this.nextToken(); // consume identifier
         this.nextToken(); // consume '('
@@ -3975,11 +3981,13 @@ pub const Parser = struct {
         node.* = .{ .FunctionCall = .{
             .name = name,
             .arguments = try arguments.toOwnedSlice(this.allocator),
+            .line = call_line,
         } };
         return node;
     }
 
     fn parseFunctionCallFromBase(this: *Parser, base: *ast.Node) anyerror!*ast.Node {
+        const call_line = this.current_token.line;
         if (base.* == .Identifier) {
             const name = base.Identifier.name;
             ast.freeAst(this.allocator, base);
@@ -3993,6 +4001,7 @@ pub const Parser = struct {
             node.* = .{ .FunctionCall = .{
                 .name = name,
                 .arguments = try arguments.toOwnedSlice(this.allocator),
+                .line = call_line,
             } };
             return node;
         }
@@ -4008,6 +4017,7 @@ pub const Parser = struct {
         node.* = .{ .DirectCall = .{
             .callee = base,
             .arguments = try arguments.toOwnedSlice(this.allocator),
+            .line = call_line,
         } };
         return node;
     }

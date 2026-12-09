@@ -4955,6 +4955,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         },
         .ThrowStatement => |ts| {
             const val = try evaluate(ts.value, env);
+            env.setTraceLine(@intCast(ts.line));
             env.throw_hit = true;
             env.throw_value = val;
             return val;
@@ -5030,6 +5031,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
         },
         .FunctionCall => |f| {
+            env.setTraceLine(@intCast(f.line));
             if (std.mem.eql(u8, f.name, "super")) {
                 var super_args = try evaluateArgs(f.arguments, env);
                 defer super_args.deinit(env.allocator);
@@ -5210,6 +5212,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         },
         .NewTargetExpression => return env.get("@@new_target") orelse ast.Value{ .void = {} },
         .NewExpression => |ne| {
+            env.setTraceLine(@intCast(ne.line));
             if (ne.callee.* == .MemberAccess) {
                 const member = ne.callee.MemberAccess;
                 const owner = try evaluate(member.object, env);
@@ -5574,6 +5577,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return promiseMod.createResolved(env, namespace);
         },
         .DirectCall => |dc| {
+            env.setTraceLine(@intCast(dc.line));
             // A call whose callee is a member/index expression keeps the base
             // object as `this` (e.g. `re[Symbol.match](s)`). Evaluating the
             // base twice would duplicate side effects, so only resolve the
@@ -5874,6 +5878,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
         },
         .MethodCall => |m| {
+            env.setTraceLine(@intCast(m.line));
             if (m.object.* == .Identifier and std.mem.eql(u8, m.object.Identifier.name, "super")) {
                 var super_args = try evaluateArgs(m.arguments, env);
                 defer super_args.deinit(env.allocator);
@@ -8172,7 +8177,7 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             .FunctionDeclaration => |f| if (f.name.len > 0) f.name else "<anonymous>",
             else => "<anonymous>",
         };
-        env.pushTraceFrame(frame_name, 0);
+        env.pushTraceFrame(frame_name, env.root().current_call_line);
     }
     defer if (traced) env.popTraceFrame();
     if (func_node.* == .FunctionDeclaration and func_node.FunctionDeclaration.is_async) {

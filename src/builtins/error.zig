@@ -171,6 +171,49 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
     };
     obj.properties.put("message", .{ .string = message_owned }) catch {};
 
+    // Capture `Error.stack` from the trace frames (innermost first).
+    // Frame lines come from call-site tracking (setTraceLine); the
+    // script-level frame (if any) has no function frame of its own.
+    {
+        const root = env.root();
+        const file: []const u8 = if (root.source_name.len > 0) root.source_name else "<anonymous>";
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(alloc);
+        buf.appendSlice(alloc, subtype) catch {};
+        if (message_owned.len > 0) {
+            buf.appendSlice(alloc, ": ") catch {};
+            buf.appendSlice(alloc, message_owned) catch {};
+        }
+        if (root.trace_frames.items.len == 0) {
+            const line: u32 = @max(root.current_call_line, 1);
+            if (std.fmt.allocPrint(alloc, "\n    at {s}:{d}:1", .{ file, line })) |piece| {
+                buf.appendSlice(alloc, piece) catch {};
+                alloc.free(piece);
+            } else |_| {}
+        } else {
+            var idx: usize = root.trace_frames.items.len;
+            while (idx > 0) {
+                idx -= 1;
+                const frame = root.trace_frames.items[idx];
+                const line: u32 = @max(frame.line, 1);
+                const piece = if (frame.name.len > 0 and !std.mem.eql(u8, frame.name, "<anonymous>"))
+                    std.fmt.allocPrint(alloc, "\n    at {s} ({s}:{d}:1)", .{ frame.name, file, line })
+                else
+                    std.fmt.allocPrint(alloc, "\n    at {s}:{d}:1", .{ file, line });
+                if (piece) |p| {
+                    buf.appendSlice(alloc, p) catch {};
+                    alloc.free(p);
+                } else |_| {}
+            }
+        }
+        if (buf.toOwnedSlice(alloc)) |stack_owned| {
+            env.owned_strings.append(alloc, stack_owned) catch {
+                alloc.free(stack_owned);
+            };
+            obj.properties.put("stack", .{ .string = stack_owned }) catch {};
+        } else |_| {}
+    }
+
     return .{ .value = .{ .js_object = obj } };
 }
 

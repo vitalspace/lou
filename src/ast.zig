@@ -279,6 +279,7 @@ pub const Node = union(NodeType) {
     FunctionCall: struct {
         name: []const u8,
         arguments: []*Node,
+        line: usize = 0,
     },
     ArrowFunction: struct {
         parameters: [][]const u8,
@@ -303,6 +304,7 @@ pub const Node = union(NodeType) {
         object: *Node, // Nodo del objeto
         method: []const u8, // Nombre del método
         arguments: []*Node, // Argumentos de la llamada
+        line: usize = 0,
     },
     OptionalChain: struct {
         base: *Node,
@@ -357,11 +359,13 @@ pub const Node = union(NodeType) {
     NewExpression: struct {
         callee: *Node,
         arguments: []*Node,
+        line: usize = 0,
     },
     NewTargetExpression: void,
     DirectCall: struct {
         callee: *Node,
         arguments: []*Node,
+        line: usize = 0,
     },
     BreakStatement: struct {
         label: ?[]const u8 = null,
@@ -391,6 +395,7 @@ pub const Node = union(NodeType) {
     },
     ThrowStatement: struct {
         value: *Node,
+        line: usize = 0,
     },
     TypeOfExpression: struct {
         operand: *Node,
