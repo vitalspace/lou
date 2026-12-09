@@ -18,6 +18,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,17 @@ var $262 = {
   gc: function () {}
 };
 function print(value) { console.log(String(value)); }
+var $DONE = function (error) {
+  if (error) {
+    console.log("__TEST262_DONE_ERROR__ " + (error && error.name ? error.name : String(error)));
+  } else {
+    console.log("__TEST262_DONE__");
+  }
+};
 """.lstrip()
+
+ASYNC_DONE_OK = ("__TEST262_DONE__", "Test262:AsyncTestComplete")
+ASYNC_DONE_FAIL = ("__TEST262_DONE_ERROR__", "Test262:AsyncTestFailure")
 
 
 @functools.lru_cache(maxsize=4096)
@@ -181,6 +192,14 @@ def run_one(binary: Path, root: Path, path: Path, timeout: float) -> dict:
 
     with tempfile.TemporaryDirectory(prefix="lou-t262-") as tmp:
         tmp_path = Path(tmp)
+        # Copy sibling fixtures (e.g. dynamic-import *_FIXTURE.js) so
+        # relative imports resolve like in a real checkout.
+        try:
+            for sibling in path.parent.iterdir():
+                if sibling.is_file() and sibling != path:
+                    shutil.copy2(sibling, tmp_path / sibling.name)
+        except OSError:
+            pass
         for index, strict in enumerate(variants):
             try:
                 body, missing = make_source(root, path, strict)
@@ -231,6 +250,13 @@ def run_one(binary: Path, root: Path, path: Path, timeout: float) -> dict:
                 reason = output.strip().splitlines()[0] if output.strip() else f"exit {proc.returncode}"
                 record.update(status="FAIL", reason=reason)
                 return record
+            elif "async" in flags:
+                if any(marker in output for marker in ASYNC_DONE_FAIL):
+                    record.update(status="FAIL", reason="async $DONE reported failure")
+                    return record
+                if not any(marker in output for marker in ASYNC_DONE_OK):
+                    record.update(status="FAIL", reason="async $DONE not called")
+                    return record
 
     return record
 
