@@ -1,7 +1,11 @@
 # Test262: parser de class (nombres computados y sintaxis de clase)
 
 ## status
-🟡 PARCIAL — baseline 2026-12-09: `language/statements/class` 1.606 PASS /
+🟡 PARCIAL — progreso: nombres computados (`ea76021`) +152 PASS en
+statements/class (1.606→1.758) y +146 en expressions/class
+(1.465→1.611); métodos generadores implementados en `edb08b7` (pendiente
+re-medición). Residual `ExpectedIdentifier` todavía ~1.900 por suite.
+Baseline 2026-12-09: `language/statements/class` 1.606 PASS /
 2.845 FAIL+CRASH de 4.451; `language/expressions/class` 1.465 PASS /
 2.676 FAIL de 4.141. Clusters dominantes: `error: ExpectedIdentifier`
 (2.250 en expressions + 1.955 en statements) y `ExpectedPropertyName`.
