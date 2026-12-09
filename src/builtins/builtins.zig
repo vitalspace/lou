@@ -51,6 +51,7 @@ const ObjectConstructorFn = @import("./object/constructor.zig").ObjectConstructo
 const eventLoop = @import("../event_loop.zig");
 const platform = @import("../platform.zig");
 const eventEmitter = @import("./events.zig");
+const webSocket = @import("./web_socket.zig");
 
 fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) {
@@ -153,6 +154,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "process.stderr.write", .func = platform.StderrWrite },
     .{ .name = "Buffer", .func = platform.BufferConstructor },
     .{ .name = "EventEmitter", .func = eventEmitter.EventEmitterConstructor },
+    .{ .name = "WebSocket", .func = webSocket.WebSocketConstructor },
     .{ .name = "Buffer.from", .func = platform.BufferFrom },
     .{ .name = "Buffer.alloc", .func = platform.BufferAlloc },
     .{ .name = "Buffer.allocUnsafe", .func = platform.BufferAllocUnsafe },

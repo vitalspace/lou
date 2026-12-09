@@ -403,12 +403,16 @@ pub fn runEventLoop(env: *Environment) void {
         const timer = root.event_timers.items[index];
         if (timer.due_ms > root.event_now_ms) {
             // Advance real time too: timers must not fire early just because
-            // the loop processes virtual time.
+            // the loop processes virtual time. With poll sources active,
+            // sleep in short slices so their events are delivered promptly
+            // instead of at the next timer deadline.
             if (root.io) |io| {
                 const wait_ms = timer.due_ms - root.event_now_ms;
                 if (wait_ms > 0 and wait_ms < @as(f64, std.math.maxInt(i32))) {
-                    const duration = std.Io.Duration.fromMilliseconds(@intFromFloat(@ceil(wait_ms)));
+                    const sleep_ms: f64 = if (hasActivePoll(root)) @min(wait_ms, 4.0) else wait_ms;
+                    const duration = std.Io.Duration.fromMilliseconds(@intFromFloat(@ceil(sleep_ms)));
                     std.Io.sleep(io, duration, .awake) catch {};
+                    if (sleep_ms < wait_ms) continue;
                 }
             }
             root.event_now_ms = timer.due_ms;

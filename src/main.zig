@@ -257,7 +257,7 @@ pub fn main(init: std.process.Init) !void {
         "Stream",               "Readable",              "Writable",
         "Duplex",               "Transform",             "PassThrough",
         "Server",               "ClientRequest",         "IncomingMessage",
-        "ServerResponse",
+        "ServerResponse",       "WebSocket",
     };
     for (platform_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
     // Error subtypes inherit from Error.prototype so `e.toString()` resolves
@@ -384,7 +384,7 @@ pub fn main(init: std.process.Init) !void {
     if (env_.getBuiltinObject("Function")) |function_ctor| {
         try global_this_obj.properties.put("Function", .{ .object = @ptrCast(@alignCast(function_ctor)) });
     }
-    for ([_][]const u8{ "crypto", "performance", "Headers", "Request", "Response", "Intl", "URL", "URLSearchParams", "TextEncoder", "TextDecoder" }) |name| {
+    for ([_][]const u8{ "crypto", "performance", "Headers", "Request", "Response", "Intl", "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "WebSocket" }) |name| {
         if (env_.getBuiltinObject(name)) |obj| {
             try global_this_obj.properties.put(name, .{ .object = @ptrCast(@alignCast(obj)) });
         }

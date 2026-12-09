@@ -8,10 +8,14 @@ PORT_FILE="$(mktemp)"
 SERVER_LOG="$(mktemp)"
 python3 tests/web/server.py "$PORT_FILE" >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
+WS_PORT_FILE="$(mktemp)"
+WS_SERVER_LOG="$(mktemp)"
+python3 tests/web/ws_server.py "$WS_PORT_FILE" >"$WS_SERVER_LOG" 2>&1 &
+WS_SERVER_PID=$!
 cleanup() {
-  kill "$SERVER_PID" 2>/dev/null || true
-  wait "$SERVER_PID" 2>/dev/null || true
-  rm -f "$PORT_FILE" "$SERVER_LOG"
+  kill "$SERVER_PID" "$WS_SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" "$WS_SERVER_PID" 2>/dev/null || true
+  rm -f "$PORT_FILE" "$SERVER_LOG" "$WS_PORT_FILE" "$WS_SERVER_LOG"
 }
 trap cleanup EXIT
 
@@ -25,6 +29,11 @@ if [ ! -s "$PORT_FILE" ]; then
   exit 1
 fi
 PORT="$(cat "$PORT_FILE")"
+for _ in $(seq 1 100); do
+  [ -s "$WS_PORT_FILE" ] && break
+  sleep 0.05
+done
+WS_PORT="$(cat "$WS_PORT_FILE")"
 
 pass=0
 fail=0
@@ -32,8 +41,8 @@ for dir in tests/web/*/; do
   [ -f "$dir/main.js" ] || continue
   name=${dir#tests/web/}
   name=${name%/}
-  node_out=$(PORT="$PORT" node "$dir/main.js" 2>&1); node_code=$?
-  lou_out=$(PORT="$PORT" "$LOU" run "$dir/main.lou" 2>&1); lou_code=$?
+  node_out=$(PORT="$PORT" WS_PORT="$WS_PORT" node "$dir/main.js" 2>&1); node_code=$?
+  lou_out=$(PORT="$PORT" WS_PORT="$WS_PORT" "$LOU" run "$dir/main.lou" 2>&1); lou_code=$?
   if [ "$lou_out" = "$node_out" ] && [ "$lou_code" = "$node_code" ]; then
     echo "PASS $name"
     pass=$((pass + 1))
