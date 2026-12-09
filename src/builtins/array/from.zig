@@ -78,7 +78,12 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     var new_array = Ast.ArrayObject.init(env.allocator) catch {
         return .{ .value = .{ .void = {} } };
     };
-    errdefer new_array.deinit();
+    // Register immediately so error returns below cannot leak it
+    // (errdefer never fires: From returns BuiltinResult, not an error union).
+    env.arrays.append(env.allocator, new_array) catch {
+        new_array.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
 
     switch (source) {
         .array => |arr| {
@@ -252,52 +257,26 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const this_arg = if (args.len > 2) args[2] else Types.Value{ .void = {} };
 
     if (map_fn_arg != .void) {
-        const func_node = getFuncNode(map_fn_arg, env) orelse {
-            new_array.deinit();
-            return .{ .value = .{ .void = {} } };
-        };
-
-        const func_params: []const []const u8 = switch (func_node.*) {
-            .FunctionDeclaration => |f| f.parameters,
-            .ArrowFunction => |f| f.parameters,
-            else => {
-                new_array.deinit();
-                return .{ .value = .{ .void = {} } };
-            },
-        };
-        const func_body: *Ast.Node = switch (func_node.*) {
-            .FunctionDeclaration => |f| f.body,
-            .ArrowFunction => |f| f.body,
-            else => {
-                new_array.deinit();
-                return .{ .value = .{ .void = {} } };
-            },
-        };
-
-        var func_env = Environment.initCallable(env.allocator, env, args[1]) catch {
-            return .{ .value = .{ .void = {} } };
-        };
-        defer func_env.deinit();
-
-        for (new_array.elements.items, 0..) |elem, i| {
-            func_env.return_hit = false;
-            if (func_params.len > 0) func_env.setVar(func_params[0], elem) catch {};
-            if (func_params.len > 1) func_env.setVar(func_params[1], .{ .integer = @intCast(i) }) catch {};
-            if (this_arg != .void) {
-                func_env.setVar("this", this_arg) catch {};
-            }
-
-            const mapped = evaluate(func_body, &func_env) catch {
+        const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+        const throwError = @import("../error.zig").throwError;
+        const callback_fn: Types.Value = if (map_fn_arg == .string) blk: {
+            const node = getFuncNode(map_fn_arg, env) orelse {
+                _ = throwError(env, "TypeError", .{ .string = "mapFn is not callable" });
                 return .{ .value = .{ .void = {} } };
             };
-            if (callbackThrow.propagateThrow(&func_env, env)) return .{ .value = .{ .void = {} } };
+            break :blk .{ .function = @ptrCast(node) };
+        } else map_fn_arg;
+        for (new_array.elements.items, 0..) |elem, i| {
+            var cb_args = [_]Types.Value{ elem, .{ .integer = @intCast(i) } };
+            const mapped = callFunctionValue(callback_fn, &cb_args, env, this_arg) catch {
+                if (!env.throw_hit) {
+                    _ = throwError(env, "TypeError", .{ .string = "mapFn is not callable" });
+                }
+                return .{ .value = .{ .void = {} } };
+            };
             new_array.elements.items[i] = mapped;
         }
     }
-
-    env.arrays.append(env.allocator, new_array) catch {
-        return .{ .value = .{ .void = {} } };
-    };
 
     return .{ .value = .{ .array = new_array } };
 }

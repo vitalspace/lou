@@ -4,6 +4,8 @@ const Ast = @import("../../ast.zig");
 const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
+const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const throwError = @import("../error.zig").throwError;
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (arg) {
@@ -23,22 +25,9 @@ pub fn FindLastIndex(args: []Types.Value, env: *Types.Environment) Types.Builtin
     const func_node = getFuncNode(args[1], env) orelse {
         return .{ .value = .{ .integer = -1 } };
     };
+    const callback_fn: Types.Value = if (args[1] == .string) .{ .function = @ptrCast(func_node) } else args[1];
 
-    const func_params: []const []const u8 = switch (func_node.*) {
-        .FunctionDeclaration => |f| f.parameters,
-        .ArrowFunction => |f| f.parameters,
-        else => return .{ .value = .{ .integer = -1 } },
-    };
-    const func_body: *Ast.Node = switch (func_node.*) {
-        .FunctionDeclaration => |f| f.body,
-        .ArrowFunction => |f| f.body,
-        else => return .{ .value = .{ .integer = -1 } },
-    };
 
-    var func_env = Environment.initCallable(env.allocator, env, args[1]) catch {
-        return .{ .value = .{ .integer = -1 } };
-    };
-    defer func_env.deinit();
 
     const this_arg: Types.Value = if (args.len >= 3) args[2] else .{ .void = {} };
 
@@ -47,16 +36,13 @@ pub fn FindLastIndex(args: []Types.Value, env: *Types.Environment) Types.Builtin
         i -= 1;
         const element = source.elements.items[i];
         const cb_element: Types.Value = if (element == .hole) Types.Value{ .void = {} } else element;
-        func_env.return_hit = false;
-        if (func_params.len > 0) func_env.setVar(func_params[0], cb_element) catch {};
-        if (func_params.len > 1) func_env.setVar(func_params[1], .{ .integer = @intCast(i) }) catch {};
-        if (func_params.len > 2) func_env.setVar(func_params[2], args[0]) catch {};
-        func_env.set("this", this_arg) catch {};
-
-        const result = evaluate(func_body, &func_env) catch {
+        var cb_args = [_]Types.Value{ cb_element, .{ .integer = @intCast(i) }, args[0] };
+        const result = callFunctionValue(callback_fn, &cb_args, env, this_arg) catch {
+            if (!env.throw_hit) {
+                _ = throwError(env, "TypeError", .{ .string = "callback is not callable" });
+            }
             return .{ .value = .{ .integer = -1 } };
         };
-        if (callbackThrow.propagateThrow(&func_env, env)) return .{ .value = .{ .void = {} } };
 
         if (truthy(result)) return .{ .value = .{ .integer = @intCast(i) } };
     }
