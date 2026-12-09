@@ -1,9 +1,12 @@
 # Web platform APIs
 
 ## status
-🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData);
-faltan fetch, WebSocket, `performance` y `crypto`. El contrato de fetch está
-en [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
+🟡 PARCIAL — P0 completo (URL, texto/base64, Abort, Blob/File/FormData), P1
+con `fetch`/`Headers`/`Request`/`Response` (cuerpo bufferizado) y P2 parcial
+(`crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle.digest` con
+SHA-1/256/384/512 y `performance.now`); faltan WebSocket, streaming y
+`crypto.subtle` restante. El contrato de fetch está en
+[`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
 
 ## Problema
 
@@ -20,8 +23,10 @@ typeof fetch;        // undefined
 - Implementados: `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`,
   `atob`/`btoa`, `AbortController`/`AbortSignal`, `Blob`/`File`/`FormData`
   (`src/builtins/web_*.zig`).
-- Fixtures: `tests/compat/web-apis` y `web-blob`; no existen `web-url` ni
-  `web-text` como archivos separados.
+- Fixtures: `tests/compat/web-apis`, `web-blob` y `web-crypto-performance`;
+  `tests/web/run.sh` levanta un servidor local y compara `fetch` contra Node.
+  No existen `web-url` ni `web-text` como archivos separados.
+- `crypto` y `performance` están expuestos como globales y en `globalThis`.
 - `globalThis.URL`/`globalThis.TextEncoder` son `undefined`; solo funcionan
   como identificadores léxicos. Es un prerrequisito de fetch.
 
@@ -36,17 +41,20 @@ typeof fetch;        // undefined
 - `queueMicrotask` (coordinado con event loop).
 
 ### P1 — Red
-- `fetch` con `GET`/`POST`, headers, body, redirects y abort. Contrato:
-  [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
-- `Response.json()`, `text()`, `arrayBuffer()`, `bytes()`, `status`, `ok`,
-  `headers`; body bufferizado y `response.body === null` en P0.
-- TLS: `std.http.Client` nativo con trust store del sistema; sin libcurl.
-- `WebSocket` solo después de estabilizar fetch.
+- ✅ `fetch` con `GET`/`POST`, headers, body, redirects y abort previo.
+  Contrato: [`specs/web/fetch-contract.md`](../../web/fetch-contract.md).
+- ✅ `Response.json()`, `text()`, `arrayBuffer()`, `bytes()`, `blob()`,
+  `clone()`, `status`, `ok`, `headers`; body bufferizado y `response.body ===
+  null`.
+- ✅ TLS: `std.http.Client` nativo con trust store del sistema; sin libcurl.
+- ❌ `WebSocket` (solo después de estabilizar fetch).
 
 ### P2 — Extras
-- `crypto.randomUUID`, `crypto.getRandomValues`, `crypto.subtle` (subset).
+- ✅ `crypto.randomUUID`, `crypto.getRandomValues` y `crypto.subtle.digest`
+  (SHA-1/256/384/512, devuelve `Promise<ArrayBuffer>`); falta el resto de
+  `crypto.subtle` (encrypt/decrypt, keys, sign).
 - `structuredClone` ya existe; validar tipos Web.
-- `performance.now` (útil para benchmarks).
+- ✅ `performance.now` (útil para benchmarks).
 
 ## Diseño
 

@@ -1,8 +1,8 @@
 # TypeScript tooling y source maps
 
 ## status
-🟡 PARCIAL — type stripping, checker básico e imports `.ts` listos; faltan
-`enum`, `tsconfig.json`, `.tsx`, source maps y debugger. El contrato P0 está
+🟡 PARCIAL — type stripping, checker básico, imports `.ts` y `enum` listos;
+faltan `tsconfig.json`, `.tsx`, source maps y debugger. El contrato P0 está
 en [`specs/typescript/runtime-contract.md`](../../typescript/runtime-contract.md).
 
 ## Problema
@@ -54,15 +54,17 @@ No reimplementar `tsc` completo. Definir:
   distinto de 0 y diagnóstico `archivo:línea`.
 - Soportado: anotaciones de variables/parámetros/retorno, interfaces, type
   aliases, `Array<T>`/`T[]`, uniones, genéricos básicos en funciones/clases y
-  llamadas, `as`, `satisfies`, non-null, clases con campos/métodos y
-  `implements`.
+  llamadas, `as`, `satisfies`, non-null, clases con campos/métodos,
+  `implements` y `enum` (incluido `const enum`, con la desviación P0 de que
+  ambos tienen representación runtime; miembros numéricos generan reverse
+  mapping).
 - El checker valida literales asignados a anotaciones primitivas, retornos y
   reasignaciones. Tipos nombrados/estructurales se aceptan sin resolver.
 - Resolución de imports `.ts`/`.mts`/`.cts` desde módulos (incluye
   `index.ts`); fixture `tests/ts/valid/module-types.ts` con `import type`.
-- `tests/ts/run.sh`: **4 PASS / 0 FAIL** (3 válidos + 1 inválido).
-- Pendiente: `enum`, `tsconfig.json`, `.tsx`, stack traces y debugger. El
-  contrato P0 define el alcance y las desviaciones.
+- `tests/ts/run.sh`: **5 PASS / 0 FAIL** (4 válidos + 1 inválido).
+- Pendiente: `tsconfig.json`, `.tsx`, stack traces y debugger. El contrato P0
+  define el alcance y las desviaciones.
 
 ## Criterio de aceptación
 

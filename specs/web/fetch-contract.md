@@ -1,9 +1,14 @@
 # `fetch` y capa HTTP — contrato de implementación
 
 ## status
-🟡 DISEÑO — `URL`, `TextEncoder`, `AbortController` y `Blob` existen, pero
-`fetch`, `Headers`, `Request` y `Response` no. No hay cliente HTTP en el
-runtime y el event loop no tiene fase de I/O.
+🟢 P0 IMPLEMENTADO (2026-12-03) — `fetch`, `Headers`, `Request` y `Response`
+existen sobre `std.http.Client`, con GET/POST y otros métodos, headers,
+body, redirects, gzip/deflate, TLS del sistema, abort previo y cuerpo
+bufferizado (`response.body === null`). Desviaciones conocidas: la request es
+síncrona (bloquea el hilo mientras espera la red) en vez de usar un scheduler
+de workers, y el abort no cancela un socket en curso (solo se comprueba antes
+de abrir la conexión). `tests/web/run.sh` valida contra Node con un servidor
+local.
 
 ## Objetivo
 

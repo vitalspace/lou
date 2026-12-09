@@ -17,6 +17,7 @@ profiler/results.json
 
 # Benchmark tooling is source, not generated code
 !scripts/*.py
+!tests/web/server.py
 js/generators/bench-generators.js
 specs/todos/profiler.md
 specs/tools/profiler.md
@@ -24,3 +25,18 @@ __pycache__/
 
 # Generated regex unified runner (rebuild with specs/regex/build_unified.sh)
 specs/regex/run_all.js
+
+# Scratch probes from ad-hoc debugging sessions (kept on disk, not versioned;
+# canonical regression tests live in tests/compat/, tests/modules/, tests/ts/)
+/res.tmp
+/js/*_probe.lou
+/js/node_*.lou
+/js/cjs*.lou
+/js/cjs/
+/js/node_modules/
+/js/tests/
+/js/test-*.js
+/js/test_*.js
+/js/run-general-tests.sh
+/js/compare-regex.sh
+/js/test-compile-errors.sh

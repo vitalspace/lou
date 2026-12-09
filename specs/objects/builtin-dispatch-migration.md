@@ -2,10 +2,18 @@
 
 ## status
 
-CONTRATO DEFINIDO (2026-12-02) — la migración todavía no se ejecuta. Este
-documento fija el alcance, las invariantes y los criterios medibles para
-reemplazar el despacho por `@@type` con búsqueda real en la cadena de
-prototipos.
+COMPLETADO (2026-12-02) — fases 1–4 ejecutadas. La matriz de prototipos se
+verifica en `tests/compat/builtin-prototype-links`; todas las instancias
+builtin probadas enlazan su prototype real; los primitivos resuelven a su
+wrapper prototype; `Proxy` reenvía `[[GetPrototypeOf]]`; `typeof
+Function.prototype` es `function`; `Set`/`Map`/`Boolean` y los tipos Intl, web
+y Temporal despachan por la cadena; `size` es accessor en
+`Set.prototype`/`Map.prototype`; y el fallback genérico de `@@type` fue
+eliminado de los paths de method call (AST y VM). Los `@@type` que quedan en
+`evaluator.zig`/`vm.zig` son checks de representación (Buffer, Set al iterar,
+Date en ToPrimitive, branding para `Object.prototype.toString`), no despacho
+de métodos. Fase 5 (limpieza de tags puramente de despacho) queda documentada
+como cierre incremental.
 
 ## Problema
 
@@ -126,6 +134,12 @@ Cada fila debe pasar en `tests/compat/` contra Node, y en evaluador AST y VM:
 | `Object.getPrototypeOf(Object.create(null))` | `null` |
 | `Object.setPrototypeOf([], null)` seguido de `length` | funciona |
 | `Object.setPrototypeOf(function () {}, null)` seguido de `call` | lanza TypeError |
+| `Object.getPrototypeOf("") === String.prototype` | true |
+| `(1).constructor === Number` | true |
+| `typeof Function.prototype` | `function` |
+| `Object.getPrototypeOf(new Proxy({}, {})) === Object.prototype` | true |
+| `Object.getPrototypeOf(new WeakMap()) === WeakMap.prototype` | true |
+| `Object.getPrototypeOf(new String("x")) === String.prototype` | true |
 
 ## Puertas de verificación (CI)
 
@@ -145,6 +159,25 @@ Cada fila debe pasar en `tests/compat/` contra Node, y en evaluador AST y VM:
 | Performance de lookup | Medir con `bench.sh` antes de cachear prototypes |
 | Tags usados como slots legítimos | Lista explícita y justificada por tag |
 | Proxies y accessors | Tests específicos antes de quitar ramas |
+
+## Fase 5: tags conservados como internal slots
+
+Tras eliminar el despacho genérico, `@@type` solo identifica la
+representación nativa. Ningún path de resolución de métodos lo lee para
+elegir qué ejecutar. Inventario de los tags que se conservan:
+
+| Familia | Tags | Uso legítimo |
+|---|---|---|
+| Colecciones y builtins | `Set`, `Map`, `WeakMap`, `WeakSet`, `Date`, `Error` (+ `@@subtype`), `Promise`, `BigInt`, `Boolean`, `Number`, `String`, `DisposableStack`, `FinalizationRegistry`, `WeakRef` | brand checks en la implementación nativa |
+| Intl / Temporal / web | `Intl`, `NumberFormat`, `DateTimeFormat`, `Collator`, `PluralRules`, `Segmenter`, `Temporal.*`, `URL`, `URLSearchParams`, `Blob`, `File`, `FormData`, `AbortController`, `AbortSignal` | brand checks y acceso a datos internos |
+| Node / host | `Buffer`, `Timeout`, `Module` | representación de datos del host |
+| Iteradores | `Iterator`, `StringIterator`, `ForInIterator` | estado interno de iteración |
+| Maquinaria | `PromiseReaction`, `PromiseAggregateReaction`, `PromiseResolver`, `Accessor`, `BuiltinMethod`, `Proxy` | slots de runtime (accessors, proxies, jobs) |
+| Solo tests | `MyType`, `Stats`, `internal` | fixtures unitarios |
+
+Regla de mantenimiento: un tag nuevo solo puede añadirse como internal slot;
+si aparece una rama `if (tag == …) { método … }`, debe migrarse a la cadena de
+prototipos.
 
 ## Archivos de referencia
 

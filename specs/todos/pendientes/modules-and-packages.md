@@ -4,9 +4,9 @@
 🟡 PARCIAL (2026-12-02) — loader relativo/absoluto con caché, ciclos,
 re-exports, `import()`, `import.meta` y top-level await; `package.json`
 `main`/`exports` con subpaths, wildcards, condiciones `import`/`require`/`node`/
-`default` y scoped packages funcionan tanto en ESM como en CommonJS. Falta
-`types`/`browser` y otras condiciones menos comunes, JSON modules y resultados
-estables de Test262 `language/module-code`.
+`default` y scoped packages funcionan tanto en ESM como en CommonJS; también
+JSON modules con import attributes. Falta `types`/`browser` y otras condiciones
+menos comunes, y resultados estables de Test262 `language/module-code`.
 
 ## Problema
 
@@ -28,6 +28,11 @@ reconoce extensiones `.ts`; lo que falta es interpretar `package.json`
   wildcards, condiciones `import`/`require`/`node`/`default`) y scoped packages.
 - Tests: `tests/modules/package-exports` (ESM: exports, subpath, wildcard,
   main legacy, scoped) y `tests/modules/package-exports-cjs` (require).
+- JSON modules ESM (`import data from "./data.json" with { type: "json" }` y
+  `await import("./data.json", { with: { type: "json" } })`): el namespace
+  expone el valor parseado como `default`; los import attributes se aceptan y
+  consumen en el parser. Fixture `tests/modules/json-module`. `require()` de
+  JSON ya estaba soportado.
 
 ## Objetivo
 
@@ -88,8 +93,8 @@ ModuleRecord {
 - `import "./missing.js"` produce un error capturable con ruta. ✅
 - Test262 `language/module-code` seleccionados pasan. 🟡 (runner ya no los
   marca SKIP; faltan resultados estables).
-- Pendiente: condiciones adicionales (`types`, `browser`), JSON modules y
-  `exports` con patrones más complejos.
+- Pendiente: condiciones adicionales (`types`, `browser`) y `exports` con
+  patrones más complejos.
 
 ## Dependencias
 

@@ -25,9 +25,11 @@ no-ASCII).
 - `src/types/runtime.zig` y `src/builtins/regex/`: `source` escapado,
   `.`/clases/literales unicode por code point y `String.prototype.split` con
   capturas y casos de cadena vacía.
+- `src/evaluator.zig`: coerción a string de `null`/`undefined` (y holes como
+  `undefined`) en `+` y `+=`; antes caían en `[object]`.
 - Tests: `tests/compat/{strict-mode,strict-assign,asi,eval-scope,with-sem,
-  regexp-unicode-edges,regexp-split}.{js,lou}` y casos unitarios en
-  `src/lexer.zig`/`src/parser.zig`.
+  regexp-unicode-edges,regexp-split,string-coercion-null}.{js,lou}` y casos
+  unitarios en `src/lexer.zig`/`src/parser.zig`.
 
 ## Problema
 

@@ -1,7 +1,7 @@
 # Object model, prototypes and Function
 
 ## status
-🟡 PARCIAL (2026-12-02) — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target`, `Symbol` y `arguments` listos; los métodos genéricos de typed arrays/ArrayBuffer/DataView ahora son first-class y `Object.setPrototypeOf` funciona sobre arrays/funciones. Falta sustituir el despacho `@@type` restante por métodos en prototypes.
+🟡 PARCIAL (2026-12-02) — prototipos observables, descriptores, `instanceof` de usuario, `Function`, `new.target`, `Symbol` y `arguments` listos; los métodos genéricos de typed arrays/ArrayBuffer/DataView ahora son first-class y `Object.setPrototypeOf` funciona sobre arrays/funciones. Las instancias de `Set`, `Map`, `WeakMap`, `WeakSet`, `Date`, `Error`/subtipos, `Promise`, wrappers y typed arrays ya tienen su prototype real; los primitivos resuelven a su wrapper prototype y la matriz de aceptación pasa en `tests/compat/builtin-prototype-links`. `class X extends Array` funciona: `super()` adopta los internals del builtin y los métodos respetan `Symbol.species` (fixture `array-subclass`). El fallback genérico de despacho por `@@type` ya fue eliminado de los paths de method call; los tags restantes son slots internos de representación.
 
 ## Problema
 
