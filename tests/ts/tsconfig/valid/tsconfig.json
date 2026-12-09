@@ -1,0 +1,11 @@
+{
+  // Project config: JSONC with comments and trailing commas.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "strict": true,
+    "noEmit": true,
+    /* block comment */
+    "skipLibCheck": true,
+  },
+}

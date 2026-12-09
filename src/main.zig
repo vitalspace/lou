@@ -22,6 +22,7 @@ const typedarrayMod = @import("builtins/typedarray.zig");
 const setMod = @import("builtins/set/set.zig");
 const mapMod = @import("builtins/map/map.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
+const TsConfig = @import("tsconfig.zig");
 
 const use_vm = true;
 
@@ -145,19 +146,45 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    const filePath = args_it.next() orelse {
-        std.debug.print("Usage: lou run <filename>\n", .{});
-        return;
-    };
+    var tsconfig_path: ?[]const u8 = null;
+    var no_tsconfig = false;
+    var filePath: ?[]const u8 = null;
 
     var argv = try std.ArrayList([]const u8).initCapacity(allocator, 4);
     defer argv.deinit(allocator);
     try argv.append(allocator, "lou");
-    try argv.append(allocator, filePath);
-    while (args_it.next()) |arg| try argv.append(allocator, arg);
+    while (args_it.next()) |arg| {
+        if (filePath == null and std.mem.eql(u8, arg, "--tsconfig")) {
+            tsconfig_path = args_it.next() orelse {
+                std.debug.print("Usage: lou run [--tsconfig <path>] [--no-tsconfig] <filename>\n", .{});
+                return;
+            };
+            continue;
+        }
+        if (filePath == null and std.mem.eql(u8, arg, "--no-tsconfig")) {
+            no_tsconfig = true;
+            continue;
+        }
+        try argv.append(allocator, arg);
+        if (filePath == null) filePath = arg;
+    }
+    const entry_path = filePath orelse {
+        std.debug.print("Usage: lou run <filename>\n", .{});
+        return;
+    };
+    // .tsx/.jsx are rejected explicitly (no JSX parser in Lou).
+    if (std.mem.endsWith(u8, entry_path, ".tsx") or std.mem.endsWith(u8, entry_path, ".jsx")) {
+        std.debug.print("{s}: error: JSX syntax is not supported by Lou; remove JSX or rename the file to .ts without JSX\n", .{entry_path});
+        std.process.exit(1);
+    }
 
-    const content = try openFile(filePath, allocator, io);
+    const content = try openFile(entry_path, allocator, io);
     defer allocator.free(content);
+
+    // --- tsconfig.json (discovery + warnings; invalid config aborts) ---
+    var ts_cfg = TsConfig.load(allocator, io, entry_path, tsconfig_path, no_tsconfig) catch std.process.exit(1);
+    defer ts_cfg.deinit();
+    for (ts_cfg.warnings) |w| std.debug.print("{s}\n", .{w});
 
     var lexer = Lexer.initWithAllocator(content, allocator);
     var parser = try Parser.init(&lexer, allocator);
@@ -169,21 +196,22 @@ pub fn main(init: std.process.Init) !void {
     //   .lou, .ts → run type checking pass
     //   .js       → skip type checking (plain JavaScript interop)
     //   other     → skip type checking
-    const ext = if (std.mem.lastIndexOfScalar(u8, filePath, '.')) |dot_idx| filePath[dot_idx..] else "";
-    const should_typecheck = std.mem.eql(u8, ext, ".lou") or std.mem.eql(u8, ext, ".ts");
+    const ext = if (std.mem.lastIndexOfScalar(u8, entry_path, '.')) |dot_idx| entry_path[dot_idx..] else "";
+    const should_typecheck = std.mem.eql(u8, ext, ".lou") or std.mem.eql(u8, ext, ".ts") or
+        (std.mem.eql(u8, ext, ".js") and ts_cfg.check_js);
 
     if (should_typecheck) {
-        var type_checker = TypeChecker.init(allocator, filePath);
+        var type_checker = TypeChecker.init(allocator, entry_path);
         defer type_checker.deinit();
         type_checker.check(program);
         if (type_checker.has_errors) {
-            std.debug.print("Type checking failed for: {s}\n", .{filePath});
+            std.debug.print("Type checking failed for: {s}\n", .{entry_path});
             std.process.exit(1);
         }
     }
 
     var env_ = try Environment.initWithIo(allocator, null, io);
-    env_.source_name = filePath;
+    env_.source_name = entry_path;
     env_.ansi_disabled =
         if (init.environ_map.get("NO_COLOR")) |value| value.len > 0
         else if (init.environ_map.get("TERM")) |term| std.mem.eql(u8, term, "dumb")
@@ -339,7 +367,7 @@ pub fn main(init: std.process.Init) !void {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = std.Io.Dir.cwd().realPath(io, &cwd_buf) catch 1;
     const cwd = if (cwd_len > 0) cwd_buf[0..cwd_len] else ".";
-    const module_abs = try std.fs.path.resolve(allocator, &.{ cwd, filePath });
+    const module_abs = try std.fs.path.resolve(allocator, &.{ cwd, entry_path });
     try env_.owned_strings.append(allocator, module_abs);
     env_.module_path = module_abs;
     env_.module_dir = std.fs.path.dirname(module_abs) orelse ".";
@@ -394,7 +422,7 @@ pub fn main(init: std.process.Init) !void {
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });
     try platform.installGlobals(&env_, argv.items, init.environ_map);
-    if (!std.mem.endsWith(u8, filePath, ".mjs")) {
+    if (!std.mem.endsWith(u8, entry_path, ".mjs")) {
         try env_.set("__filename", .{ .string = module_abs });
         try env_.set("__dirname", .{ .string = env_.module_dir.? });
     }
