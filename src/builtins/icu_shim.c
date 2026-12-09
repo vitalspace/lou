@@ -823,6 +823,37 @@ char *lou_icu_best_pattern(const char *locale, const char *skeleton, int32_t *ou
     return uchar_to_utf8(pattern, pat_len, out_len, &ec);
 }
 
+// Default fraction digits for a currency code ("USD" -> 2, "JPY" -> 0).
+int32_t lou_icu_currency_fraction_digits(const char *code) {
+    if (code == NULL) return 2;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t len = 0;
+    UChar buf[16];
+    u_strFromUTF8(buf, 16, &len, code, -1, &ec);
+    if (U_FAILURE(ec)) return 2;
+    int32_t digits = ucurr_getDefaultFractionDigits(buf, &ec);
+    if (U_FAILURE(ec) || digits < 0) return 2;
+    return digits;
+}
+
+// Plural currency name ("US dollar" / "US dollars") as malloc'd UTF-8.
+char *lou_icu_currency_plural_name(const char *code, const char *locale,
+                                   const char *plural_count,
+                                   int32_t *out_len, int32_t *status) {
+    if (code == NULL || plural_count == NULL || out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    int32_t code_len = 0;
+    UChar code16[16];
+    u_strFromUTF8(code16, 16, &code_len, code, -1, &ec);
+    if (U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    UBool choice = 0;
+    int32_t len = 0;
+    const UChar *name = ucurr_getPluralName(code16, locale == NULL ? "" : locale, &choice, plural_count, &len, &ec);
+    if (U_FAILURE(ec) || name == NULL || len <= 0) { *status = (int32_t)ec; return NULL; }
+    *status = (int32_t)U_ZERO_ERROR;
+    return uchar_to_utf8(name, len, out_len, &ec);
+}
+
 // Hour cycle implied by a locale's short time pattern:
 // 0 = h11 ('K'), 1 = h12 ('h'), 2 = h23 ('H'), 3 = h24 ('k'), -1 = unknown.
 int32_t lou_icu_date_hour_cycle(const char *locale) {

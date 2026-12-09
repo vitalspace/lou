@@ -105,26 +105,588 @@ pub fn formatNumberLocale(allocator: std.mem.Allocator, n: f64, locale: []const 
     return try std.fmt.allocPrint(allocator, "{s}{c}{d:0>2}", .{ buf[0..buf_idx], sep.decimal, frac_val });
 }
 
-/// `Intl.prototype.NumberFormat(locale)` — called as method on Intl object, or via `new`.
-/// Returns a `NumberFormat` js_object tagged with `@@type="NumberFormat"`.
+fn intOptionProp(opts: Types.Value, key: []const u8) ?f64 {
+    if (opts != .js_object) return null;
+    const v = opts.js_object.properties.get(key) orelse return null;
+    return toF64(v);
+}
+
+/// Validate an integer-valued option in [min, max]; truncates via
+/// ToIntegerOrInfinity semantics of the stored number. Returns null
+/// (after setting a RangeError) when out of range.
+fn checkedIntOption(env: *Types.Environment, opts: Types.Value, key: []const u8, min: i64, max: i64) ?i64 {
+    const raw = intOptionProp(opts, key) orelse return null;
+    if (std.math.isNan(raw)) return null;
+    const n: i64 = if (std.math.isInf(raw)) (if (raw > 0) max + 1 else min - 1) else @intFromFloat(@trunc(raw));
+    if (n < min or n > max) {
+        _ = failWith(env, "RangeError", "NumberFormat option out of range");
+        return -1;
+    }
+    return n;
+}
+
+/// `Intl.prototype.NumberFormat(locale, options)` — called as method
+/// on Intl object, or via `new`. Returns a `NumberFormat` js_object
+/// tagged with `@@type="NumberFormat"` carrying its resolved options.
 pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
+    const method = isMethodCall(args);
+    const loc_idx: usize = if (method) 1 else 0;
+    const opts_idx: usize = if (method) 2 else 1;
+    var locale: []const u8 = "en-US";
+    if (loc_idx < args.len and args[loc_idx] != .void) {
+        locale = resolveLocale(env, args[loc_idx]) orelse return failWith(env, "RangeError", "Invalid language tag");
+    }
+    const obj = localeObject(env, "NumberFormat", locale) orelse return .{ .value = .{ .void = {} } };
+    const opts: Types.Value = if (opts_idx < args.len) args[opts_idx] else .{ .void = {} };
+    const has_opts = opts != .void;
+
+    var style: []const u8 = "decimal";
+    if (has_opts) {
+        style = enumOpt(opts, "style", &.{ "decimal", "currency", "percent", "unit" }, "decimal") orelse return failWith(env, "RangeError", "Invalid style option");
+    }
+    putOwnedString(env, obj, "style", style);
+
+    var currency_digits: i64 = 2;
+    if (has_opts and std.mem.eql(u8, style, "currency")) {
+        const cur = optionsString(opts, "currency") orelse return failWith(env, "TypeError", "currency option is required for currency style");
+        if (!(cur.len == 3 and allAlpha(cur))) return failWith(env, "RangeError", "Invalid currency code");
+        var up_buf: [3]u8 = undefined;
+        for (cur, 0..) |c, i| up_buf[i] = std.ascii.toUpper(c);
+        const owned = env.allocator.dupe(u8, up_buf[0..3]) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, owned) catch {};
+        obj.properties.put("currency", .{ .string = owned }) catch {};
+        currency_digits = icu.currencyFractionDigits(env.allocator, owned);
+        const cdisplay = enumOpt(opts, "currencyDisplay", &.{ "symbol", "narrowSymbol", "code", "name" }, "symbol") orelse return failWith(env, "RangeError", "Invalid currencyDisplay option");
+        putOwnedString(env, obj, "currencyDisplay", cdisplay);
+        const csign = enumOpt(opts, "currencySign", &.{ "standard", "accounting" }, "standard") orelse return failWith(env, "RangeError", "Invalid currencySign option");
+        putOwnedString(env, obj, "currencySign", csign);
+    }
+    if (has_opts and std.mem.eql(u8, style, "unit")) {
+        const unit = optionsString(opts, "unit") orelse return failWith(env, "TypeError", "unit option is required for unit style");
+        if (!isOneOf(&supported.UNIT_VALUES, unit)) return failWith(env, "RangeError", "Invalid unit");
+        putOwnedString(env, obj, "unit", unit);
+        const udisplay = enumOpt(opts, "unitDisplay", &.{ "short", "narrow", "long" }, "short") orelse return failWith(env, "RangeError", "Invalid unitDisplay option");
+        putOwnedString(env, obj, "unitDisplay", udisplay);
+    }
+
+    var notation: []const u8 = "standard";
+    if (has_opts) {
+        notation = enumOpt(opts, "notation", &.{ "standard", "scientific", "engineering", "compact" }, "standard") orelse return failWith(env, "RangeError", "Invalid notation option");
+        if (std.mem.eql(u8, notation, "compact")) {
+            const cdisp = enumOpt(opts, "compactDisplay", &.{ "short", "long" }, "short") orelse return failWith(env, "RangeError", "Invalid compactDisplay option");
+            putOwnedString(env, obj, "compactDisplay", cdisp);
+        }
+        if (optionsString(opts, "numberingSystem")) |ns| {
+            if (!isOneOf(&supported.NUMBERING_SYSTEM_VALUES, ns)) return failWith(env, "RangeError", "Invalid numbering system");
+            putOwnedString(env, obj, "numberingSystem", ns);
+        }
+    }
+    if (propString(obj, "numberingSystem") == null) {
+        obj.properties.put("numberingSystem", .{ .string = "latn" }) catch {};
+    }
+
+    // Fraction/integer digits with ECMA defaults per style.
+    const opt_min_int = if (has_opts) checkedIntOption(env, opts, "minimumIntegerDigits", 1, 21) else null;
+    if (env.throw_hit) return .{ .value = .{ .void = {} } };
+    const opt_min_frac = if (has_opts) checkedIntOption(env, opts, "minimumFractionDigits", 0, 20) else null;
+    if (env.throw_hit) return .{ .value = .{ .void = {} } };
+    const opt_max_frac = if (has_opts) checkedIntOption(env, opts, "maximumFractionDigits", 0, 20) else null;
+    if (env.throw_hit) return .{ .value = .{ .void = {} } };
+    // Compact notation without fraction options uses significant-digit
+    // defaults (ECMA-402): mnfd/mxfd resolve to 0 and the ICU compact
+    // pattern decides the rendering.
+    const compact_default_frac = std.mem.eql(u8, notation, "compact") and opt_min_frac == null and opt_max_frac == null;
+    const default_min_frac: i64 = if (std.mem.eql(u8, style, "currency")) currency_digits else 0;
+    const mnfd: i64 = if (compact_default_frac) 0 else opt_min_frac orelse default_min_frac;
+    var mxfd: i64 = undefined;
+    if (compact_default_frac) {
+        mxfd = 0;
+    } else if (opt_max_frac) |m| {
+        mxfd = m;
+    } else if (std.mem.eql(u8, style, "currency")) {
+        mxfd = @max(mnfd, currency_digits);
+    } else if (std.mem.eql(u8, style, "percent")) {
+        mxfd = mnfd;
+    } else {
+        mxfd = @max(mnfd, 3);
+    }
+    if (mxfd < mnfd) mxfd = mnfd;
+    obj.properties.put("minimumIntegerDigits", .{ .integer = opt_min_int orelse 1 }) catch {};
+    obj.properties.put("minimumFractionDigits", .{ .integer = mnfd }) catch {};
+    obj.properties.put("maximumFractionDigits", .{ .integer = mxfd }) catch {};
+    if (compact_default_frac) {
+        obj.properties.put("@@compactDefaultFrac", .{ .boolean = true }) catch {};
+        obj.properties.put("minimumSignificantDigits", .{ .integer = 1 }) catch {};
+        obj.properties.put("maximumSignificantDigits", .{ .integer = 2 }) catch {};
+    }
+    if (has_opts) {
+        if (checkedIntOption(env, opts, "minimumSignificantDigits", 1, 21)) |v| {
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+            obj.properties.put("minimumSignificantDigits", .{ .integer = v }) catch {};
+        }
+        if (checkedIntOption(env, opts, "maximumSignificantDigits", 1, 21)) |v| {
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+            obj.properties.put("maximumSignificantDigits", .{ .integer = v }) catch {};
+        }
+        const mn_sig = numberPropInt(obj, "minimumSignificantDigits", 0);
+        const mx_sig = numberPropInt(obj, "maximumSignificantDigits", 0);
+        if (mn_sig > 0 and mx_sig > 0 and mx_sig < mn_sig) {
+            obj.properties.put("maximumSignificantDigits", .{ .integer = mn_sig }) catch {};
+        }
+    }
+
+    // useGrouping: false stays boolean in resolvedOptions (Node), true -> "always".
+    var grouping: []const u8 = "auto";
+    var grouping_bool_false = false;
+    var grouping_present = false;
+    if (has_opts and opts == .js_object) {
+        if (opts.js_object.properties.get("useGrouping")) |ug| {
+            grouping_present = true;
+            switch (ug) {
+                .boolean => |b| {
+                    if (b) {
+                        grouping = "always";
+                    } else {
+                        grouping_bool_false = true;
+                    }
+                },
+                .string => |s| {
+                    if (!isOneOf(&.{ "always", "auto", "min2", "thousands" }, s)) return failWith(env, "RangeError", "Invalid useGrouping option");
+                    grouping = s;
+                },
+                else => {},
+            }
+        }
+    }
+    if (!grouping_present and std.mem.eql(u8, notation, "compact")) grouping = "min2";
+    if (grouping_bool_false) {
+        obj.properties.put("useGrouping", .{ .boolean = false }) catch {};
+    } else {
+        putOwnedString(env, obj, "useGrouping", grouping);
+    }
+
+    putOwnedString(env, obj, "notation", notation);
+    var sign_display: []const u8 = "auto";
+    var rounding_mode: []const u8 = "halfExpand";
+    var rounding_priority: []const u8 = "auto";
+    var trailing: []const u8 = "auto";
+    var rounding_increment: i64 = 1;
+    if (has_opts) {
+        sign_display = enumOpt(opts, "signDisplay", &.{ "auto", "never", "always", "exceptZero", "accounting", "accountingExceptZero" }, "auto") orelse return failWith(env, "RangeError", "Invalid signDisplay option");
+        rounding_mode = enumOpt(opts, "roundingMode", &.{ "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven" }, "halfExpand") orelse return failWith(env, "RangeError", "Invalid roundingMode option");
+        rounding_priority = enumOpt(opts, "roundingPriority", &.{ "auto", "morePrecision", "lessPrecision" }, "auto") orelse return failWith(env, "RangeError", "Invalid roundingPriority option");
+        trailing = enumOpt(opts, "trailingZeroDisplay", &.{ "auto", "stripIfInteger" }, "auto") orelse return failWith(env, "RangeError", "Invalid trailingZeroDisplay option");
+        if (checkedIntOption(env, opts, "roundingIncrement", 1, 500)) |ri| {
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+            rounding_increment = ri;
+            const pow10: f64 = std.math.pow(f64, 10.0, @floatFromInt(mxfd));
+            if (@mod(pow10, @as(f64, @floatFromInt(ri))) != 0) return failWith(env, "RangeError", "roundingIncrement must divide 10^maximumFractionDigits");
+        }
+        if (env.throw_hit) return .{ .value = .{ .void = {} } };
+    }
+    putOwnedString(env, obj, "signDisplay", sign_display);
+    obj.properties.put("roundingIncrement", .{ .integer = rounding_increment }) catch {};
+    putOwnedString(env, obj, "roundingMode", rounding_mode);
+    if (std.mem.eql(u8, notation, "compact") and !(has_opts and optionsString(opts, "roundingPriority") != null)) {
+        rounding_priority = "morePrecision";
+    }
+    putOwnedString(env, obj, "roundingPriority", rounding_priority);
+    putOwnedString(env, obj, "trailingZeroDisplay", trailing);
+    return .{ .value = .{ .js_object = obj } };
+}
+
+fn numberPropInt(this: *Types.ObjectValue, key: []const u8, default: i64) i64 {
+    const v = this.properties.get(key) orelse return default;
+    return switch (v) {
+        .integer => |i| i,
+        else => default,
+    };
+}
+
+fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 {
+    var sk = std.ArrayList(u8).initCapacity(env.allocator, 64) catch return error.OutOfMemory;
+    errdefer sk.deinit(env.allocator);
+    const appendTok = struct {
+        fn f(list: *std.ArrayList(u8), allocator: std.mem.Allocator, tok: []const u8) !void {
+            if (list.items.len > 0) try list.append(allocator, ' ');
+            try list.appendSlice(allocator, tok);
+        }
+    }.f;
+    const style = propString(this, "style") orelse "decimal";
+    const notation = propString(this, "notation") orelse "standard";
+    if (std.mem.eql(u8, notation, "scientific")) {
+        try appendTok(&sk, env.allocator, "scientific");
+    } else if (std.mem.eql(u8, notation, "engineering")) {
+        try appendTok(&sk, env.allocator, "engineering");
+    } else if (std.mem.eql(u8, notation, "compact")) {
+        const cdisp = propString(this, "compactDisplay") orelse "short";
+        try appendTok(&sk, env.allocator, if (std.mem.eql(u8, cdisp, "long")) "compact-long" else "compact-short");
+    }
+    if (std.mem.eql(u8, style, "currency")) {
+        const cur = propString(this, "currency") orelse "USD";
+        const tok = try std.fmt.allocPrint(env.allocator, "currency/{s}", .{cur});
+        defer env.allocator.free(tok);
+        try appendTok(&sk, env.allocator, tok);
+        const csign = propString(this, "currencySign") orelse "standard";
+        if (std.mem.eql(u8, csign, "accounting")) try appendTok(&sk, env.allocator, "sign-accounting");
+    } else if (std.mem.eql(u8, style, "percent")) {
+        try appendTok(&sk, env.allocator, "percent");
+    } else if (std.mem.eql(u8, style, "unit")) {
+        const unit = propString(this, "unit") orelse "meter";
+        const tok = try std.fmt.allocPrint(env.allocator, "unit/{s}", .{unit});
+        defer env.allocator.free(tok);
+        try appendTok(&sk, env.allocator, tok);
+        const udisp = propString(this, "unitDisplay") orelse "short";
+        if (std.mem.eql(u8, udisp, "narrow")) {
+            try appendTok(&sk, env.allocator, "unit-width-narrow");
+        } else if (std.mem.eql(u8, udisp, "short")) {
+            try appendTok(&sk, env.allocator, "unit-width-short");
+        }
+    }
+    const min_int = numberPropInt(this, "minimumIntegerDigits", 1);
+    if (min_int > 1) {
+        const zeros = try env.allocator.alloc(u8, @intCast(min_int));
+        defer env.allocator.free(zeros);
+        @memset(zeros, '0');
+        try appendTok(&sk, env.allocator, zeros);
+    }
+    const mnfd = numberPropInt(this, "minimumFractionDigits", 0);
+    const mxfd = numberPropInt(this, "maximumFractionDigits", 3);
+    const compact_default = blk: {
+        const v = this.properties.get("@@compactDefaultFrac") orelse break :blk false;
+        break :blk v == .boolean and v.boolean;
+    };
+    if (compact_default) {
+        // ICU compact patterns decide the fraction rendering.
+    } else if (mxfd == 0) {
+        try appendTok(&sk, env.allocator, ".");
+    } else {
+        try sk.append(env.allocator, ' ');
+        try sk.append(env.allocator, '.');
+        for (0..@intCast(mnfd)) |_| try sk.append(env.allocator, '0');
+        for (0..@intCast(mxfd - mnfd)) |_| try sk.append(env.allocator, '#');
+    }
+    // Grouping.
+    if (this.properties.get("useGrouping")) |ug| {
+        if (ug == .boolean and !ug.boolean) {
+            try appendTok(&sk, env.allocator, "group-off");
+        } else if (ug == .string) {
+            if (std.mem.eql(u8, ug.string, "always") or std.mem.eql(u8, ug.string, "thousands")) {
+                try appendTok(&sk, env.allocator, "group-thousands");
+            } else if (std.mem.eql(u8, ug.string, "min2")) {
+                try appendTok(&sk, env.allocator, "group-min2");
+            } else if (std.mem.eql(u8, ug.string, "auto")) {
+                try appendTok(&sk, env.allocator, "group-auto");
+            }
+        }
+    }
+    const sign_display = propString(this, "signDisplay") orelse "auto";
+    const sign_tok: ?[]const u8 = blk: {
+        if (std.mem.eql(u8, sign_display, "never")) break :blk "sign-never";
+        if (std.mem.eql(u8, sign_display, "always")) break :blk "sign-always";
+        if (std.mem.eql(u8, sign_display, "exceptZero")) break :blk "sign-except-zero";
+        if (std.mem.eql(u8, sign_display, "accounting")) break :blk "sign-accounting";
+        if (std.mem.eql(u8, sign_display, "accountingExceptZero")) break :blk "sign-accounting-except-zero";
+        break :blk null;
+    };
+    if (sign_tok) |tok| try appendTok(&sk, env.allocator, tok);
+    const rmode = propString(this, "roundingMode") orelse "halfExpand";
+    const rmode_tok: []const u8 = blk: {
+        if (std.mem.eql(u8, rmode, "ceil")) break :blk "rounding-mode-ceiling";
+        if (std.mem.eql(u8, rmode, "floor")) break :blk "rounding-mode-floor";
+        if (std.mem.eql(u8, rmode, "expand")) break :blk "rounding-mode-up";
+        if (std.mem.eql(u8, rmode, "trunc")) break :blk "rounding-mode-down";
+        if (std.mem.eql(u8, rmode, "halfCeil")) break :blk "rounding-mode-half-ceiling";
+        if (std.mem.eql(u8, rmode, "halfFloor")) break :blk "rounding-mode-half-floor";
+        if (std.mem.eql(u8, rmode, "halfTrunc")) break :blk "rounding-mode-half-down";
+        if (std.mem.eql(u8, rmode, "halfEven")) break :blk "rounding-mode-half-even";
+        break :blk "rounding-mode-half-up"; // halfExpand (ICU default is half-even)
+    };
+    try appendTok(&sk, env.allocator, rmode_tok);
+    const ns = propString(this, "numberingSystem") orelse "latn";
+    if (!std.mem.eql(u8, ns, "latn")) {
+        const tok = try std.fmt.allocPrint(env.allocator, "numbering-system/{s}", .{ns});
+        defer env.allocator.free(tok);
+        try appendTok(&sk, env.allocator, tok);
+    }
+    return sk.toOwnedSlice(env.allocator);
+}
+
+fn numberPartType(field: i32, value: []const u8) []const u8 {
+    return switch (field) {
+        0 => "integer",
+        1 => "fraction",
+        2 => "decimal",
+        3 => "exponentSeparator",
+        4 => if (std.mem.startsWith(u8, value, "-")) "exponentMinusSign" else "plusSign",
+        5 => "exponentInteger",
+        6 => "group",
+        7 => "currency",
+        8 => "percentSign",
+        10 => if (std.mem.startsWith(u8, value, "+")) "plusSign" else "minusSign",
+        11 => "unit",
+        12 => "compact",
+        else => blk: {
+            if (std.mem.eql(u8, value, "∞") or std.mem.startsWith(u8, value, "Infinity")) break :blk "infinity";
+            if (std.mem.startsWith(u8, value, "NaN")) break :blk "nan";
+            break :blk "literal";
+        },
+    };
+}
+
+const NumberSeg = struct { type_name: []const u8, value: []const u8 };
+
+/// Format with ICU and return the part segments (literals synthesized
+/// from span gaps). Currency display code/name substitution applied.
+fn buildNumberParts(env: *Types.Environment, this: *Types.ObjectValue, value_in: f64) !std.ArrayList(NumberSeg) {
+    const locale = propString(this, "locale") orelse "en-US";
+    const style = propString(this, "style") orelse "decimal";
+    var value = value_in;
+    if (std.mem.eql(u8, style, "percent")) value *= 100;
+    const skeleton = try buildNumberSkeleton(env, this);
+    defer env.allocator.free(skeleton);
+    var res = try icu.formatNumberOnce(env.allocator, locale, skeleton, value);
+    defer res.deinit(env.allocator);
+
+    var segs = std.ArrayList(NumberSeg).empty;
+    errdefer segs.deinit(env.allocator);
+    // ICU yields field spans out of order and overlapping (a whole
+    // integer span plus group-separator sub-spans inside it). Partition
+    // the text at every span boundary (UTF-16 units) and type each
+    // elementary interval by its smallest covering span; uncovered
+    // intervals are literals.
+    var text16_len: i32 = 0;
+    {
+        var i: usize = 0;
+        while (i < res.text.len) {
+            const seq = std.unicode.utf8ByteSequenceLength(res.text[i]) catch 1;
+            text16_len += if (seq == 4) 2 else 1;
+            i += @min(seq, res.text.len - i);
+        }
+    }
+    var bounds = std.ArrayList(i32).empty;
+    defer bounds.deinit(env.allocator);
+    try bounds.append(env.allocator, 0);
+    try bounds.append(env.allocator, text16_len);
+    for (0..res.types.len) |i| {
+        try bounds.append(env.allocator, @max(0, @min(res.starts[i], text16_len)));
+        try bounds.append(env.allocator, @max(0, @min(res.ends[i], text16_len)));
+    }
+    std.mem.sort(i32, bounds.items, {}, std.sort.asc(i32));
+    var prev_bound: i32 = -1;
+    for (bounds.items) |b| {
+        if (b == prev_bound) continue;
+        if (prev_bound >= 0 and b > prev_bound) {
+            const b0 = prev_bound;
+            const b1 = b;
+            var best: ?usize = null;
+            var best_len: i32 = std.math.maxInt(i32);
+            for (0..res.types.len) |i| {
+                if (res.starts[i] <= b0 and res.ends[i] >= b1) {
+                    const span_len = res.ends[i] - res.starts[i];
+                    if (span_len < best_len) {
+                        best_len = span_len;
+                        best = i;
+                    }
+                }
+            }
+            const s8 = utf16ToUtf8Offset(res.text, @intCast(b0));
+            const e8 = utf16ToUtf8Offset(res.text, @intCast(b1));
+            const raw = res.text[s8..e8];
+            const type_name: []const u8 = if (best) |bi| numberPartType(res.types[bi], raw) else "literal";
+            try segs.append(env.allocator, .{ .type_name = type_name, .value = raw });
+        }
+        prev_bound = b;
+    }
+
+    // Merge adjacent same-type segments.
+    var merged = std.ArrayList(NumberSeg).empty;
+    errdefer merged.deinit(env.allocator);
+    for (segs.items) |seg| {
+        if (merged.items.len > 0) {
+            const last = &merged.items[merged.items.len - 1];
+            if (std.mem.eql(u8, last.type_name, seg.type_name)) {
+                const joined = try std.fmt.allocPrint(env.allocator, "{s}{s}", .{ last.value, seg.value });
+                env.owned_strings.append(env.allocator, joined) catch {};
+                last.value = joined;
+                continue;
+            }
+        }
+        try merged.append(env.allocator, seg);
+    }
+    segs.deinit(env.allocator);
+
+    // currencyDisplay code/name: substitute the currency part.
+    if (std.mem.eql(u8, style, "currency")) {
+        const cdisplay = propString(this, "currencyDisplay") orelse "symbol";
+        if (std.mem.eql(u8, cdisplay, "code") or std.mem.eql(u8, cdisplay, "name")) {
+            const code = propString(this, "currency") orelse "USD";
+            var replacement: []const u8 = code;
+            var owned_replacement: ?[]u8 = null;
+            if (std.mem.eql(u8, cdisplay, "name")) {
+                const plural = pluralCategory(locale, value_in);
+                if (icu.currencyPluralName(env.allocator, code, locale, plural)) |nm| {
+                    owned_replacement = nm;
+                    replacement = nm;
+                } else |_| {}
+            }
+            if (owned_replacement) |r| env.owned_strings.append(env.allocator, r) catch {};
+            var out = std.ArrayList(NumberSeg).empty;
+            errdefer out.deinit(env.allocator);
+            var moved_name = false;
+            for (merged.items) |seg| {
+                if (std.mem.eql(u8, seg.type_name, "currency")) {
+                    if (std.mem.eql(u8, cdisplay, "name")) {
+                        // Name goes last: drop here, append after the loop.
+                        moved_name = true;
+                        continue;
+                    }
+                    try out.append(env.allocator, .{ .type_name = "currency", .value = replacement });
+                    continue;
+                }
+                // Drop the separator literal that followed a prefix symbol.
+                if (moved_name and std.mem.eql(u8, seg.type_name, "literal") and out.items.len == 0) continue;
+                try out.append(env.allocator, seg);
+            }
+            if (moved_name) {
+                if (out.items.len > 0) try out.append(env.allocator, .{ .type_name = "literal", .value = " " });
+                try out.append(env.allocator, .{ .type_name = "currency", .value = replacement });
+            } else {
+                // Code prefix needs a separating space before the number.
+                if (out.items.len >= 2 and std.mem.eql(u8, out.items[0].type_name, "currency")) {
+                    const second = out.items[1];
+                    const needs_space = !std.mem.eql(u8, second.type_name, "literal") or
+                        (second.value.len == 0 or (second.value[0] != ' ' and second.value[0] != '\u{00A0}' and second.value[0] != '\u{202F}'));
+                    if (needs_space) {
+                        const tmp = try env.allocator.alloc(NumberSeg, out.items.len + 1);
+                        tmp[0] = out.items[0];
+                        tmp[1] = .{ .type_name = "literal", .value = "\u{00A0}" };
+                        @memcpy(tmp[2..], out.items[1..]);
+                        out.deinit(env.allocator);
+                        var fixed = std.ArrayList(NumberSeg).empty;
+                        try fixed.appendSlice(env.allocator, tmp);
+                        env.allocator.free(tmp);
+                        out = fixed;
+                    }
+                }
+            }
+            merged.deinit(env.allocator);
+            merged = out;
+        }
+    }
+    // Segments may point into the ICU result text (freed above via
+    // defer on return path of the caller-visible copy): re-own every
+    // value into owned_strings so callers can read them safely.
+    for (merged.items) |*seg| {
+        const owned = env.allocator.dupe(u8, seg.value) catch continue;
+        env.owned_strings.append(env.allocator, owned) catch {};
+        seg.value = owned;
+    }
+    return merged;
+}
+
+fn isNumberFormatInstance(obj: *Types.ObjectValue) bool {
+    const tag = propString(obj, "@@type") orelse return false;
+    return std.mem.eql(u8, tag, "NumberFormat");
+}
+
+fn numberFormatValue(arg: Types.Value) f64 {
+    return switch (arg) {
+        .big_int => |b| blk: {
+            const digits = b.toString(std.heap.c_allocator) catch break :blk std.math.nan(f64);
+            defer std.heap.c_allocator.free(digits);
+            break :blk std.fmt.parseFloat(f64, digits) catch std.math.nan(f64);
+        },
+        else => toF64(arg),
+    };
+}
+
+/// `NumberFormat.prototype.format(number)` — ICU formatting by default,
+/// falling back to the simple locale separator formatter.
+pub fn NumberFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat format called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isNumberFormatInstance(this)) return failWith(env, "TypeError", "NumberFormat format called on incompatible receiver");
+    const value = if (args.len >= 2) numberFormatValue(args[1]) else std.math.nan(f64);
+    if (buildNumberParts(env, this, value)) |parts| {
+        var list = parts;
+        defer list.deinit(env.allocator);
+        var buf = std.ArrayList(u8).initCapacity(env.allocator, 32) catch return .{ .value = .{ .void = {} } };
+        defer buf.deinit(env.allocator);
+        for (list.items) |seg| buf.appendSlice(env.allocator, seg.value) catch {};
+        const owned = env.allocator.dupe(u8, buf.items) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, owned) catch {};
+        return .{ .value = .{ .string = owned } };
+    } else |_| {
+        return fallbackNumberFormat(args, env);
+    }
+}
+
+/// `NumberFormat.prototype.formatToParts(number)`.
+pub fn NumberFormatFormatToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat formatToParts called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isNumberFormatInstance(this)) return failWith(env, "TypeError", "NumberFormat formatToParts called on incompatible receiver");
+    const value = if (args.len >= 2) numberFormatValue(args[1]) else std.math.nan(f64);
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (buildNumberParts(env, this, value)) |parts| {
+        var list = parts;
+        defer list.deinit(env.allocator);
+        for (list.items) |seg| makePart(env, arr, seg.type_name, seg.value);
+        return .{ .value = .{ .array = arr } };
+    } else |_| {
+        return .{ .value = .{ .array = arr } };
+    }
+}
+
+/// `NumberFormat.prototype.resolvedOptions()`.
+pub fn NumberFormatResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat resolvedOptions called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isNumberFormatInstance(this)) return failWith(env, "TypeError", "NumberFormat resolvedOptions called on incompatible receiver");
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
-    obj.prototype = env.getBuiltinPrototype("NumberFormat");
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put("@@type", .{ .string = "NumberFormat" }) catch {};
-
-    const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";
-    env.owned_strings.append(env.allocator, locale_owned) catch {};
-    obj.properties.put("locale", .{ .string = locale_owned }) catch {};
+    const style = propString(this, "style") orelse "decimal";
+    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
+    obj.properties.put("numberingSystem", .{ .string = propString(this, "numberingSystem") orelse "latn" }) catch {};
+    obj.properties.put("style", .{ .string = style }) catch {};
+    if (std.mem.eql(u8, style, "currency")) {
+        obj.properties.put("currency", .{ .string = propString(this, "currency") orelse "USD" }) catch {};
+        obj.properties.put("currencyDisplay", .{ .string = propString(this, "currencyDisplay") orelse "symbol" }) catch {};
+        obj.properties.put("currencySign", .{ .string = propString(this, "currencySign") orelse "standard" }) catch {};
+    }
+    if (std.mem.eql(u8, style, "unit")) {
+        obj.properties.put("unit", .{ .string = propString(this, "unit") orelse "meter" }) catch {};
+        obj.properties.put("unitDisplay", .{ .string = propString(this, "unitDisplay") orelse "short" }) catch {};
+    }
+    obj.properties.put("minimumIntegerDigits", .{ .integer = numberPropInt(this, "minimumIntegerDigits", 1) }) catch {};
+    obj.properties.put("minimumFractionDigits", .{ .integer = numberPropInt(this, "minimumFractionDigits", 0) }) catch {};
+    obj.properties.put("maximumFractionDigits", .{ .integer = numberPropInt(this, "maximumFractionDigits", 3) }) catch {};
+    if (this.properties.get("minimumSignificantDigits")) |v| obj.properties.put("minimumSignificantDigits", v) catch {};
+    if (this.properties.get("maximumSignificantDigits")) |v| obj.properties.put("maximumSignificantDigits", v) catch {};
+    if (this.properties.get("useGrouping")) |ug| obj.properties.put("useGrouping", ug) catch {};
+    const notation = propString(this, "notation") orelse "standard";
+    obj.properties.put("notation", .{ .string = notation }) catch {};
+    if (std.mem.eql(u8, notation, "compact")) {
+        obj.properties.put("compactDisplay", .{ .string = propString(this, "compactDisplay") orelse "short" }) catch {};
+    }
+    obj.properties.put("signDisplay", .{ .string = propString(this, "signDisplay") orelse "auto" }) catch {};
+    obj.properties.put("roundingIncrement", .{ .integer = numberPropInt(this, "roundingIncrement", 1) }) catch {};
+    obj.properties.put("roundingMode", .{ .string = propString(this, "roundingMode") orelse "halfExpand" }) catch {};
+    obj.properties.put("roundingPriority", .{ .string = propString(this, "roundingPriority") orelse "auto" }) catch {};
+    obj.properties.put("trailingZeroDisplay", .{ .string = propString(this, "trailingZeroDisplay") orelse "auto" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
-/// `NumberFormat.prototype.format(number)` — formats a number according to locale.
-pub fn NumberFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+/// Minimal locale-separator formatter used when ICU is unavailable.
+fn fallbackNumberFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .void = {} } };
     if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
     const num = if (args.len >= 2) toF64(args[1]) else std.math.nan(f64);
@@ -1734,6 +2296,8 @@ pub const INTL_OBJECT = Types.BuiltinObjectImpl{
 
 pub const NUMBERFORMAT_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "format", .func = NumberFormatFormat },
+    .{ .name = "formatToParts", .func = NumberFormatFormatToParts },
+    .{ .name = "resolvedOptions", .func = NumberFormatResolvedOptions },
 };
 
 pub const NUMBERFORMAT_OBJECT = Types.BuiltinObjectImpl{

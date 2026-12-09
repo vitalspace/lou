@@ -39,6 +39,8 @@ extern fn lou_icu_display_name(code: [*:0]const u8, in_locale: [*:0]const u8, ki
 extern fn lou_icu_maximize_locale(locale: [*:0]const u8, out_len: *i32, status: *i32) ?[*]u8;
 extern fn lou_icu_date_hour_cycle(locale: [*:0]const u8) i32;
 extern fn lou_icu_best_pattern(locale: [*:0]const u8, skeleton: [*:0]const u8, out_len: *i32, status: *i32) ?[*]u8;
+extern fn lou_icu_currency_fraction_digits(code: [*:0]const u8) i32;
+extern fn lou_icu_currency_plural_name(code: [*:0]const u8, locale: [*:0]const u8, plural_count: [*:0]const u8, out_len: *i32, status: *i32) ?[*]u8;
 
 pub const Result = struct {
     text: []u8,
@@ -313,6 +315,45 @@ pub fn formatDateOnce(allocator: std.mem.Allocator, locale: []const u8, timezone
     const handle = try openDate(allocator, locale, timezone, skeleton, date_style, time_style);
     defer closeHandleNow(handle);
     return formatDate(allocator, handle, epoch_ms);
+}
+
+/// Open a number formatter from a skeleton, format one value, close it.
+pub fn formatNumberOnce(allocator: std.mem.Allocator, locale: []const u8, skeleton: []const u8, value: f64) !Result {
+    if (!native_available) return error.IntlUnavailable;
+    const loc = try dupeLocaleId(allocator, locale);
+    defer allocator.free(loc);
+    const sk = try dupeZ(allocator, skeleton);
+    defer allocator.free(sk);
+    var status: i32 = 0;
+    const ptr = lou_icu_number_open(loc.ptr, sk.ptr, &status) orelse return error.IntlFormatError;
+    try checkStatus(status);
+    const handle = Handle{ .ptr = ptr };
+    defer closeHandleNow(handle);
+    return formatNumber(allocator, handle, value);
+}
+
+/// Default fraction digits for a currency code (2 when ICU unavailable).
+pub fn currencyFractionDigits(allocator: std.mem.Allocator, code: []const u8) i32 {
+    if (!native_available) return 2;
+    const c = dupeZ(allocator, code) catch return 2;
+    defer allocator.free(c);
+    return lou_icu_currency_fraction_digits(c.ptr);
+}
+
+/// Pluralized currency name ("US dollar" / "US dollars").
+pub fn currencyPluralName(allocator: std.mem.Allocator, code: []const u8, locale: []const u8, plural_count: []const u8) ![]u8 {
+    if (!native_available) return error.IntlUnavailable;
+    const c = try dupeZ(allocator, code);
+    defer allocator.free(c);
+    const loc = try dupeLocaleId(allocator, locale);
+    defer allocator.free(loc);
+    const pc = try dupeZ(allocator, plural_count);
+    defer allocator.free(pc);
+    var status: i32 = 0;
+    var len: i32 = 0;
+    const raw = lou_icu_currency_plural_name(c.ptr, loc.ptr, pc.ptr, &len, &status) orelse return error.IntlFormatError;
+    try checkStatus(status);
+    return dupeCZ(allocator, raw, len);
 }
 
 /// Best-fit ICU pattern for a skeleton in a locale.
