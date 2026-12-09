@@ -1,7 +1,12 @@
 # Test262: crashes (señal 6) y timeouts
 
 ## status
-🔴 ABIERTO — baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
+🔴 ABIERTO — progreso: crashes de `Array/from` 6→0 (`09e2331`, registro
+temprano + propagación), panics por `@intFromFloat(±Infinity)` y overflow
+de `resolveIndex` corregidos con conversión saturante (copyWithin,
+toSpliced, slice/splice/with/fill/at/flat/includes/indexOf): en la
+re-medición de `built-ins/Array` los crashes bajaron 38→32.
+Baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
 15 s sobre 24.373 tests. Un crash del motor invalida todo el proceso;
 prioridad sobre cualquier FAIL de contenido.
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Matriz subdirectorio→spec: [`../test262-coverage.md`](../test262-coverage.md).

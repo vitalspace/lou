@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-12-09 17:35:41 |
-| Commit | `9a4b709` |
+| Snapshot | 2026-12-09 17:57:59 |
+| Commit | `c1adb7f` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 187 |
 | PASS | 187 |
@@ -39,12 +39,12 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | `node-platform-apis.md` | 🟡 PARCIAL — P0 completo: `process`, `Buffer`, `require` CommonJS, `pa… | — | sin test |
 | `object-model-and-functions.md` | 🟡 PARCIAL (2026-12-02) — prototipos observables, descriptores, `insta… | — | sin test |
 | `runtime-event-loop.md` | ✅ IMPLEMENTADO — `src/event_loop.zig`, timers, microtasks y | — | sin test |
-| `test262-array-builtins.md` | 🟡 PARCIAL — ver baseline. Crashes/timeouts de Array van también en `t… | — | sin test |
+| `test262-array-builtins.md` | 🟡 PARCIAL — progreso: callbacks vía `callFunctionValue` (`09e2331`) y | — | sin test |
 | `test262-async-functions.md` | 🟡 PARCIAL — ver baseline. Reanudación de `await`: `test262-async-gene… | — | sin test |
 | `test262-async-generators.md` | 🟡 PARCIAL — baseline 2026-12-09: `language/expressions/async-generato… | — | sin test |
 | `test262-class-parser.md` | 🟡 PARCIAL — progreso: nombres computados (`ea76021`) +152 PASS en | — | sin test |
 | `test262-computed-property-names.md` | 🟡 PARCIAL — progreso: accessors computados (`ea76021`) + métodos | — | sin test |
-| `test262-crash-robustness.md` | 🔴 ABIERTO — baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de | — | sin test |
+| `test262-crash-robustness.md` | 🔴 ABIERTO — progreso: crashes de `Array/from` 6→0 (`09e2331`, registro | — | sin test |
 | `test262-dynamic-import.md` | 🟡 PARCIAL — progreso: fixtures copiados (`03263df`) 421→434 PASS; | — | sin test |
 | `test262-expression-semantics.md` | 🟡 PARCIAL — baseline 2026-12-09 sobre 24.373 tests (45,8% PASS global… | — | sin test |
 | `test262-generators-yield.md` | 🟡 PARCIAL — ver baseline. Async generators: `test262-async-generators… | — | sin test |
