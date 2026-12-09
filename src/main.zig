@@ -11,6 +11,7 @@ const drainPromiseJobs = @import("evaluator.zig").drainPromiseJobs;
 const runEventLoop = @import("event_loop.zig").runEventLoop;
 const platform = @import("platform.zig");
 const predeclareLexicals = @import("evaluator.zig").predeclareLexicals;
+const disposePendingDisposables = @import("evaluator.zig").disposePendingDisposables;
 const Lexer = @import("lexer.zig").Lexer;
 const Parser = @import("parser.zig").Parser;
 const VM = @import("vm.zig").VM;
@@ -506,6 +507,8 @@ pub fn main(init: std.process.Init) !void {
             _ = try evaluate(stmt, &env_);
         }
     }
+    disposePendingDisposables(&env_);
+    if (env_.throw_hit) return error.Thrown;
     if (env_.module_cache.getPtr(entry_key)) |entry| {
         var export_it = env_.exports.iterator();
         while (export_it.next()) |item| {

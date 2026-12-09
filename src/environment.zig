@@ -38,6 +38,16 @@ pub const TraceFrame = struct {
     line: u32,
 };
 
+/// A value registered by a `using` declaration on an environment's
+/// disposable stack; disposed (reverse order) when the owning block exits.
+/// `method` is the resolved dispose/asyncDispose callable, or null to
+/// delegate to the generic cleanup helper at disposal time.
+pub const DisposableEntry = struct {
+    value: ast.Value,
+    method: ?ast.Value = null,
+    is_async: bool = false,
+};
+
 pub const EventTimer = struct {
     id: u64,
     due_ms: f64,
@@ -124,6 +134,8 @@ pub const Environment = struct {
     event_now_ms: f64 = 0,
     /// Root-only: `process.nextTick` queue, drained before microtasks.
     next_tick_jobs: std.ArrayList(ast.Value),
+    /// Per-block `using` registrations, disposed in reverse at block exit.
+    disposables: std.ArrayList(DisposableEntry) = .empty,
     /// Set by `process.exit(code)`; the host exits with this status.
     exit_code: ?u8 = null,
     /// Root-only: true while a timer callback is running, so timers it
@@ -1139,6 +1151,7 @@ pub const Environment = struct {
         }
         self.event_timers.deinit(self.allocator);
         self.next_tick_jobs.deinit(self.allocator);
+        self.disposables.deinit(self.allocator);
         self.trace_frames.deinit(self.allocator);
 
         for (self.module_contents.items) |c| {

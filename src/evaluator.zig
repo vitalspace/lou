@@ -23,6 +23,7 @@ const typedArrayMod = @import("./builtins/typedarray.zig");
 const iteratorMod = @import("./builtins/iterator.zig");
 const jsonMod = @import("./builtins/json/parse.zig");
 const eventEmitterMod = @import("./builtins/events.zig");
+const cleanupMod = @import("./builtins/disposable/cleanup.zig");
 const streamMod = @import("./builtins/stream.zig");
 const httpMod = @import("./builtins/http.zig");
 const CjsRecord = env_mod.CjsRecord;
@@ -859,7 +860,7 @@ pub fn resolveModuleSpecifier(env: *Environment, specifier: []const u8) ![]u8 {
         return error.ModuleNotFound;
     }
     if (std.mem.startsWith(u8, specifier, "./" ) or std.mem.startsWith(u8, specifier, "../")) {
-        const base = env.module_dir orelse ".";
+        const base = moduleDirOf(env) orelse ".";
         const joined = try std.fs.path.resolve(allocator, &.{ base, specifier });
         defer allocator.free(joined);
         if (try tryResolvedModuleFile(env, joined)) |resolved| return resolved;
@@ -878,6 +879,17 @@ fn buildModuleNamespace(env: *Environment, exports: *const std.StringHashMap(ast
     try obj.properties.put("@@toStringTag", .{ .string = "Module" });
     obj.extensible = false;
     return .{ .js_object = obj };
+}
+
+/// Nearest enclosing module directory, walking the scope chain (child
+/// block/function envs leave `module_dir` null).
+pub fn moduleDirOf(env: *Environment) ?[]const u8 {
+    var cur: ?*Environment = env;
+    while (cur) |e| {
+        if (e.module_dir) |d| return d;
+        cur = e.outer;
+    }
+    return null;
 }
 
 pub fn loadModule(env: *Environment, specifier: []const u8) anyerror![]const u8 {
@@ -3659,7 +3671,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             var has_block_scope = false;
             if (b.is_scope) {
                 for (b.statements) |stmt| {
-                    if (stmt.* == .LetDeclaration or stmt.* == .ConstantDeclaration) {
+                    if (stmt.* == .LetDeclaration or stmt.* == .ConstantDeclaration or stmt.* == .UsingDeclaration) {
                         has_block_scope = true;
                         break;
                     }
@@ -3692,27 +3704,47 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             predeclareLexicals(&block_env, b.statements);
 
             var result: ast.Value = .{ .float = 0.0 };
-            for (b.statements) |stmt| {
+            var block_err: ?anyerror = null;
+            stmt_loop: for (b.statements) |stmt| {
                 if (stmt.* == .ReturnStatement) {
                     const ret_stmt = stmt.ReturnStatement;
                     block_env.return_hit = true;
                     env.return_hit = true;
                     if (ret_stmt.value) |val| {
-                        if (try tryPrepareTailCall(val, &block_env)) return .{ .void = {} };
-                        return try evaluate(val, &block_env);
+                        if (block_env.disposables.items.len == 0 and (try tryPrepareTailCall(val, &block_env))) return .{ .void = {} };
+                        result = evaluate(val, &block_env) catch |err| {
+                            block_err = err;
+                            break :stmt_loop;
+                        };
                     } else {
-                        return .{ .void = {} };
+                        result = .{ .void = {} };
                     }
+                    break;
                 }
 
                 result = evaluate(stmt, &block_env) catch |err| {
-                    if (block_env.throw_hit) {
-                        env.throw_hit = true;
-                        env.throw_value = block_env.throw_value;
-                    }
-                    return err;
+                    block_err = err;
+                    break :stmt_loop;
                 };
                 if (block_env.return_hit or block_env.break_hit or block_env.continue_hit) break;
+            }
+            if (block_err) |err| {
+                // Dispose with errors suppressed; the primary error wins.
+                disposeEnvDisposables(&block_env, true);
+                if (block_env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = block_env.throw_value;
+                }
+                return err;
+            }
+            disposeEnvDisposables(&block_env, false);
+            if (block_env.throw_hit) {
+                env.throw_hit = true;
+                env.throw_value = block_env.throw_value;
+                env.return_hit = false;
+                env.break_hit = false;
+                env.continue_hit = false;
+                return error.Thrown;
             }
             return result;
         },
@@ -5473,8 +5505,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
         },
         .UsingDeclaration => |v| {
-            if (v.value) |val_expr| {
-                _ = try evaluate(val_expr, env);
+            const val: ast.Value = if (v.value) |val_expr| try evaluate(val_expr, env) else .{ .void = {} };
+            try env.setLet(v.name, val);
+            if (val != .void and val != .null) {
+                const method = try findDisposeMethod(env, val, v.is_async);
+                if (val == .js_object and method == null) {
+                    _ = throwError(env, "TypeError", .{ .string = "Object is not disposable" });
+                    return error.Thrown;
+                }
+                try env.disposables.append(env.allocator, .{ .value = val, .method = method, .is_async = v.is_async });
             }
             return .{ .void = {} };
         },
@@ -5557,11 +5596,33 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .js_object = obj };
         },
         .DynamicImportExpression => |dynamic| {
-            const cache_key = loadModule(env, dynamic.module_path) catch {
-                const base = env.module_dir orelse ".";
-                const absolute_owned = std.fs.path.resolve(env.allocator, &.{ base, dynamic.module_path }) catch null;
+            const module_path: []const u8 = if (dynamic.specifier_expr) |se| blk: {
+                // GetValue abrupt completion propagates synchronously
+                // (spec step 3 `? GetValue`); only ToString abrupt
+                // completion becomes a rejected promise (step 6).
+                const spec_val = try evaluate(se, env);
+                if (coercion.toStringValue(env.allocator, spec_val)) |owned| {
+                    env.owned_strings.append(env.allocator, owned) catch {
+                        env.allocator.free(owned);
+                    };
+                    break :blk owned;
+                }
+                break :blk ocKeyString(spec_val, env) catch {
+                    const err_val: ast.Value = if (env.throw_hit) blk2: {
+                        defer {
+                            env.throw_hit = false;
+                            env.throw_value = .{ .void = {} };
+                        }
+                        break :blk2 env.throw_value;
+                    } else .{ .string = "Error" };
+                    return promiseMod.createRejected(env, err_val);
+                };
+            } else dynamic.module_path;
+            const cache_key = loadModule(env, module_path) catch {
+                const base = moduleDirOf(env) orelse ".";
+                const absolute_owned = std.fs.path.resolve(env.allocator, &.{ base, module_path }) catch null;
                 defer if (absolute_owned) |absolute| env.allocator.free(absolute);
-                const absolute = absolute_owned orelse dynamic.module_path;
+                const absolute = absolute_owned orelse module_path;
                 const importer = env.module_path orelse "<entry>";
                 const message = try std.fmt.allocPrint(env.allocator, "Cannot find module '{s}' imported from {s}", .{ absolute, importer });
                 defer env.allocator.free(message);
@@ -9679,11 +9740,94 @@ fn evaluateGeneratorThrowSync(gen: *GeneratorObject, caller_env: *Environment, a
 
 /// `eval(code)` — parses and evaluates `code` as Lou source in the current
 /// environment. Throws SyntaxError on parse failure.
+fn findDisposeMethod(env: *Environment, val: ast.Value, is_async: bool) anyerror!?ast.Value {
+    if (val != .js_object) return null;
+    const keys: []const []const u8 = if (is_async) &.{ "@@asyncDispose", "@@dispose" } else &.{"@@dispose"};
+    var cur: ?*ast.ObjectValue = val.js_object;
+    while (cur) |o| {
+        for (keys) |k| {
+            if (o.properties.get(k)) |p| {
+                if (isAccessorValue(p)) {
+                    if (accessorPart(p, "get")) |getter| {
+                        return try callFunctionValue(getter, &[_]ast.Value{}, env, val);
+                    }
+                    return null;
+                }
+                return p;
+            }
+        }
+        cur = o.prototype;
+    }
+    return null;
+}
+
+fn disposeOneEntry(env: *Environment, entry: env_mod.DisposableEntry) ?ast.Value {
+    if (entry.method) |m| {
+        env.throw_hit = false;
+        env.throw_value = .{ .void = {} };
+        const res = callFunctionValue(m, &[_]ast.Value{}, env, entry.value) catch {
+            if (env.throw_hit) {
+                const e = env.throw_value;
+                env.throw_hit = false;
+                env.throw_value = .{ .void = {} };
+                return e;
+            }
+            return .{ .string = "Error" };
+        };
+        if (env.throw_hit) {
+            const e = env.throw_value;
+            env.throw_hit = false;
+            env.throw_value = .{ .void = {} };
+            return e;
+        }
+        if (entry.is_async) {
+            _ = awaitValue(env, res) catch {
+                if (env.throw_hit) {
+                    const e = env.throw_value;
+                    env.throw_hit = false;
+                    env.throw_value = .{ .void = {} };
+                    return e;
+                }
+            };
+            if (env.throw_hit) {
+                const e = env.throw_value;
+                env.throw_hit = false;
+                env.throw_value = .{ .void = {} };
+                return e;
+            }
+        }
+        return null;
+    }
+    cleanupMod.disposeValue(env, entry.value);
+    return null;
+}
+
+fn disposeEnvDisposables(env: *Environment, suppress_errors: bool) void {
+    var first_err: ?ast.Value = null;
+    while (env.disposables.pop()) |entry| {
+        if (disposeOneEntry(env, entry)) |e| {
+            if (first_err == null) first_err = e;
+        }
+    }
+    if (!suppress_errors) {
+        if (first_err) |fv| {
+            env.throw_hit = true;
+            env.throw_value = fv;
+        }
+    }
+}
+
+/// Dispose values registered by top-level `using` declarations on `env`.
+pub fn disposePendingDisposables(env: *Environment) void {
+    disposeEnvDisposables(env, false);
+}
+
 pub fn predeclareLexicals(env: *Environment, statements: []*ast.Node) void {
     for (statements) |stmt| {
         switch (stmt.*) {
             .LetDeclaration => |v| env.declareLexical(v.name) catch {},
             .ConstantDeclaration => |c| env.declareLexical(c.name) catch {},
+            .UsingDeclaration => |v| env.declareLexical(v.name) catch {},
             else => {},
         }
     }

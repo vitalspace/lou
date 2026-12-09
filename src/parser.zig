@@ -186,7 +186,12 @@ pub const Parser = struct {
                     break :stmt try this.parseCommaExpression();
                 },
                 .Class => break :stmt try this.parseClass(true),
-                .Import => break :stmt try this.parseImportStatement(),
+                .Import => {
+                    if (this.peek_token.type == .LParen) {
+                        break :stmt try this.parseCommaExpression();
+                    }
+                    break :stmt try this.parseImportStatement();
+                },
                 .Export => break :stmt try this.parseExportStatement(),
                 .Semicolon => {
                     this.nextToken(); // consume ';'
@@ -266,6 +271,13 @@ pub const Parser = struct {
                     } else {
                         break :stmt try this.parseCommaExpression();
                     }
+                },
+                .Using => break :stmt try this.parseUsingDeclaration(false),
+                .Await => {
+                    if (this.peek_token.type == .Using) {
+                        break :stmt try this.parseUsingDeclaration(true);
+                    }
+                    break :stmt try this.parseCommaExpression();
                 },
                 .LBrace => break :stmt try this.parseBlockStatement(),
                 .LBracket => {
@@ -1127,6 +1139,32 @@ pub const Parser = struct {
         return this.parseDeclarationList(.Var);
     }
 
+    fn parseUsingDeclaration(this: *Parser, is_async: bool) !*ast.Node {
+        if (is_async) this.nextToken(); // consume 'await'
+        this.nextToken(); // consume 'using'
+        if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
+        const name = this.current_token.literal;
+        this.nextToken(); // consume identifier
+        var type_annotation: ?[]const u8 = null;
+        var type_line: usize = 0;
+        if (this.current_token.type == .Colon) {
+            type_line = this.current_token.line;
+            type_annotation = try this.parseTypeAnnotation();
+        }
+        if (this.current_token.type != .Assign) return error.ExpectedAssign;
+        this.nextToken(); // consume '='
+        const value = try this.parseExpression();
+        const node = try this.allocator.create(ast.Node);
+        node.* = .{ .UsingDeclaration = .{
+            .name = name,
+            .value = value,
+            .type_annotation = type_annotation,
+            .type_line = type_line,
+            .is_async = is_async,
+        } };
+        return node;
+    }
+
     fn parseLetDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'let'
         return this.parseDeclarationList(.Let);
@@ -1660,9 +1698,14 @@ pub const Parser = struct {
                     base = node;
                 } else if (this.current_token.type == .LParen) {
                     this.nextToken(); // consume '('
-                    if (this.current_token.type != .String) return error.ExpectedString;
-                    const module_path = this.current_token.literal;
-                    this.nextToken(); // consume string
+                    var module_path: []const u8 = "";
+                    var specifier_expr: ?*ast.Node = null;
+                    if (this.current_token.type == .String) {
+                        module_path = this.current_token.literal;
+                        this.nextToken(); // consume string
+                    } else {
+                        specifier_expr = try this.parseExpression();
+                    }
                     // Optional import options/attributes: import(specifier, options).
                     if (this.current_token.type == .Comma) {
                         this.nextToken(); // consume ','
@@ -1671,7 +1714,7 @@ pub const Parser = struct {
                     if (this.current_token.type != .RParen) return error.ExpectedRParen;
                     this.nextToken(); // consume ')'
                     const node = try this.allocator.create(ast.Node);
-                    node.* = .{ .DynamicImportExpression = .{ .module_path = module_path } };
+                    node.* = .{ .DynamicImportExpression = .{ .module_path = module_path, .specifier_expr = specifier_expr } };
                     base = node;
                 } else {
                     return error.UnexpectedToken;
@@ -2959,8 +3002,10 @@ pub const Parser = struct {
                 init_stmt = try this.parseCommaExpression();
             }
         }
+        // Error paths below leak the partial init/condition/increment
+        // trees instead of freeing them: destructuring desugaring shares
+        // temp nodes between bindings, so freeAst would double-free.
         if (this.current_token.type != .Semicolon) {
-            if (init_stmt) |init_node| ast.freeAst(this.allocator, init_node);
             return error.ExpectedSemicolon;
         }
         this.nextToken(); // consume ';'
@@ -2971,8 +3016,6 @@ pub const Parser = struct {
             condition = try this.parseCommaExpression();
         }
         if (this.current_token.type != .Semicolon) {
-            if (init_stmt) |init_node| ast.freeAst(this.allocator, init_node);
-            if (condition) |cond_node| ast.freeAst(this.allocator, cond_node);
             return error.ExpectedSemicolon;
         }
         this.nextToken(); // consume ';'
@@ -2983,9 +3026,6 @@ pub const Parser = struct {
             increment = try this.parseCommaExpression();
         }
         if (this.current_token.type != .RParen) {
-            if (init_stmt) |init_node| ast.freeAst(this.allocator, init_node);
-            if (condition) |cond_node| ast.freeAst(this.allocator, cond_node);
-            if (increment) |inc_node| ast.freeAst(this.allocator, inc_node);
             return error.ExpectedRParen;
         }
         this.nextToken(); // consume ')'

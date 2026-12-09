@@ -269,6 +269,26 @@ pub const Compiler = struct {
             .ConstantDeclaration, .VariableDeclaration, .LetDeclaration => self.decl(n),
             .BlockStatement => {
                 const stmts = n.BlockStatement.statements;
+                for (stmts) |s| {
+                    if (s.* == .UsingDeclaration) {
+                        // Deferring to the evaluator loses VM control flow
+                        // (return/throw/break) in the block; only defer when
+                        // none of those exits appear as direct children.
+                        var has_control_exit = false;
+                        for (stmts) |inner| {
+                            if (inner.* == .ReturnStatement or inner.* == .ThrowStatement or inner.* == .BreakStatement or inner.* == .ContinueStatement) {
+                                has_control_exit = true;
+                                break;
+                            }
+                        }
+                        if (!has_control_exit) {
+                            self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
+                            self.c.op(.pop);
+                            return;
+                        }
+                        break;
+                    }
+                }
                 if (!n.BlockStatement.is_scope) {
                     for (stmts) |s| self.stmt(s);
                     return;
@@ -460,6 +480,10 @@ pub const Compiler = struct {
                 self.c.op(.pop);
             },
             .GeneratorDeclaration => self.genDecl(n),
+            .UsingDeclaration => {
+                self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
+                self.c.op(.pop);
+            },
             .ImportStatement => {
                 _ = evaluate(n, self.env) catch {};
             },

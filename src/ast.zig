@@ -216,6 +216,7 @@ pub const Node = union(NodeType) {
         value: ?*Node,
         type_annotation: ?[]const u8 = null,
         type_line: usize = 0,
+        is_async: bool = false,
     },
     BlockStatement: struct {
         statements: []*Node,
@@ -421,6 +422,7 @@ pub const Node = union(NodeType) {
     ImportMetaExpression: struct {},
     DynamicImportExpression: struct {
         module_path: []const u8,
+        specifier_expr: ?*Node = null,
     },
     ClassDeclaration: struct {
         name: []const u8,
@@ -1388,7 +1390,9 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
             freeAst(allocator, sc.consequent);
         },
         .ImportMetaExpression => {},
-        .DynamicImportExpression => {},
+        .DynamicImportExpression => |di| {
+            if (di.specifier_expr) |se| freeAst(allocator, se);
+        },
         .ClassDeclaration => |c| {
             if (c.superclass) |s| freeAst(allocator, s);
             for (c.methods) |m| {
