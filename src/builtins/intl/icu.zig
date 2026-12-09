@@ -37,6 +37,8 @@ extern fn lou_icu_list_format(handle: ?*anyopaque, items: [*]const [*:0]const u8
 extern fn lou_icu_list_format_parts(handle: ?*anyopaque, items: [*]const [*:0]const u8, lens: [*]const i32, count: i32, status: *i32) ?*CResult;
 extern fn lou_icu_display_name(code: [*:0]const u8, in_locale: [*:0]const u8, kind: i32, out_len: *i32, status: *i32) ?[*]u8;
 extern fn lou_icu_maximize_locale(locale: [*:0]const u8, out_len: *i32, status: *i32) ?[*]u8;
+extern fn lou_icu_date_hour_cycle(locale: [*:0]const u8) i32;
+extern fn lou_icu_best_pattern(locale: [*:0]const u8, skeleton: [*:0]const u8, out_len: *i32, status: *i32) ?[*]u8;
 
 pub const Result = struct {
     text: []u8,
@@ -68,6 +70,15 @@ fn dupeZ(allocator: std.mem.Allocator, bytes: []const u8) ![:0]u8 {
     return out;
 }
 
+/// Dupe a BCP47 tag as an ICU locale ID (`en-US` -> `en_US`): the ICU
+/// C API locale parameters expect underscore IDs (hyphenated tags fall
+/// back to the root locale).
+fn dupeLocaleId(allocator: std.mem.Allocator, locale: []const u8) ![:0]u8 {
+    const out = try allocator.allocSentinel(u8, locale.len, 0);
+    for (locale, 0..) |c, i| out[i] = if (c == '-') '_' else c;
+    return out;
+}
+
 pub fn registerHandle(env: *Types.Environment, handle: Handle) !void {
     const root = env.root();
     try root.intl_handles.append(root.allocator, .{ .ptr = handle.ptr, .close = closeHandle });
@@ -84,7 +95,7 @@ pub fn openNumber(
     skeleton: []const u8,
 ) !Handle {
     if (!native_available) return error.IntlUnavailable;
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     const sk = try dupeZ(allocator, skeleton);
     defer allocator.free(sk);
@@ -103,7 +114,7 @@ pub fn openDate(
     time_style: i32,
 ) !Handle {
     if (!native_available) return error.IntlUnavailable;
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     const tz = try dupeZ(allocator, timezone);
     defer allocator.free(tz);
@@ -165,7 +176,7 @@ fn dupeCZ(allocator: std.mem.Allocator, raw: ?[*]u8, len: i32) ![]u8 {
 /// style: 0 long, 1 short, 2 narrow.
 pub fn openRelative(allocator: std.mem.Allocator, locale: []const u8, style: i32) !Handle {
     if (!native_available) return error.IntlUnavailable;
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     var status: i32 = 0;
     const ptr = lou_icu_relative_open(loc.ptr, style, &status) orelse return error.IntlFormatError;
@@ -186,7 +197,7 @@ pub fn formatRelative(allocator: std.mem.Allocator, handle: Handle, value: f64, 
 /// type: 0 conjunction, 1 disjunction, 2 unit. width: 0 wide, 1 short, 2 narrow.
 pub fn openList(allocator: std.mem.Allocator, locale: []const u8, type_: i32, width: i32) !Handle {
     if (!native_available) return error.IntlUnavailable;
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     var status: i32 = 0;
     const ptr = lou_icu_list_open(loc.ptr, type_, width, &status) orelse return error.IntlFormatError;
@@ -288,13 +299,42 @@ pub fn displayName(allocator: std.mem.Allocator, code: []const u8, in_locale: []
 
 pub fn maximizeLocale(allocator: std.mem.Allocator, locale: []const u8) ![]u8 {
     if (!native_available) return allocator.dupe(u8, locale);
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     var status: i32 = 0;
     var len: i32 = 0;
     const raw = lou_icu_maximize_locale(loc.ptr, &len, &status) orelse return error.IntlFormatError;
     try checkStatus(status);
     return dupeCZ(allocator, raw, len);
+}
+
+/// Open a date formatter, format one instant, and close it.
+pub fn formatDateOnce(allocator: std.mem.Allocator, locale: []const u8, timezone: []const u8, skeleton: ?[]const u8, date_style: i32, time_style: i32, epoch_ms: f64) !Result {
+    const handle = try openDate(allocator, locale, timezone, skeleton, date_style, time_style);
+    defer closeHandleNow(handle);
+    return formatDate(allocator, handle, epoch_ms);
+}
+
+/// Best-fit ICU pattern for a skeleton in a locale.
+pub fn bestPattern(allocator: std.mem.Allocator, locale: []const u8, skeleton: []const u8) ![]u8 {
+    if (!native_available) return error.IntlUnavailable;
+    const loc = try dupeLocaleId(allocator, locale);
+    defer allocator.free(loc);
+    const sk = try dupeZ(allocator, skeleton);
+    defer allocator.free(sk);
+    var status: i32 = 0;
+    var len: i32 = 0;
+    const raw = lou_icu_best_pattern(loc.ptr, sk.ptr, &len, &status) orelse return error.IntlFormatError;
+    try checkStatus(status);
+    return dupeCZ(allocator, raw, len);
+}
+
+/// Hour cycle for a locale: 0=h11, 1=h12, 2=h23, 3=h24, -1=unknown.
+pub fn dateHourCycle(allocator: std.mem.Allocator, locale: []const u8) i32 {
+    if (!native_available) return -1;
+    const loc = dupeLocaleId(allocator, locale) catch return -1;
+    defer allocator.free(loc);
+    return lou_icu_date_hour_cycle(loc.ptr);
 }
 
 pub fn timezoneOffsetMinutes(timezone: []const u8, epoch_ms: f64) !i32 {
@@ -344,7 +384,7 @@ pub fn canonicalizeLocale(allocator: std.mem.Allocator, locale: []const u8) ![]u
         for (locale, 0..) |ch, i| out[i] = if (ch == '_') '-' else std.ascii.toLower(ch);
         return out;
     }
-    const loc = try dupeZ(allocator, locale);
+    const loc = try dupeLocaleId(allocator, locale);
     defer allocator.free(loc);
     var status: i32 = 0;
     var len: i32 = 0;

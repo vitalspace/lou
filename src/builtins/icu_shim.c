@@ -322,8 +322,9 @@ lou_icu_formatter *lou_icu_date_open(const char *locale, const char *timezone,
     UDateFormat *df = NULL;
     const char *loc = locale == NULL ? "" : locale;
     if (date_style >= 0 || time_style >= 0) {
-        df = udat_open((UDateFormatStyle)(date_style >= 0 ? date_style : UDAT_NONE),
-                       (UDateFormatStyle)(time_style >= 0 ? time_style : UDAT_NONE),
+        // udat_open takes (timeStyle, dateStyle, ...) — mind the order.
+        df = udat_open((UDateFormatStyle)(time_style >= 0 ? time_style : UDAT_NONE),
+                       (UDateFormatStyle)(date_style >= 0 ? date_style : UDAT_NONE),
                        loc, tz, tz_len, NULL, 0, &ec);
     } else {
         int32_t sk_len = 0;
@@ -348,7 +349,12 @@ lou_icu_formatter *lou_icu_date_open(const char *locale, const char *timezone,
         if (U_FAILURE(ec)) {
             free(pattern); free(tz); *status = (int32_t)ec; return NULL;
         }
-        df = udat_open(UDAT_NONE, UDAT_NONE, loc, tz, tz_len, pattern, pat_len, &ec);
+        // udat_open ignores the pattern argument unless a style is
+        // UDAT_NONE (and even then not reliably); apply it explicitly.
+        df = udat_open(UDAT_MEDIUM, UDAT_MEDIUM, loc, tz, tz_len, NULL, 0, &ec);
+        if (df != NULL && U_SUCCESS(ec)) {
+            udat_applyPattern(df, 0, pattern, pat_len);
+        }
         free(pattern);
     }
     free(tz);
@@ -789,4 +795,57 @@ char *lou_icu_maximize_locale(const char *locale, int32_t *out_len, int32_t *sta
     *status = (int32_t)U_ZERO_ERROR;
     *out_len = needed;
     return copy_bytes((const uint8_t *)buf, needed);
+}
+
+// Best-fit pattern for a skeleton in a locale, as malloc'd UTF-8.
+char *lou_icu_best_pattern(const char *locale, const char *skeleton, int32_t *out_len, int32_t *status) {
+    if (skeleton == NULL || out_len == NULL || status == NULL) return NULL;
+    UErrorCode ec = U_ZERO_ERROR;
+    UDateTimePatternGenerator *pg = udatpg_open(locale == NULL ? "" : locale, &ec);
+    if (pg == NULL || U_FAILURE(ec)) { *status = (int32_t)ec; return NULL; }
+    int32_t sk_len = 0;
+    UChar *sk = utf8_to_uchar(skeleton, -1, &sk_len, &ec);
+    if (sk == NULL) { udatpg_close(pg); *status = (int32_t)ec; return NULL; }
+    int32_t pat_len = udatpg_getBestPattern(pg, sk, sk_len, NULL, 0, &ec);
+    if (ec != U_BUFFER_OVERFLOW_ERROR && U_FAILURE(ec)) {
+        udatpg_close(pg); free(sk); *status = (int32_t)ec; return NULL;
+    }
+    ec = U_ZERO_ERROR;
+    UChar *pattern = (UChar *)malloc(((size_t)pat_len + 1) * sizeof(UChar));
+    if (pattern == NULL) {
+        udatpg_close(pg); free(sk); *status = (int32_t)U_MEMORY_ALLOCATION_ERROR; return NULL;
+    }
+    udatpg_getBestPattern(pg, sk, sk_len, pattern, pat_len + 1, &ec);
+    udatpg_close(pg);
+    free(sk);
+    if (U_FAILURE(ec)) { free(pattern); *status = (int32_t)ec; return NULL; }
+    *status = (int32_t)U_ZERO_ERROR;
+    return uchar_to_utf8(pattern, pat_len, out_len, &ec);
+}
+
+// Hour cycle implied by a locale's short time pattern:
+// 0 = h11 ('K'), 1 = h12 ('h'), 2 = h23 ('H'), 3 = h24 ('k'), -1 = unknown.
+int32_t lou_icu_date_hour_cycle(const char *locale) {
+    UErrorCode ec = U_ZERO_ERROR;
+    UDateFormat *df = udat_open(UDAT_SHORT, UDAT_NONE, locale == NULL ? "" : locale, NULL, -1, NULL, 0, &ec);
+    if (df == NULL || U_FAILURE(ec)) return -1;
+    UChar buf[256];
+    int32_t len = udat_toPattern(df, 0, buf, 256, &ec);
+    udat_close(df);
+    if (U_FAILURE(ec) || len <= 0) return -1;
+    if (len > 256) len = 256;
+    int in_quote = 0;
+    for (int32_t i = 0; i < len; i++) {
+        UChar c = buf[i];
+        if (c == '\'') {
+            in_quote = !in_quote;
+            continue;
+        }
+        if (in_quote != 0) continue;
+        if (c == 'K') return 0;
+        if (c == 'h') return 1;
+        if (c == 'H') return 2;
+        if (c == 'k') return 3;
+    }
+    return -1;
 }

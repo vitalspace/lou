@@ -140,29 +140,434 @@ pub fn NumberFormatFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
     return .{ .value = .{ .string = formatted } };
 }
 
-/// `Intl.prototype.DateTimeFormat(locale)` — called as method on Intl object, or via `new`.
-/// Returns a `DateTimeFormat` js_object tagged with `@@type="DateTimeFormat"`.
+fn isValidTimeZone(tz: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(tz, "UTC")) return true;
+    for (supported.TIME_ZONE_VALUES) |z| {
+        if (std.mem.eql(u8, z, tz)) return true;
+    }
+    // Numeric offset zones such as "+05:30" / "-04:00".
+    if (tz.len >= 6 and (tz[0] == '+' or tz[0] == '-')) {
+        const hh = tz[1..3];
+        if (tz[3] != ':') return false;
+        const mm = tz[4..6];
+        if (!allDigits(hh) or !allDigits(mm)) return false;
+        if (tz.len == 6) return true;
+        return tz.len == 9 and tz[6] == ':' and allDigits(tz[7..9]);
+    }
+    return false;
+}
+
+fn isOneOf(values: []const []const u8, v: []const u8) bool {
+    for (values) |x| {
+        if (std.mem.eql(u8, x, v)) return true;
+    }
+    return false;
+}
+
+fn defaultTimeZone(env: *Types.Environment) []const u8 {
+    const root = env.root();
+    if (root.default_time_zone) |tz| return tz;
+    const tz = icu.defaultTimezone(env.allocator) catch "UTC";
+    root.default_time_zone = tz;
+    env.owned_strings.append(env.allocator, tz) catch {};
+    return tz;
+}
+
+/// `Intl.prototype.DateTimeFormat(locale, options)` — called as method
+/// on Intl object, or via `new`. Returns a `DateTimeFormat` js_object
+/// tagged with `@@type="DateTimeFormat"` carrying its resolved options.
 pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
+    const method = isMethodCall(args);
+    const loc_idx: usize = if (method) 1 else 0;
+    const opts_idx: usize = if (method) 2 else 1;
+    var locale: []const u8 = "en-US";
+    if (loc_idx < args.len and args[loc_idx] != .void) {
+        locale = resolveLocale(env, args[loc_idx]) orelse return failWith(env, "RangeError", "Invalid language tag");
+    }
+    const obj = localeObject(env, "DateTimeFormat", locale) orelse return .{ .value = .{ .void = {} } };
+
+    var time_zone: []const u8 = defaultTimeZone(env);
+    var calendar: []const u8 = "gregory";
+    var numbering: []const u8 = "latn";
+    var date_style: ?[]const u8 = null;
+    var time_style: ?[]const u8 = null;
+    var has_components = false;
+
+    if (opts_idx < args.len and args[opts_idx] != .void) {
+        const opts = args[opts_idx];
+        if (optionsString(opts, "timeZone")) |tz| {
+            if (!isValidTimeZone(tz)) return failWith(env, "RangeError", "Invalid time zone");
+            if (std.ascii.eqlIgnoreCase(tz, "UTC")) {
+                time_zone = "UTC";
+            } else {
+                const owned = env.allocator.dupe(u8, tz) catch return .{ .value = .{ .void = {} } };
+                env.owned_strings.append(env.allocator, owned) catch {};
+                time_zone = owned;
+            }
+        }
+        if (optionsString(opts, "calendar")) |cal| {
+            if (!isOneOf(&supported.CALENDAR_VALUES, cal)) return failWith(env, "RangeError", "Invalid calendar");
+            calendar = cal;
+        }
+        if (optionsString(opts, "numberingSystem")) |ns| {
+            if (!isOneOf(&supported.NUMBERING_SYSTEM_VALUES, ns)) return failWith(env, "RangeError", "Invalid numbering system");
+            numbering = ns;
+        }
+        if (optionsString(opts, "dateStyle")) |ds| {
+            if (!isOneOf(&.{ "full", "long", "medium", "short" }, ds)) return failWith(env, "RangeError", "Invalid dateStyle");
+            date_style = ds;
+        }
+        if (optionsString(opts, "timeStyle")) |ts| {
+            if (!isOneOf(&.{ "full", "long", "medium", "short" }, ts)) return failWith(env, "RangeError", "Invalid timeStyle");
+            time_style = ts;
+        }
+        const Comp = struct { key: []const u8, allowed: []const []const u8 };
+        const comps = [_]Comp{
+            .{ .key = "year", .allowed = &.{ "numeric", "2-digit" } },
+            .{ .key = "month", .allowed = &.{ "numeric", "2-digit", "long", "short", "narrow" } },
+            .{ .key = "day", .allowed = &.{ "numeric", "2-digit" } },
+            .{ .key = "weekday", .allowed = &.{ "long", "short", "narrow" } },
+            .{ .key = "era", .allowed = &.{ "long", "short", "narrow" } },
+            .{ .key = "hour", .allowed = &.{ "numeric", "2-digit" } },
+            .{ .key = "minute", .allowed = &.{ "numeric", "2-digit" } },
+            .{ .key = "second", .allowed = &.{ "numeric", "2-digit" } },
+            .{ .key = "timeZoneName", .allowed = &.{ "long", "short", "longOffset", "shortOffset", "longGeneric", "shortGeneric" } },
+            .{ .key = "dayPeriod", .allowed = &.{ "narrow", "short", "long" } },
+        };
+        for (comps) |comp| {
+            if (optionsString(opts, comp.key)) |v| {
+                if (!isOneOf(comp.allowed, v)) return failWith(env, "RangeError", "Invalid date/time option");
+                putOwnedString(env, obj, comp.key, v);
+                has_components = true;
+            }
+        }
+        if (opts == .js_object) {
+            if (opts.js_object.properties.get("fractionalSecondDigits")) |fd| {
+                const n = toF64(fd);
+                if (std.math.isNan(n) or @trunc(n) != n or n < 1 or n > 3) return failWith(env, "RangeError", "Invalid fractionalSecondDigits");
+                obj.properties.put("fractionalSecondDigits", .{ .integer = @intFromFloat(n) }) catch {};
+                has_components = true;
+            }
+            if (opts.js_object.properties.get("hour12")) |h12| {
+                const truthy = switch (h12) {
+                    .boolean => |b| b,
+                    .void, .null => false,
+                    .integer => |i| i != 0,
+                    .float => |f| f != 0.0 and !std.math.isNan(f),
+                    .string => |s| s.len > 0,
+                    else => true,
+                };
+                obj.properties.put("hour12", .{ .boolean = truthy }) catch {};
+            }
+        }
+        if (optionsString(opts, "hourCycle")) |hc| {
+            if (!isOneOf(&.{ "h11", "h12", "h23", "h24" }, hc)) return failWith(env, "RangeError", "Invalid hourCycle");
+            putOwnedString(env, obj, "hourCycle", hc);
+        }
+        if ((date_style != null or time_style != null) and has_components) {
+            return failWith(env, "TypeError", "dateStyle and timeStyle cannot be used together with component options");
+        }
+    }
+
+    putOwnedString(env, obj, "timeZone", time_zone);
+    putOwnedString(env, obj, "calendar", calendar);
+    putOwnedString(env, obj, "numberingSystem", numbering);
+    if (date_style) |ds| putOwnedString(env, obj, "dateStyle", ds);
+    if (time_style) |ts| putOwnedString(env, obj, "timeStyle", ts);
+    return .{ .value = .{ .js_object = obj } };
+}
+
+fn styleCode(style: []const u8) i32 {
+    if (std.mem.eql(u8, style, "full")) return 0;
+    if (std.mem.eql(u8, style, "long")) return 1;
+    if (std.mem.eql(u8, style, "medium")) return 2;
+    return 3; // short
+}
+
+fn resolvedHourCycle(env: *Types.Environment, this: *Types.ObjectValue) []const u8 {
+    if (propString(this, "hourCycle")) |hc| return hc;
+    if (this.properties.get("hour12")) |h12| {
+        if (h12 == .boolean) return if (h12.boolean) "h12" else "h23";
+    }
+    const locale = propString(this, "locale") orelse "en-US";
+    return switch (icu.dateHourCycle(env.allocator, locale)) {
+        0 => "h11",
+        1 => "h12",
+        3 => "h24",
+        else => "h23",
+    };
+}
+
+fn buildDateSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 {
+    var sk = std.ArrayList(u8).initCapacity(env.allocator, 32) catch return error.OutOfMemory;
+    errdefer sk.deinit(env.allocator);
+    const appendRep = struct {
+        fn f(list: *std.ArrayList(u8), allocator: std.mem.Allocator, ch: u8, n: usize) !void {
+            for (0..n) |_| try list.append(allocator, ch);
+        }
+    }.f;
+    if (propString(this, "era")) |v| {
+        const n: usize = if (std.mem.eql(u8, v, "long")) 4 else if (std.mem.eql(u8, v, "short")) 3 else 1;
+        try appendRep(&sk, env.allocator, 'G', n);
+    }
+    if (propString(this, "year")) |v| try appendRep(&sk, env.allocator, 'y', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "month")) |v| {
+        const n: usize = if (std.mem.eql(u8, v, "long")) 4 else if (std.mem.eql(u8, v, "short")) 3 else if (std.mem.eql(u8, v, "narrow")) 5 else if (std.mem.eql(u8, v, "2-digit")) 2 else 1;
+        try appendRep(&sk, env.allocator, 'M', n);
+    }
+    if (propString(this, "day")) |v| try appendRep(&sk, env.allocator, 'd', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "weekday")) |v| try appendRep(&sk, env.allocator, 'e', if (std.mem.eql(u8, v, "short")) 3 else 4);
+    if (propString(this, "hour")) |v| {
+        const cycle = resolvedHourCycle(env, this);
+        const ch: u8 = if (std.mem.eql(u8, cycle, "h11")) 'K' else if (std.mem.eql(u8, cycle, "h12")) 'h' else if (std.mem.eql(u8, cycle, "h24")) 'k' else 'H';
+        try appendRep(&sk, env.allocator, ch, if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    }
+    if (propString(this, "minute")) |v| try appendRep(&sk, env.allocator, 'm', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "second")) |v| try appendRep(&sk, env.allocator, 's', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (this.properties.get("fractionalSecondDigits")) |fd| {
+        if (fd == .integer) try appendRep(&sk, env.allocator, 'S', @intCast(fd.integer));
+    }
+    if (propString(this, "dayPeriod")) |v| {
+        const n: usize = if (std.mem.eql(u8, v, "long")) 5 else if (std.mem.eql(u8, v, "short")) 3 else 1;
+        try appendRep(&sk, env.allocator, 'a', n);
+    }
+    if (propString(this, "timeZoneName")) |v| {
+        const pat: []const u8 = if (std.mem.eql(u8, v, "long")) "zzzz" else if (std.mem.eql(u8, v, "short")) "z" else if (std.mem.eql(u8, v, "longOffset")) "OOOO" else if (std.mem.eql(u8, v, "shortOffset")) "O" else if (std.mem.eql(u8, v, "longGeneric")) "vvvv" else "v";
+        try sk.appendSlice(env.allocator, pat);
+    }
+    if (sk.items.len == 0) try sk.appendSlice(env.allocator, "yMd");
+    return sk.toOwnedSlice(env.allocator);
+}
+
+fn dateFormatEpochMs(args: []Types.Value, env: *Types.Environment) f64 {
+    if (args.len < 2 or args[1] == .void) {
+        const Constructor = @import("../date/constructor.zig");
+        return @floatFromInt(Constructor.currentTimeMs());
+    }
+    _ = env;
+    return switch (args[1]) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        .js_object => |o| blk: {
+            if (o.properties.get("timestamp_ms")) |tsv| {
+                break :blk switch (tsv) {
+                    .float => |f| f,
+                    .integer => |i| @floatFromInt(i),
+                    else => std.math.nan(f64),
+                };
+            }
+            break :blk std.math.nan(f64);
+        },
+        else => std.math.nan(f64),
+    };
+}
+
+fn formatDateViaIcu(env: *Types.Environment, this: *Types.ObjectValue, epoch_ms: f64) !icu.Result {
+    const locale = propString(this, "locale") orelse "en-US";
+    const time_zone = propString(this, "timeZone") orelse "UTC";
+    if (propString(this, "dateStyle") != null or propString(this, "timeStyle") != null) {
+        const ds: i32 = if (propString(this, "dateStyle")) |s| styleCode(s) else -1;
+        const ts: i32 = if (propString(this, "timeStyle")) |s| styleCode(s) else -1;
+        return icu.formatDateOnce(env.allocator, locale, time_zone, null, ds, ts, epoch_ms);
+    }
+    const skeleton = try buildDateSkeleton(env, this);
+    defer env.allocator.free(skeleton);
+    return icu.formatDateOnce(env.allocator, locale, time_zone, skeleton, -1, -1, epoch_ms);
+}
+
+/// Replace U+202F before AM/PM markers with a regular space
+/// (V8 format() behavior; byte length shrinks by 2 per occurrence).
+fn normalizeAmPmSpace(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    var out = std.ArrayList(u8).initCapacity(allocator, text.len) catch return error.OutOfMemory;
+    errdefer out.deinit(allocator);
+    var i: usize = 0;
+    while (i < text.len) {
+        if (i + 3 < text.len and text[i] == 0xE2 and text[i + 1] == 0x80 and text[i + 2] == 0xAF and
+            (text[i + 3] == 'A' or text[i + 3] == 'P'))
+        {
+            try out.append(allocator, ' ');
+            i += 3;
+        } else {
+            try out.append(allocator, text[i]);
+            i += 1;
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+fn isDateTimeFormatInstance(obj: *Types.ObjectValue) bool {
+    const tag = propString(obj, "@@type") orelse return false;
+    return std.mem.eql(u8, tag, "DateTimeFormat");
+}
+
+/// `DateTimeFormat.prototype.format(date)` — formats a Date (or epoch ms,
+/// or the current time) with ICU. Falls back to a minimal M/D/YYYY
+/// rendering when ICU is unavailable.
+pub fn DateTimeFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat format called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isDateTimeFormatInstance(this)) return failWith(env, "TypeError", "DateTimeFormat format called on incompatible receiver");
+    const ts = dateFormatEpochMs(args, env);
+    if (std.math.isNan(ts)) return failWith(env, "RangeError", "Invalid time value");
+    if (formatDateViaIcu(env, this, ts)) |result| {
+        var res = result;
+        defer res.deinit(env.allocator);
+        // V8's format() replaces U+202F before AM/PM with a regular
+        // space (formatToParts keeps U+202F — matched by leaving the
+        // raw text untouched there).
+        const owned = normalizeAmPmSpace(env.allocator, res.text) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, owned) catch {};
+        return .{ .value = .{ .string = owned } };
+    } else |_| {
+        return fallbackDateTimeFormat(args, env);
+    }
+}
+
+/// Map a UDAT field code to the ECMA-402 part type.
+fn datePartType(field: i32) []const u8 {
+    return switch (field) {
+        0 => "era",
+        1, 20 => "year",
+        2, 26 => "month",
+        3 => "day",
+        4, 5, 15 => "hour",
+        6 => "minute",
+        7 => "second",
+        8 => "fractionalSecond",
+        9, 19, 25 => "weekday",
+        14 => "dayPeriod",
+        17, 23 => "timeZoneName",
+        else => "literal",
+    };
+}
+
+/// `DateTimeFormat.prototype.formatToParts(date)`.
+pub fn DateTimeFormatFormatToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat formatToParts called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isDateTimeFormatInstance(this)) return failWith(env, "TypeError", "DateTimeFormat formatToParts called on incompatible receiver");
+    const ts = dateFormatEpochMs(args, env);
+    if (std.math.isNan(ts)) return failWith(env, "RangeError", "Invalid time value");
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (formatDateViaIcu(env, this, ts)) |result| {
+        var res = result;
+        defer res.deinit(env.allocator);
+        // ICU field spans cover only the fields; literals are the gaps.
+        // Collect segments (literals synthesized), merge adjacent
+        // same-type segments, then emit parts.
+        const Seg = struct { type_name: []const u8, start: usize, end: usize };
+        var segs = std.ArrayList(Seg).empty;
+        defer segs.deinit(env.allocator);
+        var pos: usize = 0;
+        for (0..res.types.len) |i| {
+            const start = utf16ToUtf8Offset(res.text, @intCast(@max(res.starts[i], 0)));
+            const end = utf16ToUtf8Offset(res.text, @intCast(@max(res.ends[i], 0)));
+            if (start > pos) segs.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = start }) catch {};
+            segs.append(env.allocator, .{ .type_name = datePartType(res.types[i]), .start = start, .end = end }) catch {};
+            pos = end;
+        }
+        if (pos < res.text.len) segs.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = res.text.len }) catch {};
+        var idx: usize = 0;
+        while (idx < segs.items.len) {
+            var end_idx = idx + 1;
+            while (end_idx < segs.items.len and std.mem.eql(u8, segs.items[end_idx].type_name, segs.items[idx].type_name) and
+                segs.items[end_idx].start == segs.items[end_idx - 1].end)
+            {
+                end_idx += 1;
+            }
+            makePart(env, arr, segs.items[idx].type_name, res.text[segs.items[idx].start..segs.items[end_idx - 1].end]);
+            idx = end_idx;
+        }
+        return .{ .value = .{ .array = arr } };
+    } else |_| {}
+    // Fallback: a single literal part with the M/D/YYYY rendering.
+    const fallback_args = args;
+    const rendered = fallbackDateTimeFormat(fallback_args, env);
+    if (rendered == .value and rendered.value == .string) {
+        makePart(env, arr, "literal", rendered.value.string);
+    }
+    return .{ .value = .{ .array = arr } };
+}
+
+/// Length of the first run of any of `chars` in an ICU pattern
+/// (quoted literals ignored) — 1 for numeric, 2+ for 2-digit fields.
+fn patternFieldCount(pattern: []const u8, chars: []const u8) usize {
+    var in_quote = false;
+    var i: usize = 0;
+    while (i < pattern.len) {
+        const c = pattern[i];
+        if (c == '\'') {
+            in_quote = !in_quote;
+            i += 1;
+            continue;
+        }
+        if (!in_quote and std.mem.indexOfScalar(u8, chars, c) != null) {
+            var n: usize = 0;
+            while (i + n < pattern.len and pattern[i + n] == c) n += 1;
+            return n;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+/// `DateTimeFormat.prototype.resolvedOptions()`.
+pub fn DateTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat resolvedOptions called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isDateTimeFormatInstance(this)) return failWith(env, "TypeError", "DateTimeFormat resolvedOptions called on incompatible receiver");
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
-    obj.prototype = env.getBuiltinPrototype("DateTimeFormat");
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put("@@type", .{ .string = "DateTimeFormat" }) catch {};
-
-    const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";
-    env.owned_strings.append(env.allocator, locale_owned) catch {};
-    obj.properties.put("locale", .{ .string = locale_owned }) catch {};
+    const cycle = resolvedHourCycle(env, this);
+    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
+    obj.properties.put("calendar", .{ .string = propString(this, "calendar") orelse "gregory" }) catch {};
+    obj.properties.put("numberingSystem", .{ .string = propString(this, "numberingSystem") orelse "latn" }) catch {};
+    obj.properties.put("timeZone", .{ .string = propString(this, "timeZone") orelse "UTC" }) catch {};
+    obj.properties.put("hourCycle", .{ .string = cycle }) catch {};
+    obj.properties.put("hour12", .{ .boolean = std.mem.eql(u8, cycle, "h11") or std.mem.eql(u8, cycle, "h12") }) catch {};
+    if (propString(this, "dateStyle")) |v| obj.properties.put("dateStyle", .{ .string = v }) catch {};
+    if (propString(this, "timeStyle")) |v| obj.properties.put("timeStyle", .{ .string = v }) catch {};
+    for ([_][]const u8{ "weekday", "era", "year", "month", "day", "hour", "minute", "second" }) |key| {
+        if (propString(this, key)) |v| obj.properties.put(key, .{ .string = v }) catch {};
+    }
+    // V8 derives resolved hour/minute/second from the actual pattern
+    // (en-GB pads numeric hours to two digits), not the raw options.
+    if (propString(this, "hour") != null or propString(this, "minute") != null or propString(this, "second") != null) {
+        if (buildDateSkeleton(env, this)) |skeleton| {
+            defer env.allocator.free(skeleton);
+            const locale2 = propString(this, "locale") orelse "en-US";
+            if (icu.bestPattern(env.allocator, locale2, skeleton)) |pattern| {
+                defer env.allocator.free(pattern);
+                const adjustments = [_]struct { key: []const u8, chars: []const u8 }{
+                    .{ .key = "hour", .chars = "HhKk" },
+                    .{ .key = "minute", .chars = "m" },
+                    .{ .key = "second", .chars = "s" },
+                };
+                for (adjustments) |adj| {
+                    const current = propString(this, adj.key) orelse continue;
+                    if (!std.mem.eql(u8, current, "numeric")) continue;
+                    if (patternFieldCount(pattern, adj.chars) >= 2) {
+                        obj.properties.put(adj.key, .{ .string = "2-digit" }) catch {};
+                    }
+                }
+            } else |_| {}
+        } else |_| {}
+    }
+    if (this.properties.get("fractionalSecondDigits")) |fd| obj.properties.put("fractionalSecondDigits", fd) catch {};
+    if (propString(this, "timeZoneName")) |v| obj.properties.put("timeZoneName", .{ .string = v }) catch {};
+    if (propString(this, "dayPeriod")) |v| obj.properties.put("dayPeriod", .{ .string = v }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
-/// `DateTimeFormat.prototype.format(date)` — formats a Date object.
-/// Expects `date` to be a js_object with `@@type="Date"` and `timestamp_ms`.
-/// Minimal implementation: outputs `M/D/YYYY` matching Node's default
-/// `DateTimeFormat("en-US")` short-date format.
-pub fn DateTimeFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+/// Minimal M/D/YYYY rendering used only when ICU is unavailable.
+fn fallbackDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .void = {} } };
     if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
 
@@ -1339,6 +1744,8 @@ pub const NUMBERFORMAT_OBJECT = Types.BuiltinObjectImpl{
 
 pub const DATETIMEFORMAT_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "format", .func = DateTimeFormatFormat },
+    .{ .name = "formatToParts", .func = DateTimeFormatFormatToParts },
+    .{ .name = "resolvedOptions", .func = DateTimeFormatResolvedOptions },
 };
 
 pub const DATETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
