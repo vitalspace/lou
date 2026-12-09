@@ -3,6 +3,15 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn flatten(source: *Ast.ArrayObject, depth: u64, allocator: std.mem.Allocator, arrays: *std.ArrayList(*Ast.ArrayObject)) !*Ast.ArrayObject {
     var result = try Ast.ArrayObject.init(allocator);
     errdefer result.deinit();
@@ -38,7 +47,7 @@ pub fn Flat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const depth: u64 = if (args.len > 1) blk: {
         break :blk switch (args[1]) {
             .integer => |i| if (i < 0) 0 else @as(u64, @intCast(i)),
-            .float => |f| if (f < 0) 0 else @as(u64, @intFromFloat(f)),
+            .float => |f| @as(u64, @intCast(@max(@as(i64, 0), satI64(f)))),
             else => 1,
         };
     } else 1;

@@ -4,12 +4,20 @@ const Ast = @import("../../ast.zig");
 const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn resolveIndex(raw: i64, len: usize) usize {
     if (raw < 0) {
-        const abs: u64 = @as(u64, @intCast(-raw));
-        if (@as(u64, @intCast(len)) < abs) return 0;
-        const res = @as(i64, @intCast(len)) + raw;
-        return if (res < 0) 0 else @as(usize, @intCast(res));
+        const abs: u64 = @as(u64, @intCast(-@as(i128, raw)));
+        if (@as(u64, @intCast(len)) <= abs) return 0;
+        return len - @as(usize, @intCast(abs));
     }
     const uraw: usize = @intCast(raw);
     return if (uraw > len) len else uraw;
@@ -24,7 +32,7 @@ pub fn ToSpliced(args: []Types.Value, env: *Types.Environment) Types.BuiltinResu
 
     const start_raw: i64 = if (args.len > 1) switch (args[1]) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(f),
+        .float => |f| satI64(f),
         else => 0,
     } else 0;
 
@@ -33,7 +41,7 @@ pub fn ToSpliced(args: []Types.Value, env: *Types.Environment) Types.BuiltinResu
     const delete_count: usize = if (args.len > 2) blk: {
         const dc = switch (args[2]) {
             .integer => |i| i,
-            .float => |f| @as(i64, @intFromFloat(f)),
+            .float => |f| satI64(f),
             else => return .{ .value = .{ .void = {} } },
         };
         if (dc < 0) break :blk 0;

@@ -6,6 +6,15 @@ const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
 const typedArrayMod = @import("../typedarray.zig");
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (arg) {
         .string => |s| env.getFunction(s),
@@ -231,7 +240,7 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
                 if (obj.properties.get("length")) |len_val| {
                     const len = switch (len_val) {
                         .integer => |n| @as(usize, @intCast(@max(0, n))),
-                        .float => |n| @as(usize, @intCast(@max(0, @as(i64, @intFromFloat(n))))),
+                        .float => |n| @as(usize, @intCast(@max(0, satI64(n)))),
                         else => null,
                     };
                     if (len) |n| {

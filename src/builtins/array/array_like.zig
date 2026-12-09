@@ -2,6 +2,15 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn dataProperty(obj: *const Ast.ObjectValue, key: []const u8) ?Types.Value {
     var cur: ?*const Ast.ObjectValue = obj;
     while (cur) |o| {
@@ -22,7 +31,7 @@ fn lengthOf(obj: *const Ast.ObjectValue) usize {
     const len = dataProperty(obj, "length") orelse return 0;
     return switch (len) {
         .integer => |i| if (i > 0) @intCast(i) else 0,
-        .float => |f| if (f > 0) @intFromFloat(f) else 0,
+        .float => |f| if (f > 0) @as(usize, @intCast(satI64(f))) else 0,
         else => 0,
     };
 }

@@ -3,6 +3,15 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn valEq(l: Types.Value, r: Types.Value) bool {
     return switch (l) {
         .integer => |li| switch (r) {
@@ -49,7 +58,7 @@ pub fn LastIndexOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
     if (args.len > 2) {
         from_index = switch (args[2]) {
             .integer => |i| i,
-            .float => |f| @as(i64, @intFromFloat(f)),
+            .float => |f| satI64(f),
             else => from_index,
         };
     }

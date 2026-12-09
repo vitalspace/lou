@@ -2,6 +2,15 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 pub fn At(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     _ = env;
 
@@ -17,7 +26,7 @@ pub fn At(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const index_val = args[1];
     const index: i64 = switch (index_val) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(f),
+        .float => |f| satI64(f),
         else => return .{ .value = .{ .void = {} } },
     };
 

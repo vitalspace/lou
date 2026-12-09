@@ -2,6 +2,15 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn normalizeIndex(raw: i64, len: i64) i64 {
     if (raw < -len) return 0;
     if (raw < 0) return raw + len;
@@ -24,7 +33,7 @@ pub fn CopyWithin(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
 
     const target_raw: i64 = switch (args[1]) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(f),
+        .float => |f| satI64(f),
         else => return .{ .value = .{ .void = {} } },
     };
     const target = normalizeIndex(target_raw, len);
@@ -34,7 +43,7 @@ pub fn CopyWithin(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     if (args.len > 2) {
         const start_raw: i64 = switch (args[2]) {
             .integer => |i| i,
-            .float => |f| @intFromFloat(f),
+            .float => |f| satI64(f),
             else => return .{ .value = .{ .void = {} } },
         };
         start = normalizeIndex(start_raw, len);
@@ -45,7 +54,7 @@ pub fn CopyWithin(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     if (args.len > 3) {
         const end_raw: i64 = switch (args[3]) {
             .integer => |i| i,
-            .float => |f| @intFromFloat(f),
+            .float => |f| satI64(f),
             else => return .{ .value = .{ .void = {} } },
         };
         if (end_raw < -len) {

@@ -7,6 +7,15 @@ const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
 const throwError = @import("../error.zig").throwError;
 const callbackThrow = @import("../callbacks.zig");
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (arg) {
         .string => |s| env.getFunction(s),
@@ -84,7 +93,7 @@ pub fn Sort(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
                 cmp = switch (cmp_result) {
                     .integer => |iv| iv,
-                    .float => |fv| if (std.math.isNan(fv)) @as(i64, 0) else @intFromFloat(fv),
+                    .float => |fv| satI64(fv),
                     else => 0,
                 };
             } else {

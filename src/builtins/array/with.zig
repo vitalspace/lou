@@ -4,6 +4,15 @@ const Ast = @import("../../ast.zig");
 const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn resolveIndex(raw: i64, len: usize) ?usize {
     if (len == 0) return null;
     var actual = raw;
@@ -24,7 +33,7 @@ pub fn With(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const index_val = args[1];
     const index_raw: i64 = switch (index_val) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(f),
+        .float => |f| satI64(f),
         else => return .{ .value = .{ .void = {} } },
     };
 

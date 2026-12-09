@@ -3,12 +3,21 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const testing = std.testing;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
+/// plain @intFromFloat panics on NaN/Infinity/out-of-range.
+fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
 fn toInt(v: Types.Value, fallback: i64) i64 {
     return switch (v) {
         .integer => |i| i,
         .float => |f| {
             if (std.math.isNan(f)) return fallback;
-            return @intFromFloat(f);
+            return satI64(f);
         },
         else => fallback,
     };
