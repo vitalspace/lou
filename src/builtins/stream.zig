@@ -57,7 +57,8 @@ fn isStreamObject(value: Value) bool {
     const t = tag.string;
     return std.mem.eql(u8, t, TAG_STREAM) or std.mem.eql(u8, t, TAG_READABLE) or
         std.mem.eql(u8, t, TAG_WRITABLE) or std.mem.eql(u8, t, TAG_DUPLEX) or
-        std.mem.eql(u8, t, TAG_TRANSFORM) or std.mem.eql(u8, t, TAG_PASSTHROUGH);
+        std.mem.eql(u8, t, TAG_TRANSFORM) or std.mem.eql(u8, t, TAG_PASSTHROUGH) or
+        std.mem.eql(u8, t, "NodeClientRequest");
 }
 
 fn receiverOf(args: []Value, env: *Environment) ?*Ast.ObjectValue {
@@ -2046,6 +2047,19 @@ pub const MODULE_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "setDefaultHighWaterMark", .func = ModuleSetDefaultHighWaterMark },
     .{ .name = "getDefaultHighWaterMark", .func = ModuleGetDefaultHighWaterMark },
 };
+
+/// Create a bare Readable instance (used by http's IncomingMessage).
+pub fn newReadable(env: *Environment) ?*Ast.ObjectValue {
+    var nopts = [_]Value{.{ .void = {} }};
+    const res = ReadableConstructor(&nopts, env);
+    if (res != .value or res.value != .js_object) return null;
+    return res.value.js_object;
+}
+
+/// Push a chunk (or null for EOF) into a readable stream from Zig.
+pub fn streamPush(env: *Environment, obj: *Ast.ObjectValue, chunk: Value) bool {
+    return pushChunkInternal(env, obj, chunk);
+}
 
 /// Build the memoized `require("stream")` namespace object.
 pub fn makeModule(env: *Environment) !Value {

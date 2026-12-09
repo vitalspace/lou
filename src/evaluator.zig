@@ -24,6 +24,7 @@ const iteratorMod = @import("./builtins/iterator.zig");
 const jsonMod = @import("./builtins/json/parse.zig");
 const eventEmitterMod = @import("./builtins/events.zig");
 const streamMod = @import("./builtins/stream.zig");
+const httpMod = @import("./builtins/http.zig");
 const CjsRecord = env_mod.CjsRecord;
 
 pub const Environment = env_mod.Environment;
@@ -1248,7 +1249,8 @@ fn isNodeBuiltin(name: []const u8) bool {
     return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "fs") or
         std.mem.eql(u8, name, "os") or std.mem.eql(u8, name, "events") or
         std.mem.eql(u8, name, "buffer") or std.mem.eql(u8, name, "process") or
-        std.mem.eql(u8, name, "stream");
+        std.mem.eql(u8, name, "stream") or std.mem.eql(u8, name, "http") or
+        std.mem.eql(u8, name, "https");
 }
 
 fn callerModuleEnvironment(env: *Environment) *Environment {
@@ -1479,6 +1481,15 @@ fn getNodeBuiltin(env: *Environment, name: []const u8) !?ast.Value {
     if (std.mem.eql(u8, name, "stream")) {
         if (root.node_module_cache.get(name)) |cached| return cached;
         const value = try streamMod.makeModule(env);
+        try root.node_module_cache.put(name, value);
+        return value;
+    }
+    if (std.mem.eql(u8, name, "http") or std.mem.eql(u8, name, "https")) {
+        if (root.node_module_cache.get(name)) |cached| return cached;
+        const value = if (std.mem.eql(u8, name, "https"))
+            try httpMod.makeHttpsModule(env)
+        else
+            try httpMod.makeHttpModule(env);
         try root.node_module_cache.put(name, value);
         return value;
     }

@@ -29,6 +29,7 @@ const REFLECT_OBJECT = @import("./reflect/reflect.zig").REFLECT_OBJECT;
 const JSON_OBJECT = @import("./json/json.zig").JSON_OBJECT;
 const intl = @import("./intl/intl.zig");
 const stream = @import("./stream.zig");
+const http = @import("./http.zig");
 const webUrl = @import("./web_url.zig");
 const webText = @import("./web_text.zig");
 const webAbort = @import("./web_abort.zig");
@@ -96,6 +97,10 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &stream.DUPLEX_OBJECT,
     &stream.TRANSFORM_OBJECT,
     &stream.PASSTHROUGH_OBJECT,
+    &http.SERVER_OBJECT,
+    &http.CLIENTREQUEST_OBJECT,
+    &http.INCOMINGMESSAGE_OBJECT,
+    &http.SERVERRESPONSE_OBJECT,
     &webUrl.URL_OBJECT,
     &webUrl.URLSEARCHPARAMS_OBJECT,
     &webText.TEXTENCODER_OBJECT,

@@ -304,6 +304,24 @@ fn drainNextTicks(env: *Environment) bool {
     return progress;
 }
 
+fn hasActivePoll(root: *Environment) bool {
+    for (root.poll_handles.items) |handle| {
+        if (handle.is_active(handle.ptr)) return true;
+    }
+    return false;
+}
+
+fn pollHandles(env: *Environment) void {
+    const root = env.root();
+    // Poll every handle, not only active ones: a completing source
+    // (e.g. a finished client request) flips to inactive exactly when
+    // its result must still be delivered on the main thread.
+    for (root.poll_handles.items) |handle| {
+        handle.poll(handle.ptr, env);
+        if (root.exit_code != null) return;
+    }
+}
+
 fn hasRefTimer(root: *Environment) bool {
     for (root.event_timers.items) |timer| {
         if (!timer.cancelled and timer.ref) return true;
@@ -364,9 +382,24 @@ pub fn runEventLoop(env: *Environment) void {
     while (root.exit_code == null) {
         _ = drainNextTicks(env);
         evaluator.drainPromiseJobs(env);
+        pollHandles(env);
+        if (env.throw_hit) {
+            reportUncaught(env, error.Thrown);
+            root.exit_code = 1;
+            break;
+        }
+        _ = drainNextTicks(env);
+        evaluator.drainPromiseJobs(env);
         if (root.exit_code != null) break;
-        if (!hasRefTimer(root)) break;
-        const index = findNextTimer(root) orelse break;
+        if (!hasRefTimer(root) and !hasActivePoll(root)) break;
+        const index = findNextTimer(root) orelse {
+            // No timers pending but poll sources are active: wait briefly
+            // and loop so their events keep being delivered.
+            if (root.io) |io| {
+                std.Io.sleep(io, std.Io.Duration.fromMilliseconds(1), .awake) catch {};
+            }
+            continue;
+        };
         const timer = root.event_timers.items[index];
         if (timer.due_ms > root.event_now_ms) {
             // Advance real time too: timers must not fire early just because

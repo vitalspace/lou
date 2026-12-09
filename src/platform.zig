@@ -194,6 +194,15 @@ pub fn BufferFrom(args: []const Value, env: *Environment) Types.BuiltinResult {
         for (array.elements.items) |item| out.append(env.allocator, valueToByte(item)) catch {};
         return .{ .value = createBuffer(env, out.items) };
     }
+    {
+        const typed = @import("builtins/typedarray.zig");
+        if (typed.rawBytes(source)) |raw| {
+            return .{ .value = createBuffer(env, raw) };
+        }
+        if (typed.bufferBytes(source)) |raw| {
+            return .{ .value = createBuffer(env, raw) };
+        }
+    }
     return .{ .value = throwError(env, "TypeError", .{ .string = "Buffer.from: first argument must be a string, array or Buffer" }) };
 }
 

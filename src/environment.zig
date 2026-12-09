@@ -84,6 +84,16 @@ pub const IntlHandle = struct {
     close: *const fn (*anyopaque) void,
 };
 
+/// A pollable IO source registered on the root environment (HTTP
+/// servers, WebSocket clients). The event loop polls each active
+/// handle once per iteration and stays alive while any is active.
+pub const PollHandle = struct {
+    ptr: *anyopaque,
+    poll: *const fn (*anyopaque, *Environment) void,
+    is_active: *const fn (*anyopaque) bool,
+    close: *const fn (*anyopaque) void,
+};
+
 pub const Environment = struct {
     allocator: std.mem.Allocator,
     io: ?std.Io,
@@ -139,6 +149,8 @@ pub const Environment = struct {
     regexp_cache: ?*anyopaque = null,
     regexp_cache_deinit: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
     generators: std.ArrayList(*ast.GeneratorObject),
+    /// Root-only: registered pollable IO sources (http servers).
+    poll_handles: std.ArrayList(PollHandle) = .empty,
     /// Root-only: ICU formatter handles owned by Intl instances. Closed when
     /// the root environment is torn down.
     intl_handles: std.ArrayList(IntlHandle) = .empty,
@@ -1002,6 +1014,9 @@ pub const Environment = struct {
             for (self.intl_handles.items) |handle| handle.close(handle.ptr);
         }
         self.intl_handles.deinit(self.allocator);
+
+        for (self.poll_handles.items) |handle| handle.close(handle.ptr);
+        self.poll_handles.deinit(self.allocator);
 
         if (self.outer) |outer| {
             for (self.owned_strings.items) |s| {
