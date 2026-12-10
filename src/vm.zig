@@ -1753,6 +1753,40 @@ pub const VM = struct {
         self.push(.{ .void = {} });
     }
 
+    fn arrayGet(a: *ast.ArrayObject, i: usize) Value {
+        const v = a.get(i) orelse return .{ .void = {} };
+        return if (v == .hole) .{ .void = {} } else v;
+    }
+
+    /// Element read honoring defineProperty accessors stored in extras:
+    /// the accessor (if any) shadows the dense element.
+    fn arrayGetWithExtras(self: *VM, a: *ast.ArrayObject, arr_val: Value, i: usize) !void {
+        if (a.extras) |extras| {
+            var buf: [32]u8 = undefined;
+            const k = std.fmt.bufPrint(&buf, "{d}", .{i}) catch "";
+            if (extras.properties.get(k)) |v| {
+                if (self.accessorPart(v, "get")) |getter| {
+                    const r = callFunctionValue(getter, &[_]Value{}, self.env, arr_val) catch |err| {
+                        if (self.env.throw_hit) {
+                            if (try self.deliverBuiltinThrow()) return;
+                            return error.Thrown;
+                        }
+                        return err;
+                    };
+                    self.push(r);
+                    return;
+                }
+                if (self.accessorPart(v, "set") != null) {
+                    self.push(.{ .void = {} });
+                    return;
+                }
+                self.push(v);
+                return;
+            }
+        }
+        self.push(arrayGet(a, i));
+    }
+
     /// Resolve and invoke `m` on a callable through its [[Prototype]] chain
     /// (Function.prototype.call/apply/bind/toString, …). Returns false when
     /// the property is not present.
@@ -2476,7 +2510,7 @@ pub const VM = struct {
                                     if (all_digits) numeric_index = std.fmt.parseInt(usize, key, 10) catch null;
                                 }
                                 if (numeric_index) |i| {
-                                    self.push(arrayGet(arr.array, i));
+                                    try self.arrayGetWithExtras(arr.array, arr, i);
                                 } else {
                                     var found = false;
                                     if (arr.array.extras) |extras| {
@@ -2534,12 +2568,12 @@ pub const VM = struct {
                             // Per ES2020 ToIndex / ToIntegerOrInfinity semantics.
                             const big = idx.big_int;
                             if (big.eqlZero()) {
-                                self.push(arrayGet(arr.array, 0));
+                                try self.arrayGetWithExtras(arr.array, arr, 0);
                             } else if (big.toI64()) |i| {
                                 if (i < 0) {
                                     self.push(.{ .void = {} });
                                 } else {
-                                    self.push(arrayGet(arr.array, @intCast(i)));
+                                    try self.arrayGetWithExtras(arr.array, arr, @intCast(i));
                                 }
                             } else {
                                 self.push(.{ .void = {} });
@@ -2556,7 +2590,7 @@ pub const VM = struct {
                                     .float => |n| @intFromFloat(n),
                                     else => return error.InvalidIndex,
                                 };
-                                self.push(arrayGet(arr.array, i));
+                                try self.arrayGetWithExtras(arr.array, arr, i);
                             }
                         }
                     } else if (typedArrayMod.isTypedArray(arr)) {
@@ -4063,10 +4097,6 @@ fn toNumberWithAlloc(v: Value, allocator: std.mem.Allocator) f64 {
 }
 
 /// Reading a hole yields undefined, like a missing element (ES ArrayGet).
-fn arrayGet(a: *ast.ArrayObject, i: usize) Value {
-    const v = a.get(i) orelse return .{ .void = {} };
-    return if (v == .hole) .{ .void = {} } else v;
-}
 
 fn stringToNumber(s: []const u8) f64 {
     const trimmed = std.mem.trim(u8, s, " \t\n\r\x0b\x0c");

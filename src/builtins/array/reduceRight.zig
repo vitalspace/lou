@@ -5,6 +5,7 @@ const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const ocIndex = @import("../../evaluator.zig").ocIndex;
 const throwError = @import("../error.zig").throwError;
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
@@ -14,6 +15,25 @@ fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
         .closure => |cl| @as(*Ast.Node, @ptrCast(@alignCast(cl.func_node))),
         else => null,
     };
+}
+
+
+/// True when index `i` is present on the (possibly mutated) array:
+/// dense element (non-hole, within current length) or an extras entry
+/// (data or accessor). Errors from accessor reads propagate via ocIndex.
+fn hasIndexPresent(env: *Types.Environment, arr: Types.Value, i: usize) bool {
+    _ = env;
+    if (arr == .array) {
+        const a = arr.array;
+        if (a.extras) |extras| {
+            var buf: [32]u8 = undefined;
+            const k = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return false;
+            if (extras.properties.contains(k)) return true;
+        }
+        if (i < a.elements.items.len) return a.elements.items[i] != .hole;
+        return false;
+    }
+    return false;
 }
 
 pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -44,13 +64,15 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
         accumulator = args[2];
         i = source.elements.items.len;
     } else {
-        // Find first non-hole element from the right
+        // Find first non-hole element from the right (through getters)
         var found = false;
         i = source.elements.items.len;
         while (i > 0) {
             i -= 1;
-            if (source.elements.items[i] != .hole) {
-                accumulator = source.elements.items[i];
+            if (!hasIndexPresent(env, args[0], i)) continue;
+            const elem = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
+            if (elem != .hole) {
+                accumulator = elem;
                 found = true;
                 break;
             }
@@ -63,8 +85,8 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
     while (i > 0) {
         i -= 1;
-        if (i >= source.elements.items.len) continue;
-        const element = source.elements.items[i];
+        if (!hasIndexPresent(env, args[0], i)) continue;
+        const element = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
         if (element == .hole) continue;
         var cb_args = [_]Types.Value{ accumulator, element, .{ .integer = @intCast(i) }, args[0] };
         accumulator = callFunctionValue(callback_fn, &cb_args, env, .{ .void = {} }) catch {

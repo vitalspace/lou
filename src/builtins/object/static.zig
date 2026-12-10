@@ -419,7 +419,7 @@ pub fn GetOwnPropertySymbols(args: []Types.Value, env: *Types.Environment) Types
 
 /// `Object.defineProperty(obj, key, descriptor)`.
 pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len < 3 or args[0] != .js_object) {
+    if (args.len < 3) {
         throwTypeError(env, "Object.defineProperty called on non-object");
         return .{ .value = .{ .void = {} } };
     }
@@ -427,6 +427,29 @@ pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.Builti
         throwTypeError(env, "Invalid property key");
         return .{ .value = .{ .void = {} } };
     };
+    if (args[0] == .array) {
+        // Arrays: define on the extras object (shadow storage).
+        if (args[2] != .js_object) {
+            throwTypeError(env, "Property descriptor must be an object");
+            return .{ .value = .{ .void = {} } };
+        }
+        const arr = args[0].array;
+        if (arr.extras == null) {
+            const extras = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+            // Owned by the array (freed in ArrayObject.deinit), not the env.
+            arr.extras = extras;
+        }
+        // Materialize the shadowing element so its current value is the
+        // defineProperty baseline for `value` descriptors.
+        if (!definePropertyValue(env, arr.extras.?, key, args[2].js_object)) {
+            return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
+    if (args[0] != .js_object) {
+        throwTypeError(env, "Object.defineProperty called on non-object");
+        return .{ .value = .{ .void = {} } };
+    }
     if (args[2] != .js_object or !definePropertyValue(env, args[0].js_object, key, args[2].js_object)) {
         return .{ .value = .{ .void = {} } };
     }

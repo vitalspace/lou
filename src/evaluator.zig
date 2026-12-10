@@ -9370,7 +9370,7 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
     return error.InvalidMemberAccess;
 }
 
-fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerror!ast.Value {
+pub fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerror!ast.Value {
     if (proxyMod.isProxy(value)) {
         const key = try ocKeyString(index_val, env);
         return try proxyGet(env, value, key, value);
@@ -9407,10 +9407,34 @@ fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerror!a
     if (value == .array) {
         if (index_val == .integer and index_val.integer >= 0) {
             const i: usize = @intCast(index_val.integer);
+            // Accessors installed via Object.defineProperty live in extras
+            // and shadow the dense element (spec [[Get]] order).
+            if (value.array.extras) |extras| {
+                var buf: [32]u8 = undefined;
+                const k = std.fmt.bufPrint(&buf, "{d}", .{i}) catch "";
+                if (extras.properties.get(k)) |v| {
+                    if (accessorPart(v, "get")) |getter| {
+                        return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                    }
+                    if (isAccessorValue(v)) return .{ .void = {} };
+                    return v;
+                }
+            }
             if (i < value.array.elements.items.len) {
                 const v = value.array.elements.items[i];
                 if (v == .hole) return .{ .void = {} };
                 return v;
+            }
+        }
+        if (index_val == .string) {
+            if (value.array.extras) |extras| {
+                if (extras.properties.get(index_val.string)) |v| {
+                    if (accessorPart(v, "get")) |getter| {
+                        return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                    }
+                    if (isAccessorValue(v)) return .{ .void = {} };
+                    return v;
+                }
             }
         }
         return .{ .void = {} };

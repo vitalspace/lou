@@ -5,6 +5,7 @@ const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const ocIndex = @import("../../evaluator.zig").ocIndex;
 const throwError = @import("../error.zig").throwError;
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
@@ -14,6 +15,25 @@ fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
         .closure => |cl| @as(*Ast.Node, @ptrCast(@alignCast(cl.func_node))),
         else => null,
     };
+}
+
+
+/// True when index `i` is present on the (possibly mutated) array:
+/// dense element (non-hole, within current length) or an extras entry
+/// (data or accessor). Errors from accessor reads propagate via ocIndex.
+fn hasIndexPresent(env: *Types.Environment, arr: Types.Value, i: usize) bool {
+    _ = env;
+    if (arr == .array) {
+        const a = arr.array;
+        if (a.extras) |extras| {
+            var buf: [32]u8 = undefined;
+            const k = std.fmt.bufPrint(&buf, "{d}", .{i}) catch return false;
+            if (extras.properties.contains(k)) return true;
+        }
+        if (i < a.elements.items.len) return a.elements.items[i] != .hole;
+        return false;
+    }
+    return false;
 }
 
 pub fn Reduce(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -43,13 +63,16 @@ pub fn Reduce(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
     if (has_initial) {
         accumulator = args[2];
     } else {
-        // Find first non-hole element
+        // Find first non-hole element (reading through getters)
         start_index = 0;
         var found = false;
-        for (source.elements.items, 0..) |elem, idx| {
+        var scan: usize = 0;
+        while (scan < source.elements.items.len) : (scan += 1) {
+            if (!hasIndexPresent(env, args[0], scan)) continue;
+            const elem = ocIndex(args[0], .{ .integer = @intCast(scan) }, env) catch return .{ .value = .{ .void = {} } };
             if (elem != .hole) {
                 accumulator = elem;
-                start_index = idx + 1;
+                start_index = scan + 1;
                 found = true;
                 break;
             }
@@ -60,9 +83,11 @@ pub fn Reduce(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
         }
     }
 
+    const captured_len = source.elements.items.len;
     var i: usize = start_index;
-    while (i < source.elements.items.len) : (i += 1) {
-        const element = source.elements.items[i];
+    while (i < captured_len) : (i += 1) {
+        if (!hasIndexPresent(env, args[0], i)) continue;
+        const element = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
         if (element == .hole) continue;
         var cb_args = [_]Types.Value{ accumulator, element, .{ .integer = @intCast(i) }, args[0] };
         accumulator = callFunctionValue(callback_fn, &cb_args, env, .{ .void = {} }) catch {
