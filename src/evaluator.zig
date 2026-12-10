@@ -4008,7 +4008,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     block_env_buf = try Environment.initBlock(env.allocator, env);
                     break :blk &block_env_buf;
                 } else env;
-                defer if (f.kind == .Let or f.kind == .Const) block_env_buf.deinit();
+                defer if (f.kind == .Let or f.kind == .Const) {
+                if (block_env_buf.throw_hit and !env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = block_env_buf.throw_value;
+                }
+                block_env_buf.deinit();
+            };
 
                 // If yield_star is active from a previous body evaluation,
                 // DON'T advance the cached generator — let yield* continue delegating.
@@ -4065,7 +4071,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     block_env_buf = try Environment.initBlock(env.allocator, env);
                     break :blk &block_env_buf;
                 } else env;
-                defer if (f.kind == .Let or f.kind == .Const) block_env_buf.deinit();
+                defer if (f.kind == .Let or f.kind == .Const) {
+                if (block_env_buf.throw_hit and !env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = block_env_buf.throw_value;
+                }
+                block_env_buf.deinit();
+            };
 
                 var i = env.for_of_array_index;
                 while (i < cached_arr.elements.items.len) {
@@ -4147,7 +4159,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 block_env_buf = try Environment.initBlock(env.allocator, env);
                 break :blk &block_env_buf;
             } else env;
-            defer if (f.kind == .Let or f.kind == .Const) block_env_buf.deinit();
+            defer if (f.kind == .Let or f.kind == .Const) {
+                if (block_env_buf.throw_hit and !env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = block_env_buf.throw_value;
+                }
+                block_env_buf.deinit();
+            };
 
             if (typedArrayMod.isTypedArray(iterable)) {
                 const tlen = typedArrayMod.getLength(iterable);
@@ -4511,7 +4529,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 block_env_buf = try Environment.initBlock(env.allocator, env);
                 break :blk &block_env_buf;
             } else env;
-            defer if (f.kind == .Let or f.kind == .Const) block_env_buf.deinit();
+            defer if (f.kind == .Let or f.kind == .Const) {
+                if (block_env_buf.throw_hit and !env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = block_env_buf.throw_value;
+                }
+                block_env_buf.deinit();
+            };
 
             switch (object_val) {
                 .js_object => |obj| {
