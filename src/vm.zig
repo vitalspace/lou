@@ -1382,6 +1382,10 @@ pub const Compiler = struct {
                 }
             },
             .MemberAccess => |m| {
+                if (m.property.len > 1 and m.property[0] == '#') {
+                    self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
+                    return;
+                }
                 self.expr(m.object);
                 self.c.op2w(.get_prop, self.c.emitS(m.property));
             },
@@ -1647,6 +1651,33 @@ pub const VM = struct {
     }
 
     fn pushProperty(self: *VM, obj: Value, p: []const u8) !void {
+        if (p.len > 1 and p[0] == '#') {
+            var cur: ?*ast.ObjectValue = obj.js_object;
+            while (cur) |o| {
+                if (o.private_brands.get(p)) |v| {
+                    if (self.accessorPart(v, "get")) |getter| {
+                        const r = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch |err| {
+                            if (self.env.throw_hit) {
+                                if (try self.deliverBuiltinThrow()) return;
+                                return error.Thrown;
+                            }
+                            return err;
+                        };
+                        self.push(r);
+                    } else if (self.accessorPart(v, "set") != null) {
+                        self.push(.{ .void = {} });
+                    } else {
+                        self.push(v);
+                    }
+                    return;
+                }
+                cur = o.prototype;
+            }
+            const msg = try std.fmt.allocPrint(self.env.allocator, "Cannot read private member {s} from an object whose class did not declare it", .{p});
+            defer self.env.allocator.free(msg);
+            _ = throwError(self.env, "TypeError", .{ .string = msg });
+            return error.Thrown;
+        }
         if (std.mem.eql(u8, p, "name")) {
             if (obj.js_object.properties.get("@@native")) |native| {
                 if (native == .string and std.mem.eql(u8, native.string, "BuiltinFunction")) {

@@ -527,6 +527,15 @@ fn writeIndexed(env: *Environment, obj_val: ast.Value, key_val: ast.Value, val: 
     }
     if (obj_val == .js_object) {
         const key = try ocKeyString(key_val, env);
+        if (isPrivateName(key)) {
+            if (try assignAccessorProperty(env, obj_val.js_object, key, val)) return;
+            if (brandHas(env, obj_val.js_object, key) or brandHas(env, obj_val.js_object.prototype orelse obj_val.js_object, key)) {
+                try brandSet(env, obj_val.js_object, key, val);
+                return;
+            }
+            _ = throwNoPrivateBrand(env, key);
+            return error.Thrown;
+        }
         if (try assignAccessorProperty(env, obj_val.js_object, key, val)) return;
         if (obj_val.js_object.properties.get("@@class") != null and
             (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "length")))
@@ -2085,6 +2094,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 return val;
             }
+            if (isPrivateName(p.key)) {
+                if (try assignAccessorProperty(env, object_val.js_object, p.key, val)) return val;
+                if (brandHas(env, object_val.js_object, p.key) or brandHas(env, object_val.js_object.prototype orelse object_val.js_object, p.key)) {
+                    try brandSet(env, object_val.js_object, p.key, val);
+                    return val;
+                }
+                _ = throwNoPrivateBrand(env, p.key);
+                return error.Thrown;
+            }
             if (try assignAccessorProperty(env, object_val.js_object, p.key, val)) return val;
             if (!canPutProperty(object_val.js_object, p.key)) {
                 if (env.isStrict()) {
@@ -2947,6 +2965,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         var cur: ?*ast.ObjectValue = obj;
                         while (cur) |o| {
                             if (o.properties.contains(key)) break :blk .{ .boolean = true };
+                            if (isPrivateName(key) and o.private_brands.contains(key)) break :blk .{ .boolean = true };
                             cur = o.prototype;
                         }
                         break :blk .{ .boolean = false };
@@ -3308,23 +3327,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     .MemberAccess => |m| {
                         const obj_val = try evaluate(m.object, env);
-                        if (proxyMod.isProxy(obj_val)) {
-                            break :blk try proxyGet(env, obj_val, m.property, obj_val);
-                        }
-                        if (obj_val == .array) {
-                            if (std.mem.eql(u8, m.property, "length")) {
-                                break :blk ast.Value{ .integer = @intCast(obj_val.array.elements.items.len) };
-                            }
-                            if (obj_val.array.extras) |extras| {
-                                if (extras.properties.get(m.property)) |val| break :blk val;
-                            }
-                        }
-                        if (obj_val == .js_object) {
-                            if (obj_val.js_object.properties.get(m.property)) |val| {
-                                break :blk val;
-                            }
-                        }
-                        break :blk null;
+                        break :blk try ocMember(obj_val, m.property, env);
                     },
                     .ArrayIndex => |ai| {
                         const obj_val = try evaluate(ai.array, env);
@@ -3417,7 +3420,14 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             try obj_val.array.extras.?.properties.put(m.property, new_val);
                         }
                     } else if (obj_val == .js_object) {
-                        try obj_val.js_object.properties.put(m.property, new_val);
+                        if (isPrivateName(m.property)) {
+                            if (try assignAccessorProperty(env, obj_val.js_object, m.property, new_val)) {
+                            } else {
+                                try brandSet(env, obj_val.js_object, m.property, new_val);
+                            }
+                        } else {
+                            try obj_val.js_object.properties.put(m.property, new_val);
+                        }
                     }
                 },
                 .ArrayIndex => |ai| {
@@ -5864,7 +5874,20 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (isAccessorValue(v)) return .{ .void = {} };
                         return v;
                     }
+                    if (isPrivateName(m.property)) {
+                        if (o.private_brands.get(m.property)) |v| {
+                            if (accessorPart(v, "get")) |getter| {
+                                return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = value.js_object });
+                            }
+                            if (isAccessorValue(v)) return .{ .void = {} };
+                            return v;
+                        }
+                    }
                     cur = o.prototype;
+                }
+                if (isPrivateName(m.property)) {
+                    _ = throwNoPrivateBrand(env, m.property);
+                    return error.Thrown;
                 }
                 return .{ .void = {} };
             } else if (value == .function or value == .closure) {
@@ -6335,7 +6358,19 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (objectPrototypeMod.isBuiltinMethod(value) != null and std.mem.eql(u8, m.method, "toString")) {
                             return try evaluateFunctionPrototypeMethod("toString", value, m.arguments, env);
                         }
-                        if (findPropertyInChain(value.js_object, m.method)) |method_val| {
+                        if (isPrivateName(m.method) and brandGet(env, value.js_object, m.method) == null and value.js_object.prototype != null and brandGet(env, value.js_object.prototype.?, m.method) != null) {
+                            // resolved below via the chain walk
+                        }
+                        const brand_method_val: ?ast.Value = blk: {
+                            if (!isPrivateName(m.method)) break :blk null;
+                            var bcur: ?*ast.ObjectValue = value.js_object;
+                            while (bcur) |o| {
+                                if (o.private_brands.get(m.method)) |bv| break :blk bv;
+                                bcur = o.prototype;
+                            }
+                            break :blk null;
+                        };
+                        if (findPropertyInChain(value.js_object, m.method) orelse brand_method_val) |method_val| {
                             var actual_method = method_val;
                             if (accessorPart(method_val, "get")) |getter| {
                                 actual_method = try callFunctionValue(getter, &[_]ast.Value{}, env, value);
@@ -7128,6 +7163,38 @@ fn getSuperProperty(env: *Environment, key: []const u8) anyerror!ast.Value {
     return .{ .void = {} };
 }
 
+fn isPrivateName(name: []const u8) bool {
+    return name.len > 1 and name[0] == '#';
+}
+
+fn brandGet(env: *Environment, target: *ast.ObjectValue, name: []const u8) ?ast.Value {
+    _ = env;
+    return target.brandGet(name);
+}
+
+fn brandSet(env: *Environment, target: *ast.ObjectValue, name: []const u8, value: ast.Value) !void {
+    _ = env;
+    try target.brandSet(name, value);
+}
+
+fn brandHas(env: *Environment, target: *ast.ObjectValue, name: []const u8) bool {
+    _ = env;
+    return target.brandHas(name);
+}
+
+fn throwNoPrivateBrand(env: *Environment, name: []const u8) bool {
+    const parts = [_][]const u8{ "Cannot read private member ", name, " from an object whose class did not declare it" };
+    var buf: [256]u8 = undefined;
+    var len: usize = 0;
+    for (parts) |p| {
+        if (len + p.len > buf.len) break;
+        @memcpy(buf[len .. len + p.len], p);
+        len += p.len;
+    }
+    _ = throwError(env, "TypeError", .{ .string = buf[0..len] });
+    return true;
+}
+
 fn findPropertyInChain(obj: *ast.ObjectValue, key: []const u8) ?ast.Value {
     var cur: ?*ast.ObjectValue = obj;
     while (cur) |o| {
@@ -7191,7 +7258,11 @@ fn initClassFields(env: *Environment, class_val: ast.Value, instance: ast.Value)
         if (field.is_static) continue;
         const value: ast.Value = if (field.value) |expr| try evaluate(expr, &field_env) else .{ .void = {} };
         const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
-        try instance.js_object.properties.put(fname, value);
+        if (isPrivateName(fname)) {
+            try brandSet(env, instance.js_object, fname, value);
+        } else {
+            try instance.js_object.properties.put(fname, value);
+        }
     }
 }
 
@@ -7364,12 +7435,32 @@ fn createClassValue(
                 ctor_val = closure;
             } else if (method.kind == .get or method.kind == .set) {
                 const target = if (method.is_static) class_obj else proto;
-                try putClassAccessor(env, target, mname, method.kind, closure);
-                try target.setDescriptor(mname, .{ .writable = false, .enumerable = false, .configurable = true });
+                if (isPrivateName(mname)) {
+                    const acc_obj = try ast.ObjectValue.init(env.allocator);
+                    try env.objects.append(env.allocator, acc_obj);
+                    try acc_obj.properties.put("@@native", .{ .string = "Accessor" });
+                    try acc_obj.properties.put(if (method.kind == .get) "get" else "set", closure);
+                    if (brandGet(env, target, mname)) |existing| {
+                        if (isAccessorValue(existing)) {
+                            try existing.js_object.properties.put(if (method.kind == .get) "get" else "set", closure);
+                        } else {
+                            try brandSet(env, target, mname, .{ .js_object = acc_obj });
+                        }
+                    } else {
+                        try brandSet(env, target, mname, .{ .js_object = acc_obj });
+                    }
+                } else {
+                    try putClassAccessor(env, target, mname, method.kind, closure);
+                    try target.setDescriptor(mname, .{ .writable = false, .enumerable = false, .configurable = true });
+                }
             } else {
                 const target = if (method.is_static) class_obj else proto;
-                try target.properties.put(mname, closure);
-                try target.setDescriptor(mname, .{ .writable = true, .enumerable = false, .configurable = true });
+                if (isPrivateName(mname)) {
+                    try brandSet(env, target, mname, closure);
+                } else {
+                    try target.properties.put(mname, closure);
+                    try target.setDescriptor(mname, .{ .writable = true, .enumerable = false, .configurable = true });
+                }
             }
         }
         if (ctor_val) |cv| try class_obj.properties.put("@@ctor", cv);
@@ -7379,7 +7470,11 @@ fn createClassValue(
             const value: ast.Value = if (field.value) |expr| try evaluate(expr, scope) else .{ .void = {} };
             if (!std.mem.startsWith(u8, field.name, "@@static_block")) {
                 const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
-                try class_obj.properties.put(fname, value);
+                if (isPrivateName(fname)) {
+                    try brandSet(env, class_obj, fname, value);
+                } else {
+                    try class_obj.properties.put(fname, value);
+                }
             }
         }
     }
@@ -8482,6 +8577,15 @@ pub fn getObjectProperty(env: *Environment, obj: *ast.ObjectValue, key: []const 
             if (isAccessorValue(v)) return null;
             return v;
         }
+        if (isPrivateName(key)) {
+            if (o.private_brands.get(key)) |v| {
+                if (accessorPart(v, "get")) |getter| {
+                    return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = obj });
+                }
+                if (isAccessorValue(v)) return null;
+                return v;
+            }
+        }
         cur = o.prototype;
     }
     return null;
@@ -8586,6 +8690,17 @@ fn findAccessorValue(obj: *ast.ObjectValue, key: []const u8) ?ast.Value {
     return null;
 }
 
+fn findBrandAccessorValue(env: *Environment, obj: *ast.ObjectValue, key: []const u8) ?ast.Value {
+    var cur: ?*ast.ObjectValue = obj;
+    while (cur) |o| {
+        if (brandGet(env, o, key)) |v| {
+            return if (isAccessorValue(v)) v else null;
+        }
+        cur = o.prototype;
+    }
+    return null;
+}
+
 fn setAccessorProperty(env: *Environment, obj: *ast.ObjectValue, key: []const u8, val: ast.Value) !bool {
     const acc = findAccessorValue(obj, key) orelse return false;
     if (acc.js_object.properties.get("set")) |setter| {
@@ -8612,7 +8727,7 @@ pub fn canPutProperty(obj: *ast.ObjectValue, key: []const u8) bool {
 /// Accessor assignment ignores the (absent) writable attribute. A missing
 /// setter is a no-op in sloppy mode and a TypeError in strict mode.
 fn assignAccessorProperty(env: *Environment, obj: *ast.ObjectValue, key: []const u8, val: ast.Value) !bool {
-    const acc = findAccessorValue(obj, key) orelse return false;
+    const acc = findAccessorValue(obj, key) orelse findBrandAccessorValue(env, obj, key) orelse return false;
     if (acc.js_object.properties.get("set")) |setter| {
         var setter_args = [_]ast.Value{val};
         _ = try callFunctionValue(setter, &setter_args, env, .{ .js_object = obj });
@@ -9039,6 +9154,23 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
                 if (fp.properties.get("toString")) |v| return v;
             }
         }
+        if (isPrivateName(property)) {
+            var cur: ?*ast.ObjectValue = value.js_object;
+            while (cur) |o| {
+                if (brandGet(env, o, property)) |v| {
+                    if (isAccessorValue(v)) {
+                        if (accessorPart(v, "get")) |getter| {
+                            return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = value.js_object });
+                        }
+                        return .{ .void = {} };
+                    }
+                    return v;
+                }
+                cur = o.prototype;
+            }
+            _ = throwNoPrivateBrand(env, property);
+            return error.Thrown;
+        }
         var cur: ?*ast.ObjectValue = value.js_object;
         while (cur) |o| {
             if (o.properties.get(property)) |v| {
@@ -9092,6 +9224,17 @@ fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerror!a
                 }
                 if (isAccessorValue(v)) return .{ .void = {} };
                 return v;
+            }
+            if (isPrivateName(key)) {
+                if (brandGet(env, o, key)) |v| {
+                    if (isAccessorValue(v)) {
+                        if (accessorPart(v, "get")) |getter| {
+                            return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = value.js_object });
+                        }
+                        return .{ .void = {} };
+                    }
+                    return v;
+                }
             }
             cur = o.prototype;
         }

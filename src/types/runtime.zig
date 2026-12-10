@@ -69,6 +69,11 @@ pub const ObjectValue = struct {
     /// treat a missing entry as the ES default (all attributes true).
     descriptors: std.StringArrayHashMapUnmanaged(PropertyDescriptor) = .{},
 
+    /// Private class element storage for this object (brand map):
+    /// keys are private names `#x`, values are fields/methods/accessors.
+    /// Never enumerable/own-property visible.
+    private_brands: std.StringArrayHashMapUnmanaged(Value) = .{},
+
     pub const PropertyDescriptor = struct {
         writable: bool = true,
         enumerable: bool = true,
@@ -127,7 +132,20 @@ pub const ObjectValue = struct {
     pub fn deinit(this: *ObjectValue) void {
         this.properties.deinit();
         this.descriptors.deinit(this.allocator);
+        this.private_brands.deinit(this.allocator);
         this.allocator.destroy(this);
+    }
+
+    pub fn brandGet(this: *ObjectValue, name: []const u8) ?Value {
+        return this.private_brands.get(name);
+    }
+
+    pub fn brandSet(this: *ObjectValue, name: []const u8, value: Value) !void {
+        try this.private_brands.put(this.allocator, name, value);
+    }
+
+    pub fn brandHas(this: *ObjectValue, name: []const u8) bool {
+        return this.private_brands.contains(name);
     }
 
     /// Attributes for an own property. A missing entry means the
