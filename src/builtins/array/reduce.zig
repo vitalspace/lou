@@ -60,7 +60,9 @@ pub fn Reduce(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
         }
     }
 
-    for (source.elements.items[start_index..], start_index..) |element, i| {
+    var i: usize = start_index;
+    while (i < source.elements.items.len) : (i += 1) {
+        const element = source.elements.items[i];
         if (element == .hole) continue;
         var cb_args = [_]Types.Value{ accumulator, element, .{ .integer = @intCast(i) }, args[0] };
         accumulator = callFunctionValue(callback_fn, &cb_args, env, .{ .void = {} }) catch {

@@ -63,6 +63,7 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
     while (i > 0) {
         i -= 1;
+        if (i >= source.elements.items.len) continue;
         const element = source.elements.items[i];
         if (element == .hole) continue;
         var cb_args = [_]Types.Value{ accumulator, element, .{ .integer = @intCast(i) }, args[0] };

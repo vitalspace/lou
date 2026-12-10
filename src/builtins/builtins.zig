@@ -61,22 +61,33 @@ fn arrayConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
     }
 
     if (args.len == 1) {
-        const len = switch (args[0]) {
-            .integer => |i| i,
-            .float => |f| @as(i64, @intFromFloat(f)),
-            else => {
-                const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
-                env.arrays.append(env.allocator, arr) catch {};
-                arr.elements.append(env.allocator, args[0]) catch {};
-                return .{ .value = .{ .array = arr } };
-            },
+        // ES: Array(n) with a numeric argument creates a length-n array of
+        // holes; non-integer or out-of-range lengths throw RangeError.
+        const is_num = args[0] == .integer or args[0] == .float;
+        if (!is_num) {
+            const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+            env.arrays.append(env.allocator, arr) catch {};
+            arr.elements.append(env.allocator, args[0]) catch {};
+            return .{ .value = .{ .array = arr } };
+        }
+        const f: f64 = switch (args[0]) {
+            .integer => |i| @floatFromInt(i),
+            .float => |x| x,
+            else => unreachable,
         };
-        if (len < 0) return .{ .value = .{ .void = {} } };
+        const valid = !std.math.isNan(f) and f >= 0 and f == @trunc(f) and f <= 4294967295.0;
+        if (!valid) {
+            const throwError = @import("./error.zig").throwError;
+            _ = throwError(env, "RangeError", .{ .string = "Invalid array length" });
+            return .{ .value = .{ .void = {} } };
+        }
+        const len: usize = @intFromFloat(f);
         const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
         env.arrays.append(env.allocator, arr) catch {};
+        arr.elements.ensureTotalCapacity(env.allocator, len) catch {};
         var i: usize = 0;
-        while (i < @as(usize, @intCast(len))) : (i += 1) {
-            arr.elements.append(env.allocator, .{ .hole = {} }) catch {};
+        while (i < len) : (i += 1) {
+            arr.elements.appendAssumeCapacity(.{ .hole = {} });
         }
         return .{ .value = .{ .array = arr } };
     }
