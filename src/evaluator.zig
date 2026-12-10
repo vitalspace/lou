@@ -7330,6 +7330,7 @@ fn createClassValue(
     const class_val = ast.Value{ .js_object = class_obj };
     try class_obj.properties.put("prototype", .{ .js_object = proto });
     try proto.properties.put("constructor", class_val);
+    try proto.setDescriptor("constructor", .{ .writable = true, .enumerable = false, .configurable = true });
     if (parent_val) |pv| {
         if (pv == .object) {
             const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(pv.object));
@@ -7364,9 +7365,11 @@ fn createClassValue(
             } else if (method.kind == .get or method.kind == .set) {
                 const target = if (method.is_static) class_obj else proto;
                 try putClassAccessor(env, target, mname, method.kind, closure);
+                try target.setDescriptor(mname, .{ .writable = false, .enumerable = false, .configurable = true });
             } else {
                 const target = if (method.is_static) class_obj else proto;
                 try target.properties.put(mname, closure);
+                try target.setDescriptor(mname, .{ .writable = true, .enumerable = false, .configurable = true });
             }
         }
         if (ctor_val) |cv| try class_obj.properties.put("@@ctor", cv);
