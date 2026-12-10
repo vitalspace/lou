@@ -8464,7 +8464,9 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             }
             for (func.parameters) |param| try func_env.set(param, .{ .hole = {} });
             if (func.rest_param) |rest_name| try func_env.set(rest_name, .{ .hole = {} });
-            try bindArgumentsObject(func_env, func.parameters, func.rest_param, call_args);
+            if (ast.bodyReferencesArguments(func.body)) {
+                try bindArgumentsObject(func_env, func.parameters, func.rest_param, call_args);
+            }
             if (call_this) |tv| {
                 // Sloppy-mode `this` coercion: null/undefined become the global
                 // object. Strict functions keep the original null/undefined.
@@ -9409,6 +9411,27 @@ fn tryPrepareTailCall(node: *ast.Node, env: *Environment) anyerror!bool {
             owner.tail_this = .{ .void = {} };
             owner.tail_args = stored;
             return true;
+        },
+        .ConditionalExpression => |c| {
+            const cond_val = try evaluate(c.condition, env);
+            const branch = if (valueTruthy(cond_val)) c.consequent else c.alternate;
+            return tryPrepareTailCall(branch, env);
+        },
+        .BinaryExpression => |b| {
+            switch (b.operator) {
+                .And, .Or, .Nullish => {
+                    const left_val = try evaluate(b.left, env);
+                    const truthy = valueTruthy(left_val);
+                    const short = switch (b.operator) {
+                        .And => !truthy,
+                        .Or => truthy,
+                        else => left_val != .null and left_val != .void,
+                    };
+                    if (short) return false;
+                    return tryPrepareTailCall(b.right, env);
+                },
+                else => return false,
+            }
         },
         else => return false,
     }

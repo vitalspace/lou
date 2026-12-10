@@ -1046,6 +1046,36 @@ pub const Compiler = struct {
         self.compileFnBody(n);
     }
 
+    /// True when `body` contains a self-call in tail position
+    /// (`return name(...)` at statement level, possibly parenthesized via
+    /// comma/binary wrappers). Such functions must run on the AST
+    /// evaluator, whose frame loop trampolines tail calls in constant
+    /// stack space instead of recursing through bytecode.
+    fn hasSelfTailCall(body: *ast.Node, name: []const u8) bool {
+        return switch (body.*) {
+            .BlockStatement => |b| blk: {
+                for (b.statements) |s| {
+                    if (hasSelfTailCall(s, name)) break :blk true;
+                }
+                break :blk false;
+            },
+            .ReturnStatement => |r| if (r.value) |v| isSelfTailCallExpr(v, name) else false,
+            .IfStatement => |s| hasSelfTailCall(s.consequence, name) or (if (s.alternative) |a| hasSelfTailCall(a, name) else false),
+            .TryCatchFinally => |t| hasSelfTailCall(t.body, name) or (if (t.catch_body) |cb| hasSelfTailCall(cb, name) else false) or (if (t.finally_body) |fb| hasSelfTailCall(fb, name) else false),
+            else => false,
+        };
+    }
+
+    fn isSelfTailCallExpr(node: *ast.Node, name: []const u8) bool {
+        return switch (node.*) {
+            .FunctionCall => |fc| std.mem.eql(u8, fc.name, name),
+            .DirectCall => |dc| isSelfTailCallExpr(dc.callee, name) or dc.callee.* == .Identifier and std.mem.eql(u8, dc.callee.Identifier.name, name),
+            .BinaryExpression => |b| isSelfTailCallExpr(b.right, name),
+            .ConditionalExpression => |c| isSelfTailCallExpr(c.consequent, name) or isSelfTailCallExpr(c.alternate, name),
+            else => false,
+        };
+    }
+
     fn compileFnBody(self: *Compiler, n: *ast.Node) void {
         const body = switch (n.*) {
             .FunctionDeclaration => |f| f.body,
@@ -1059,6 +1089,7 @@ pub const Compiler = struct {
         // Anonymous function expressions are executed by the AST evaluator;
         // storing them under the empty name would collide and leak chunks.
         if (name.len == 0) return;
+        if (hasSelfTailCall(body, name)) return;
         var chunk = Chunk.init(self.env.allocator);
         var sub_comp = Compiler.init(self.env);
         const body_stmts: [1]*ast.Node = .{body};

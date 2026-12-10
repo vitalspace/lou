@@ -1063,6 +1063,73 @@ pub fn printAst(node: *Node, depth: usize, writer: anytype) !void {
     }
 }
 
+/// True when `node` or any descendant (without crossing nested
+/// function boundaries) references the identifier `arguments`.
+/// Conservative: nested functions that shadow it as a parameter are
+/// still reported, which only costs a bindArgumentsObject call.
+pub fn bodyReferencesArguments(node: *const Node) bool {
+    return switch (node.*) {
+        .Identifier => |i| std.mem.eql(u8, i.name, "arguments"),
+        .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration => false,
+        .BlockStatement => |b| blk: {
+            for (b.statements) |s| {
+                if (bodyReferencesArguments(s)) break :blk true;
+            }
+            break :blk false;
+        },
+        .ArrayLiteral => |a| blk: {
+            for (a.elements) |e| {
+                if (bodyReferencesArguments(e)) break :blk true;
+            }
+            break :blk false;
+        },
+        .ArrayIndex => |a| bodyReferencesArguments(a.array) or bodyReferencesArguments(a.index),
+        .MemberAccess => |m| bodyReferencesArguments(m.object),
+        .ObjectLiteral => |o| blk: {
+            for (o.properties) |prop| {
+                if (bodyReferencesArguments(prop.value)) break :blk true;
+                if (prop.key_expr) |ke| {
+                    if (bodyReferencesArguments(ke)) break :blk true;
+                }
+            }
+            break :blk false;
+        },
+        .BinaryExpression => |b| bodyReferencesArguments(b.left) or bodyReferencesArguments(b.right),
+        .TypeOfExpression => |t| bodyReferencesArguments(t.operand),
+        .VoidExpression => |v| bodyReferencesArguments(v.operand),
+        .DeleteExpression => |d| bodyReferencesArguments(d.operand),
+        .Assignment => |a| bodyReferencesArguments(a.value),
+        .FunctionCall => |f| std.mem.eql(u8, f.name, "arguments") or blk: {
+            for (f.arguments) |arg| {
+                if (bodyReferencesArguments(arg)) break :blk true;
+            }
+            break :blk false;
+        },
+        .MethodCall => |m| blk: {
+            if (bodyReferencesArguments(m.object)) break :blk true;
+            for (m.arguments) |arg| {
+                if (bodyReferencesArguments(arg)) break :blk true;
+            }
+            break :blk false;
+        },
+        .DirectCall => |dc| blk: {
+            if (bodyReferencesArguments(dc.callee)) break :blk true;
+            for (dc.arguments) |arg| {
+                if (bodyReferencesArguments(arg)) break :blk true;
+            }
+            break :blk false;
+        },
+        .ReturnStatement => |r| if (r.value) |v| bodyReferencesArguments(v) else false,
+        .IfStatement => |s| bodyReferencesArguments(s.condition) or bodyReferencesArguments(s.consequence) or (if (s.alternative) |a| bodyReferencesArguments(a) else false),
+        .ConditionalExpression => |c| bodyReferencesArguments(c.condition) or bodyReferencesArguments(c.consequent) or bodyReferencesArguments(c.alternate),
+        .VariableDeclaration => |v| if (v.value) |val| bodyReferencesArguments(val) else false,
+        .LetDeclaration => |v| if (v.value) |val| bodyReferencesArguments(val) else false,
+        .ConstantDeclaration => |c| if (c.value) |val| bodyReferencesArguments(val) else false,
+        .ThrowStatement => |t| bodyReferencesArguments(t.value),
+        else => false,
+    };
+}
+
 /// True when `node` or any descendant is a function/generator literal.
 /// Evaluating such a node creates a closure that captures the current
 /// scope, so loops whose body contains one need fresh per-iteration
