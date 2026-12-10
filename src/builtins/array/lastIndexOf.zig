@@ -2,6 +2,7 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const arrayLike = @import("array_like.zig");
 
 /// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
 /// plain @intFromFloat panics on NaN/Infinity/out-of-range.
@@ -39,14 +40,56 @@ fn valEq(l: Types.Value, r: Types.Value) bool {
         .void => r == .void,
         .null => r == .null,
         .hole => r == .void,
+        .js_object => |lo| r == .js_object and lo == r.js_object,
+        .array => |la| r == .array and la == r.array,
+        .object => |lo| r == .object and lo == r.object,
+        .regexp => |lr| r == .regexp and lr == r.regexp,
+        .symbol => |ls| r == .symbol and ls == r.symbol,
+        .function => |lf| r == .function and lf == r.function,
+        .closure => |lc| r == .closure and lc == r.closure,
+        .generator => |lg| r == .generator and lg == r.generator,
+        .iterator => |li| r == .iterator and li == r.iterator,
         else => false,
     };
 }
 
 pub fn LastIndexOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    _ = env;
     if (args.len < 2) return .{ .value = .{ .integer = -1 } };
-    if (args[0] != .array) return .{ .value = .{ .integer = -1 } };
+    if (args[0] != .array) {
+        if (args[0] != .js_object and args[0] != .string) return .{ .value = .{ .integer = -1 } };
+        const total = arrayLike.sourceLength(args[0]);
+        if (total == 0) return .{ .value = .{ .integer = -1 } };
+        var from_index: i64 = @intCast(total - 1);
+        if (args.len > 2) {
+            from_index = switch (args[2]) {
+                .integer => |i| i,
+                .float => |f| satI64(f),
+                else => from_index,
+            };
+        }
+        if (from_index < 0) from_index = @max(0, @as(i64, @intCast(total)) + from_index);
+        if (from_index >= @as(i64, @intCast(total))) from_index = @intCast(total - 1);
+        const from_usize: usize = @intCast(from_index);
+        if (arrayLike.presentIndices(env, args[0])) |idxs| {
+            defer env.allocator.free(idxs);
+            var k: usize = idxs.len;
+            while (k > 0) {
+                k -= 1;
+                const idx = idxs[k];
+                if (idx > from_usize) continue;
+                const v = arrayLike.getAtPresent(env, args[0], idx);
+                if (v != .hole and valEq(v, args[1])) return .{ .value = .{ .integer = @intCast(idx) } };
+            }
+            return .{ .value = .{ .integer = -1 } };
+        }
+        var i: usize = from_usize + 1;
+        while (i > 0) {
+            i -= 1;
+            const v = arrayLike.getAtPresent(env, args[0], i);
+            if (v != .hole and valEq(v, args[1])) return .{ .value = .{ .integer = @intCast(i) } };
+        }
+        return .{ .value = .{ .integer = -1 } };
+    }
 
     const source = args[0].array;
     const search_element = args[1];

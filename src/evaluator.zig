@@ -9073,7 +9073,10 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
             }
             // Generic Array.prototype methods accept array-likes and strings.
             // Mutating methods are excluded because their writes would be lost.
-            if (std.mem.eql(u8, builtin_name, "Array") and isReadonlyArrayMethod(method_name)) {
+            // Search methods iterate present indices themselves so huge
+            // sparse lengths never densify.
+            const is_sparse_search = std.mem.eql(u8, method_name, "indexOf") or std.mem.eql(u8, method_name, "lastIndexOf") or std.mem.eql(u8, method_name, "includes") or std.mem.eql(u8, method_name, "every") or std.mem.eql(u8, method_name, "some");
+            if (!is_sparse_search and std.mem.eql(u8, builtin_name, "Array") and isReadonlyArrayMethod(method_name)) {
                 if (arrayLikeMod.toArray(env, recv)) |arr| effective_receiver = .{ .array = arr };
             }
         }

@@ -2,6 +2,7 @@ const std = @import("std");
 const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
+const arrayLike = @import("array_like.zig");
 
 /// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
 /// plain @intFromFloat panics on NaN/Infinity/out-of-range.
@@ -39,14 +40,52 @@ fn valEq(l: Types.Value, r: Types.Value) bool {
         .void => r == .void,
         .null => r == .null,
         .hole => r == .void,
+        .js_object => |lo| r == .js_object and lo == r.js_object,
+        .array => |la| r == .array and la == r.array,
+        .object => |lo| r == .object and lo == r.object,
+        .regexp => |lr| r == .regexp and lr == r.regexp,
+        .symbol => |ls| r == .symbol and ls == r.symbol,
+        .function => |lf| r == .function and lf == r.function,
+        .closure => |lc| r == .closure and lc == r.closure,
+        .generator => |lg| r == .generator and lg == r.generator,
+        .iterator => |li| r == .iterator and li == r.iterator,
         else => false,
     };
 }
 
 pub fn IndexOf(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    _ = env;
     if (args.len < 2) return .{ .value = .{ .integer = -1 } };
-    if (args[0] != .array) return .{ .value = .{ .integer = -1 } };
+    if (args[0] != .array) {
+        // Sparse array-like: iterate present indices only.
+        if (args[0] != .js_object and args[0] != .string) return .{ .value = .{ .integer = -1 } };
+        const total = arrayLike.sourceLength(args[0]);
+        var from_index: i64 = 0;
+        if (args.len > 2) {
+            from_index = switch (args[2]) {
+                .integer => |i| i,
+                .float => |f| satI64(f),
+                else => 0,
+            };
+        }
+        if (from_index < 0) from_index = @max(0, @as(i64, @intCast(total)) + from_index);
+        const from_usize: usize = if (from_index > 0) @intCast(from_index) else 0;
+        if (arrayLike.presentIndices(env, args[0])) |idxs| {
+            defer env.allocator.free(idxs);
+            for (idxs) |idx| {
+                if (idx < from_usize) continue;
+                const v = arrayLike.getAtPresent(env, args[0], idx);
+                if (v != .hole and valEq(v, args[1])) return .{ .value = .{ .integer = @intCast(idx) } };
+            }
+            return .{ .value = .{ .integer = -1 } };
+        }
+        // Strings: linear scan (bounded by actual length).
+        var i: usize = from_usize;
+        while (i < total) : (i += 1) {
+            const v = arrayLike.getAtPresent(env, args[0], i);
+            if (v != .hole and valEq(v, args[1])) return .{ .value = .{ .integer = @intCast(i) } };
+        }
+        return .{ .value = .{ .integer = -1 } };
+    }
 
     const source = args[0].array;
     const search_element = args[1];
