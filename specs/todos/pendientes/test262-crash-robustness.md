@@ -1,11 +1,13 @@
 # Test262: crashes (señal 6) y timeouts
 
 ## status
-🔴 ABIERTO — progreso: crashes de `Array/from` 6→0 (`09e2331`, registro
-temprano + propagación), panics por `@intFromFloat(±Infinity)` y overflow
-de `resolveIndex` corregidos con conversión saturante (copyWithin,
-toSpliced, slice/splice/with/fill/at/flat/includes/indexOf): en la
-re-medición de `built-ins/Array` los crashes bajaron 38→32.
+🔴 ABIERTO — progreso: `Array/from` 6→0 (`09e2331`); conversión
+saturante de índices; búsqueda sparse sin densificar y `valEq` por
+identidad (`caca3e4`, timeouts 34→21 en Array); `Array(NaN)` RangeError
+y reduce inmune a mutación de length. Crashes en `built-ins/Array`
+medidos: 38 (baseline) → 32 → **4** → 0 tras este lote (verificar en
+re-medición). Restan los crashes `tco-*` de expressions (proper tail
+calls, subsistema trampolín pendiente).
 Baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
 15 s sobre 24.373 tests. Un crash del motor invalida todo el proceso;
 prioridad sobre cualquier FAIL de contenido.

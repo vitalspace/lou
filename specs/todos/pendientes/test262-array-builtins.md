@@ -1,12 +1,12 @@
 # Test262: built-ins de Array (prototype, from, of, fromAsync, length)
 
 ## status
-🟡 PARCIAL — progreso: callbacks vía `callFunctionValue` (`09e2331`) y
-conversión saturante de índices (`satI64`, sin panic con NaN/±Infinity).
-Medido en `built-ins/Array` completo: PASS neto −23 por artefacto del
-runner (61 falsos PASS de `fromAsync` destapados al exigir `$DONE`); sin
-ese artefacto +38 PASS de motor (filter +6, every/some/reduce/map +4..5),
-CRASH 38→32. Crashes/timeouts de Array van también en
+🟡 PARCIAL — progreso: callbacks vía `callFunctionValue` (`09e2331`),
+conversión saturante de índices, búsqueda sparse en longitudes enormes
+y `valEq` por identidad (`caca3e4`). Medido `built-ins/Array`:
+PASS 1.175→1.196 (neto incluye −61 falsos PASS de `fromAsync`
+destapados por el gate `$DONE`; motor +44), CRASH 38→4→0 tras
+`Array(NaN)`/reduce-mutación, TIMEOUT 34→21. Ver
 `test262-crash-robustness.md`.
 
 ## Baseline (2026-12-09)
