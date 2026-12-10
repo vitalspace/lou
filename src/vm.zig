@@ -2294,38 +2294,41 @@ pub const VM = struct {
                     self.push(if (a == .null or a == .void) b else a);
                 },
                 .bit_and => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
                     self.push(.{ .integer = a & b });
                 },
                 .bit_or => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
                     self.push(.{ .integer = a | b });
                 },
                 .bit_xor => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
                     self.push(.{ .integer = a ^ b });
                 },
                 .bit_not => {
-                    const a = toInt(self.pop());
+                    const a = vmToInt32(self.pop());
                     self.push(.{ .integer = ~a });
                 },
                 .left_shift => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
-                    self.push(.{ .integer = a << @intCast(b) });
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
+                    const amt: u5 = @intCast(@as(u64, @bitCast(b)) & 0x1f);
+                    self.push(.{ .integer = @as(i64, @as(i32, @intCast(a)) << amt) });
                 },
                 .right_shift => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
-                    self.push(.{ .integer = a >> @intCast(b) });
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
+                    const amt: u5 = @intCast(@as(u64, @bitCast(b)) & 0x1f);
+                    self.push(.{ .integer = a >> amt });
                 },
                 .unsigned_right_shift => {
-                    const b = toInt(self.pop());
-                    const a = toInt(self.pop());
-                    self.push(.{ .integer = @as(i64, @as(u32, @bitCast(@as(i32, @truncate(a)))) >> @as(u5, @intCast(b & 0x1f))) });
+                    const b = vmToInt32(self.pop());
+                    const a = vmToInt32(self.pop());
+                    const amt: u5 = @intCast(@as(u64, @bitCast(b)) & 0x1f);
+                    self.push(.{ .integer = @as(i64, @as(u32, @bitCast(@as(i32, @intCast(a)))) >> amt) });
                 },
                 .pop => _ = self.pop(),
                 .dup => {
@@ -4096,9 +4099,29 @@ fn stringToNumber(s: []const u8) f64 {
 fn toInt(v: Value) i64 {
     return switch (v) {
         .integer => |i| i,
-        .float => |f| @intFromFloat(f),
+        .float => |f| satI64Vm(f),
         else => 0,
     };
+}
+
+fn satI64Vm(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
+/// ES ToInt32 for the VM bit operators.
+fn vmToInt32(v: Value) i64 {
+    const f: f64 = switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |x| x,
+        else => return 0,
+    };
+    if (std.math.isNan(f) or std.math.isInf(f)) return 0;
+    const m = @mod(@trunc(f), 4294967296.0);
+    const u: u64 = @intFromFloat(if (m >= 0) m else m + 4294967296.0);
+    return @as(i64, @as(i32, @bitCast(@as(u32, @intCast(u)))));
 }
 
 /// Convert an arbitrary Value to a *BigIntValue for arithmetic purposes.

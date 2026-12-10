@@ -30,6 +30,33 @@ const CjsRecord = env_mod.CjsRecord;
 
 pub const Environment = env_mod.Environment;
 
+/// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0).
+pub fn satI64(f: f64) i64 {
+    if (std.math.isNan(f)) return 0;
+    if (f >= 9223372036854775807.0) return std.math.maxInt(i64);
+    if (f <= -9223372036854775808.0) return std.math.minInt(i64);
+    return @intFromFloat(f);
+}
+
+/// ES ToInt32: modulo 2^32 into signed range (NaN/Infinity -> 0).
+pub fn toInt32(f: f64) i64 {
+    if (std.math.isNan(f) or std.math.isInf(f)) return 0;
+    const t = @trunc(f);
+    const m = @mod(t, 4294967296.0);
+    const u: u64 = @intFromFloat(if (m >= 0) m else m + 4294967296.0);
+    const as_i32: i32 = @bitCast(@as(u32, @intCast(u)));
+    return as_i32;
+}
+
+/// ES ToUint32.
+pub fn toUint32(f: f64) u32 {
+    if (std.math.isNan(f) or std.math.isInf(f)) return 0;
+    const t = @trunc(f);
+    const m = @mod(t, 4294967296.0);
+    const u: u64 = @intFromFloat(if (m >= 0) m else m + 4294967296.0);
+    return @intCast(u);
+}
+
 fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayList(ast.Value) {
     var result = try std.ArrayList(ast.Value).initCapacity(env.allocator, args_nodes.len);
     errdefer result.deinit(env.allocator);
@@ -2655,7 +2682,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 const val = try evaluate(b.right, env);
                 return switch (val) {
                     .integer => |iv| .{ .integer = ~iv },
-                    .float => |fv| .{ .integer = ~@as(i64, @intFromFloat(fv)) },
+                    .float => |fv| .{ .integer = ~toInt32(fv) },
                     else => return error.TypeMismatch,
                 };
             }
@@ -3279,13 +3306,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 .NotEqual => .{ .boolean = left_num != right_num },
                 .StrictEqual => .{ .boolean = left_num == right_num },
                 .StrictNotEqual => .{ .boolean = left_num != right_num },
-                .BitAnd => .{ .integer = @as(i64, @intFromFloat(left_num)) & @as(i64, @intFromFloat(right_num)) },
-                .BitOr => .{ .integer = @as(i64, @intFromFloat(left_num)) | @as(i64, @intFromFloat(right_num)) },
-                .BitXor => .{ .integer = @as(i64, @intFromFloat(left_num)) ^ @as(i64, @intFromFloat(right_num)) },
-                .LeftShift => .{ .integer = @as(i64, @intFromFloat(left_num)) << @intCast(@as(i64, @intFromFloat(right_num))) },
-                .RightShift => .{ .integer = @as(i64, @intFromFloat(left_num)) >> @intCast(@as(i64, @intFromFloat(right_num))) },
+                .BitAnd => .{ .integer = toInt32(left_num) & toInt32(right_num) },
+                .BitOr => .{ .integer = toInt32(left_num) | toInt32(right_num) },
+                .BitXor => .{ .integer = toInt32(left_num) ^ toInt32(right_num) },
+                .LeftShift => .{ .integer = toInt32(left_num) << @as(u5, @intCast(@as(u64, @bitCast(toInt32(right_num))) & 0x1f)) },
+                .RightShift => .{ .integer = toInt32(left_num) >> @as(u5, @intCast(@as(u64, @bitCast(toInt32(right_num))) & 0x1f)) },
                 .UnsignedRightShift => .{
-                    .integer = @as(i64, @as(u32, @bitCast(@as(i32, @truncate(@as(i64, @intFromFloat(left_num)))))) >> @as(u5, @intCast(@as(u64, @bitCast(@as(i64, @intFromFloat(right_num)))) & 0x1f))),
+                    .integer = @as(i64, toUint32(left_num) >> @as(u5, @intCast(@as(u64, @bitCast(toInt32(right_num))) & 0x1f))),
                 },
                 else => return error.UnsupportedOperator,
             };
