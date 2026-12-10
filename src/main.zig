@@ -353,11 +353,11 @@ pub fn main(init: std.process.Init) !void {
         if (env_.getBuiltinPrototype(name)) |proto| {
             const tag = try std.fmt.allocPrint(allocator, "Intl.{s}", .{name});
             try env_.owned_strings.append(allocator, tag);
-            try proto.properties.put("@@toStringTag", .{ .string = tag });
+            try proto.slotSet("@@toStringTag", .{ .string = tag });
         }
     }
     if (env_.getBuiltinPrototype("Iterator")) |proto| {
-        try proto.properties.put("@@toStringTag", .{ .string = "Iterator" });
+        try proto.slotSet("@@toStringTag", .{ .string = "Iterator" });
     }
     // Error subtypes inherit from Error.prototype so `e.toString()` resolves
     // to Error.prototype.toString instead of Object.prototype.toString.

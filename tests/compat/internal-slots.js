@@ -102,3 +102,12 @@ const primWrapper = new Number(5);
 primWrapper["@@primitive"] = 9;
 console.log("wrapper user @@primitive: " + primWrapper["@@primitive"] + "/" + primWrapper.valueOf());
 console.log("getter tag: " + Object.prototype.toString.call(new Intl.NumberFormat("en")));
+
+// @@toStringTag: el tag vive en slots; la clave string no lo alcanza,
+// la clave símbolo well-known sí (también vía in/Reflect).
+console.log("tag string: " + new Intl.NumberFormat("en")["@@toStringTag"] + "/" + Math["@@toStringTag"] + "/" + JSON["@@toStringTag"] + "/" + Intl["@@toStringTag"]);
+console.log("tag symbol: " + new Intl.NumberFormat("en")[Symbol.toStringTag] + "/" + Math[Symbol.toStringTag] + "/" + JSON[Symbol.toStringTag] + "/" + Intl[Symbol.toStringTag]);
+console.log("tag in/reflect: " + (Symbol.toStringTag in new Intl.NumberFormat("en")) + "/" + Reflect.get(new Intl.NumberFormat("en"), Symbol.toStringTag) + "/" + Reflect.get(new Intl.NumberFormat("en"), "@@toStringTag") + "/" + Reflect.has(new Intl.NumberFormat("en"), "@@toStringTag"));
+console.log("tag own: " + new Intl.NumberFormat("en").hasOwnProperty(Symbol.toStringTag) + "/" + Object.getOwnPropertyDescriptor(new Intl.NumberFormat("en"), Symbol.toStringTag));
+console.log("tag proto: " + Intl.NumberFormat.prototype["@@toStringTag"] + "/" + Intl.NumberFormat.prototype[Symbol.toStringTag]);
+console.log("tag for-key: " + new Intl.NumberFormat("en")[Symbol.for("toStringTag")]);

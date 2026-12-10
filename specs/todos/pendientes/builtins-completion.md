@@ -55,8 +55,9 @@ de wrappers, Promise, Temporal, iteradores y datos de host
 (`structuredClone` clona slots; asignar `set["@@setValues"]` o
 `set["@@type"]` ya es propiedad de usuario independiente, verificado
 contra Node). Solo quedan en `properties` las claves-símbolo well-known
-(`@@iterator`, `@@toStringTag`, `@@species`, …) hasta que exista un
-namespace de símbolos separado
+(`@@iterator`, `@@species`, …) hasta que exista un namespace de símbolos
+separado; `@@toStringTag` ya vive en slots y solo se alcanza vía el
+símbolo well-known (fallback por origen en el lookup, `in` y Reflect)
 ([`internal-slots.md`](../../objects/internal-slots.md)). El global
 `Iterator` como constructor abstracto quedó cerrado (fixture
 `iterator-constructor`): prototipo explícito con `@@toStringTag`,

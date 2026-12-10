@@ -177,6 +177,27 @@ pub const ObjectValue = struct {
         _ = this.slots.swapRemove(key);
     }
 
+    /// First slot value for `key` walking the prototype chain.
+    pub fn slotChainGet(this: *const ObjectValue, key: []const u8) ?Value {
+        var cur: ?*const ObjectValue = this;
+        while (cur) |o| {
+            if (o.slotGet(key)) |v| return v;
+            cur = o.prototype;
+        }
+        return null;
+    }
+
+    /// Whether any link in the prototype chain has `key` as a user
+    /// property (own slots/property lookup semantics stay separate).
+    pub fn hasPropertyInChain(this: *const ObjectValue, key: []const u8) bool {
+        var cur: ?*const ObjectValue = this;
+        while (cur) |o| {
+            if (o.properties.get(key) != null) return true;
+            cur = o.prototype;
+        }
+        return false;
+    }
+
     /// Attributes for an own property. A missing entry means the
     /// property was created by assignment and still has the ES defaults.
     pub fn descriptorOf(this: *const ObjectValue, key: []const u8) PropertyDescriptor {

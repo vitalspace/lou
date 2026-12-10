@@ -16,7 +16,7 @@ pub fn IntlConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         return .{ .value = .{ .void = {} } };
     };
     obj.slotSet("@@type", .{ .string = "Intl" }) catch {};
-    obj.properties.put("@@toStringTag", .{ .string = "Intl" }) catch {};
+    obj.slotSet("@@toStringTag", .{ .string = "Intl" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1725,7 +1725,7 @@ fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*
     obj.slotSet("@@type", .{ .string = tag }) catch {};
     if (std.fmt.allocPrint(env.allocator, "Intl.{s}", .{tag})) |tag_name| {
         env.owned_strings.append(env.allocator, tag_name) catch {};
-        obj.properties.put("@@toStringTag", .{ .string = tag_name }) catch {};
+        obj.slotSet("@@toStringTag", .{ .string = tag_name }) catch {};
     } else |_| {}
     const owned_locale = env.allocator.dupe(u8, locale) catch locale;
     env.owned_strings.append(env.allocator, owned_locale) catch {};
@@ -2033,10 +2033,10 @@ fn resolveLocale(env: *Types.Environment, value: Types.Value) ?[]const u8 {
 }
 
 fn propString(obj: *Types.ObjectValue, key: []const u8) ?[]const u8 {
-    // Resolved-option slots live in the slots map; brand tags (`@@type`,
-    // `@@toStringTag`) still live in properties during the B2 phase, so
-    // fall back to properties when no slot matches. User assignment of
-    // the same string key never reaches here ahead of the slot.
+    // Resolved-option slots live in the slots map; fall back to
+    // properties when no slot matches (protocol keys like @@iterator
+    // still live there). User assignment of the same string key never
+    // reaches here ahead of the slot.
     const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return null;
     return if (v == .string) v.string else null;
 }
@@ -2716,7 +2716,7 @@ fn buildLocaleObject(env: *Types.Environment, base_name: []const u8, language: [
         return null;
     };
     obj.slotSet("@@type", .{ .string = "Locale" }) catch {};
-    obj.properties.put("@@toStringTag", .{ .string = "Intl.Locale" }) catch {};
+    obj.slotSet("@@toStringTag", .{ .string = "Intl.Locale" }) catch {};
     putOwnedString(env, obj, "baseName", base_name);
     putOwnedString(env, obj, "language", language);
     if (script) |s| putOwnedString(env, obj, "script", s);
@@ -3291,7 +3291,7 @@ pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
         return .{ .value = .{ .void = {} } };
     };
     obj.slotSet("@@type", .{ .string = "Collator" }) catch {};
-    obj.properties.put("@@toStringTag", .{ .string = "Intl.Collator" }) catch {};
+    obj.slotSet("@@toStringTag", .{ .string = "Intl.Collator" }) catch {};
 
     const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";
     env.owned_strings.append(env.allocator, locale_owned) catch {};

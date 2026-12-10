@@ -1913,12 +1913,16 @@ pub const VM = struct {
     fn dispatchObjectProtoMethod(stub_name: []const u8, this_val: Value, args: []Value, env: *Environment) anyerror!Value {
         if (std.mem.eql(u8, stub_name, "toString")) {
             if (this_val == .js_object) {
-                if (this_val.js_object.properties.get("@@toStringTag")) |tag| {
-                    if (tag == .string) {
-                        const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
-                        env.owned_strings.append(env.allocator, text) catch {};
-                        return .{ .string = text };
+                var tag_cur: ?*ast.ObjectValue = this_val.js_object;
+                while (tag_cur) |o| {
+                    if (o.properties.get("@@toStringTag") orelse o.slotGet("@@toStringTag")) |tag| {
+                        if (tag == .string) {
+                            const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                            env.owned_strings.append(env.allocator, text) catch {};
+                            return .{ .string = text };
+                        }
                     }
+                    tag_cur = o.prototype;
                 }
                 if (this_val.js_object.slotGet("@@type")) |tag| {
                     if (tag == .string) {
@@ -2686,7 +2690,17 @@ pub const VM = struct {
                         if (idx == .symbol) {
                             const prop_name = try std.fmt.allocPrint(self.env.allocator, "@@{s}", .{idx.symbol.property_key});
                             defer self.env.allocator.free(prop_name);
-                            try self.pushProperty(arr, prop_name);
+                            // Well-known Symbol.toStringTag tags live in
+                            // slots; string keys never fall through to them.
+                            if (idx.symbol.id == @intFromEnum(ast.WellKnownSymbol.toStringTag) and !arr.js_object.hasPropertyInChain(prop_name)) {
+                                if (arr.js_object.slotChainGet(prop_name)) |v| {
+                                    self.push(v);
+                                } else {
+                                    try self.pushProperty(arr, prop_name);
+                                }
+                            } else {
+                                try self.pushProperty(arr, prop_name);
+                            }
                         } else {
                             const key = switch (idx) {
                                 .string => |s| s,
@@ -2738,6 +2752,8 @@ pub const VM = struct {
                             self.push(try self.createBuiltinMethodStub(bObjPtr.name, key));
                         } else if (eventEmitterMod.staticProperty(self.env, .{ .object = arr.object }, key)) |prop_val| {
                             self.push(prop_val);
+                        } else if (std.mem.eql(u8, key, "@@toStringTag") and idx != .symbol) {
+                            self.push(.{ .void = {} });
                         } else if (bObjPtr.getProperty(key)) |prop_val| {
                             self.push(prop_val);
                         } else {

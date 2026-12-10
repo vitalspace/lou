@@ -35,7 +35,11 @@ fn keyString(env: *Types.Environment, v: Types.Value) ?[]const u8 {
             env.owned_strings.append(env.allocator, s) catch {};
             break :blk s;
         },
-        .symbol => |sym| sym.description,
+        .symbol => |sym| blk: {
+            const key = Ast.symbolPropertyName(env.allocator, sym.property_key) catch return null;
+            env.owned_strings.append(env.allocator, key) catch {};
+            break :blk key;
+        },
         else => null,
     };
 }
@@ -148,6 +152,11 @@ fn requireObject(env: *Types.Environment, v: Types.Value, method: []const u8) bo
 pub fn Get(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2 or !requireObject(env, args[0], "get")) return .{ .value = .{ .void = {} } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .void = {} } };
+    // Well-known Symbol.toStringTag tags live in slots; only the symbol
+    // key (not the same string) falls through to them.
+    if (args[1] == .symbol and args[1].symbol.id == @intFromEnum(Ast.WellKnownSymbol.toStringTag) and args[0] == .js_object and !args[0].js_object.hasPropertyInChain(key)) {
+        if (args[0].js_object.slotChainGet(key)) |v| return .{ .value = v };
+    }
     return .{ .value = getProperty(args[0], key, env) };
 }
 
@@ -162,6 +171,9 @@ pub fn Set(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 pub fn Has(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2 or !requireObject(env, args[0], "has")) return .{ .value = .{ .boolean = false } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .boolean = false } };
+    if (args[1] == .symbol and args[1].symbol.id == @intFromEnum(Ast.WellKnownSymbol.toStringTag) and args[0] == .js_object) {
+        if (args[0].js_object.slotChainGet(key) != null) return .{ .value = .{ .boolean = true } };
+    }
     return .{ .value = .{ .boolean = hasProperty(args[0], key) } };
 }
 

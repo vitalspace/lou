@@ -912,7 +912,7 @@ fn buildModuleNamespace(env: *Environment, exports: *const std.StringHashMap(ast
     while (it.next()) |entry| {
         try obj.properties.put(entry.key_ptr.*, entry.value_ptr.*);
     }
-    try obj.properties.put("@@toStringTag", .{ .string = "Module" });
+    try obj.slotSet("@@toStringTag", .{ .string = "Module" });
     obj.extensible = false;
     return .{ .js_object = obj };
 }
@@ -1946,6 +1946,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (isAccessorValue(v)) return .{ .void = {} };
                         return v;
                     }
+                    // The well-known Symbol.toStringTag tag lives in the
+                    // slots map (internal storage); a plain string key
+                    // must never reach it.
+                    if (index_val == .symbol and index_val.symbol.id == @intFromEnum(ast.WellKnownSymbol.toStringTag)) {
+                        if (o.slotGet(key)) |v| return v;
+                    }
                     cur = o.prototype;
                 }
                 return .{ .void = {} };
@@ -1976,7 +1982,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (std.mem.eql(u8, key, "length")) {
                     if (builtinsTypes.builtinConstructorLength(impl.name)) |declared| return .{ .integer = declared };
                 }
-                if (impl.getProperty(key)) |v| return v;
+                if (impl.getProperty(key)) |v| {
+                    // @@toStringTag table entries are symbol-keyed
+                    // properties; the same string key must not reach them.
+                    if (std.mem.eql(u8, key, "@@toStringTag") and index_val != .symbol) return .{ .void = {} };
+                    return v;
+                }
                 if (impl.getStaticMethod(key) != null) return try createBuiltinMethodStub(env, impl.name, key);
                 return .{ .void = {} };
             }
@@ -3009,6 +3020,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         var cur: ?*ast.ObjectValue = obj;
                         while (cur) |o| {
                             if (o.properties.contains(key)) break :blk .{ .boolean = true };
+                            if (left == .symbol and left.symbol.id == @intFromEnum(ast.WellKnownSymbol.toStringTag) and o.slotHas(key)) break :blk .{ .boolean = true };
                             // String "#x" in obj is a plain property check,
                             // never a PrivateIn brand test.
                             cur = o.prototype;
@@ -9067,12 +9079,16 @@ fn invokeFunctionHelper(helper: []const u8, args: []const ast.Value, target: ?as
 fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, args: []const ast.Value, env: *Environment) anyerror!ast.Value {
     if (std.mem.eql(u8, stub_name, "toString")) {
         if (this_val == .js_object) {
-            if (this_val.js_object.properties.get("@@toStringTag")) |tag| {
-                if (tag == .string) {
-                    const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
-                    env.owned_strings.append(env.allocator, text) catch {};
-                    return .{ .string = text };
+            var tag_cur: ?*ast.ObjectValue = this_val.js_object;
+            while (tag_cur) |o| {
+                if (o.properties.get("@@toStringTag") orelse o.slotGet("@@toStringTag")) |tag| {
+                    if (tag == .string) {
+                        const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                        env.owned_strings.append(env.allocator, text) catch {};
+                        return .{ .string = text };
+                    }
                 }
+                tag_cur = o.prototype;
             }
             if (this_val.js_object.slotGet("@@type")) |tag| {
                 if (tag == .string) {

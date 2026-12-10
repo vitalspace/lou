@@ -55,7 +55,7 @@ URL/Blob/Abort). `new Set()["@@type"] === undefined` y asignarlo como
 string no afecta al conjunto (fixture `internal-slots`, contra Node).
 
 Lo único que sigue en `properties` por diseño son las claves-símbolo
-well-known —`@@iterator`, `@@asyncIterator`, `@@toStringTag`,
+well-known —`@@iterator`, `@@asyncIterator`,
 `@@species`, `@@unscopables`, `@@toPrimitive`, `@@dispose`, …— porque en
 ECMAScript son propiedades indexadas por símbolo de verdad, y hasta que
 exista un namespace de símbolos separado (B2 propiamente dicho) su
@@ -63,6 +63,15 @@ codificación es la clave `@@nombre` en `properties`. Esa codificación
 comparte espacio con los strings de usuario: `obj["@@toStringTag"]`
 sigue devolviendo el tag. `structuredClone` ya clona slots (incluidos
 typed arrays y errores).
+
+`@@toStringTag` se migró a slots (2026-12-10) pese a ser clave-símbolo:
+el fallback a slots en el lookup se activa solo cuando la clave proviene
+del símbolo well-known (`id` del enum, no de `Symbol.for("toStringTag")`)
+en acceso por símbolo (AST y VM), `in` y `Reflect.get/has`; la misma
+clave como string devuelve `undefined` (fixture `internal-slots`). Las
+entradas `@@toStringTag` de las tablas de `Math`/`JSON`/`Intl` solo se
+sirven a claves-símbolo. De paso se corrigió `keyString` de Reflect, que
+convertía símbolos por `description` en vez de por `property_key`.
 
 ## Problema
 
@@ -206,8 +215,9 @@ resolverlo.
    - Resto hecha (2026-12-10): tags, maquinaria de stubs, wrappers,
      Promise, Temporal, iteradores/destructuring y host en slots.
      Solo quedan en `properties` las claves-símbolo well-known
-     (`@@iterator`, `@@toStringTag`, `@@species`, …), que son
-     propiedades-símbolo reales hasta el namespace separado (B2).
+     (`@@iterator`, `@@species`, …), que son propiedades-símbolo
+     reales hasta el namespace separado (B2). `@@toStringTag` migró a
+     slots con fallback solo para el símbolo well-known en el lookup.
 
 ## Matriz de aceptación
 
@@ -221,7 +231,7 @@ resolverlo.
 | `Object.getOwnPropertyNames(new Set())` | `[]` |
 | `Object.getOwnPropertyNames(new Intl.NumberFormat())` | `[]` |
 | `new Error("x").hasOwnProperty("name")` | `false` |
-| `new Set()["@@type"]` | `undefined` (hecho: el tag vive en slots; `obj["@@toStringTag"]` sigue filtrando hasta el namespace de símbolos separado, B2) |
+| `new Set()["@@type"]` | `undefined` (hecho: el tag vive en slots). `new Intl.NumberFormat()["@@toStringTag"]` también `undefined` como string; su valor solo es alcanzable vía `Symbol.toStringTag` (fallback well-known en el lookup) |
 | `new Set([1])["@@setValues"]` | `undefined`; asignarlo como string crea propiedad de usuario sin tocar el conjunto (B1, cubierto en el fixture) |
 | `Object.keys(...)` de todos los anteriores | `[]` (ya pasa) |
 
