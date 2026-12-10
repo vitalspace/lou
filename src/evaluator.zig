@@ -7939,6 +7939,21 @@ fn awaitValue(env: *Environment, value: ast.Value) anyerror!ast.Value {
         drainPromiseJobs(env);
         state = promiseMod.promiseState(value);
     }
+    if (std.mem.eql(u8, state, "pending")) {
+        // The promise may settle from a timer/poll callback: drive the
+        // event loop synchronously until it settles (bounded reentrancy).
+        const event_loop = @import("event_loop.zig");
+        const Ctx = struct {
+            target: ast.Value,
+            fn done(self: @This(), e: *Environment) bool {
+                _ = e;
+                const s = promiseMod.promiseState(self.target);
+                return !std.mem.eql(u8, s, "pending");
+            }
+        };
+        _ = event_loop.runTimersUntil(env, Ctx, .{ .target = value }, Ctx.done);
+        state = promiseMod.promiseState(value);
+    }
     if (std.mem.eql(u8, state, "fulfilled")) return promiseMod.promiseValue(value);
     if (std.mem.eql(u8, state, "rejected")) {
         env.throw_hit = true;

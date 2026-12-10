@@ -141,6 +141,9 @@ pub const Environment = struct {
     /// Root-only: true while a timer callback is running, so timers it
     /// registers are deferred to the next timers phase.
     in_timer_callback: bool = false,
+    /// Root-only: true while `await` drains timers synchronously, so
+    /// nested awaits do not reenter the timer loop.
+    in_await_drain: bool = false,
     /// Root-only: name of the script currently being executed.
     source_name: []const u8 = "<script>",
     current_call_line: u32 = 0,

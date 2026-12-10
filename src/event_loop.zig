@@ -377,6 +377,66 @@ fn reportUnhandledRejections(env: *Environment) void {
     }
 }
 
+/// Run timers (advancing virtual time and sleeping like the main loop)
+/// until `is_done` reports true or no ref timer remains. Used by
+/// `awaitValue` so `await` on a timer-resolved promise yields its value
+/// instead of `undefined`. Returns true when the condition was met.
+pub fn runTimersUntil(env: *Environment, comptime ctx: type, context: ctx, is_done: *const fn (ctx, *Environment) bool) bool {
+    const root = env.root();
+    if (root.in_await_drain) return is_done(context, env);
+    root.in_await_drain = true;
+    defer root.in_await_drain = false;
+
+    var iterations: usize = 0;
+    while (root.exit_code == null) {
+        iterations += 1;
+        if (iterations > 100000) break;
+        _ = drainNextTicks(env);
+        evaluator.drainPromiseJobs(env);
+        if (is_done(context, env)) return true;
+        if (env.throw_hit) return is_done(context, env);
+        pollHandles(env);
+        _ = drainNextTicks(env);
+        evaluator.drainPromiseJobs(env);
+        if (is_done(context, env)) return true;
+        if (!hasRefTimer(root) and !hasActivePoll(root)) break;
+        const index = findNextTimer(root) orelse {
+            if (root.io) |io| {
+                std.Io.sleep(io, std.Io.Duration.fromMilliseconds(1), .awake) catch {};
+            }
+            continue;
+        };
+        const timer = root.event_timers.items[index];
+        if (timer.due_ms > root.event_now_ms) {
+            if (root.io) |io| {
+                const wait_ms = timer.due_ms - root.event_now_ms;
+                if (wait_ms > 0 and wait_ms < @as(f64, std.math.maxInt(i32))) {
+                    const sleep_ms: f64 = if (hasActivePoll(root)) @min(wait_ms, 4.0) else wait_ms;
+                    const duration = std.Io.Duration.fromMilliseconds(@intFromFloat(@ceil(sleep_ms)));
+                    std.Io.sleep(io, duration, .awake) catch {};
+                    if (sleep_ms < wait_ms) continue;
+                }
+            }
+            root.event_now_ms = timer.due_ms;
+        }
+        if (timer.interval_ms) |interval| {
+            const current = &root.event_timers.items[index];
+            current.due_ms = root.event_now_ms + @max(interval, 1);
+        } else {
+            root.event_timers.items[index].cancelled = true;
+        }
+        const args = root.allocator.dupe(Value, timer.args) catch continue;
+        defer root.allocator.free(args);
+        root.in_timer_callback = true;
+        defer root.in_timer_callback = false;
+        _ = evaluator.callFunctionValue(timer.callback, args, env, null) catch {};
+        if (env.throw_hit) return is_done(context, env);
+    }
+    _ = drainNextTicks(env);
+    evaluator.drainPromiseJobs(env);
+    return is_done(context, env);
+}
+
 pub fn runEventLoop(env: *Environment) void {
     const root = env.root();
     while (root.exit_code == null) {
