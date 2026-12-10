@@ -3646,7 +3646,14 @@ pub const Parser = struct {
                 continue;
             }
             // A field without an initializer: `x: number;`.
-            if (this.current_token.type == .Semicolon or this.current_token.type == .RBrace) {
+            // Class fields terminate by ASI too: `#x\nfoo = 1;` ends the
+            // field when the next token starts another member.
+            if (this.current_token.type == .Semicolon or this.current_token.type == .RBrace or
+                this.current_token.type == .Identifier or this.current_token.type == .Static or
+                this.current_token.type == .Hash or this.current_token.type == .LBracket or
+                this.current_token.type == .Multiply or this.current_token.type == .Async or
+                this.current_token.type == .Get or this.current_token.type == .Set)
+            {
                 if (this.current_token.type == .Semicolon) this.nextToken();
                 try fields.append(this.allocator, .{ .name = method_name, .value = null, .is_static = is_static, .key_expr = method_key_expr });
                 continue;
