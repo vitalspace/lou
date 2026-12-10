@@ -20,8 +20,10 @@ de CI más amplia y estable.
 - `tests/compat/`: 187 PASS, 0 FAIL (verificado 2026-12-09 con
   `zig build test`).
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
-- **Baseline de adopción completo (2026-12-09, binario `268d794`)** —
-  detalle y clusters en [`../test262-fail-report.md`](../test262-fail-report.md):
+- **Baseline de adopción completo (2026-12-09, binario `268d794`)** y
+  consolidado posterior (corrida integral `postfix9`, binario
+  pre-IteratorClose): **17.817 PASS / 24.373 (73,1%)**, crashes 69→27.
+  Detalle en [`../test262-fail-report.md`](../test262-fail-report.md):
 
   | Suite | Total | PASS | FAIL | CRASH | % PASS |
   |---|---|---|---|---|---|
@@ -29,7 +31,8 @@ de CI más amplia y estable.
   | `language/statements` | 9.455 | 3.874 | 5.580 | 1 | 41,0% |
   | `language/literals` | 536 | 491 | 45 | 0 | 91,6% |
   | `built-ins/Array` | 3.089 | 1.175 | 1.876 | 38 | 38,0% |
-  | **Total** | **24.373** | **11.155** | **13.149** | **69** | **45,8%** |
+  | **Total (2026-12-09)** | **24.373** | **11.155** | **13.149** | **69** | **45,8%** |
+  | **Total (consolidado)** | **24.373** | **17.817** | **6.529** | **27** | **73,1%** |
 
   SKIP=0. Generado con el runner por subdirectorios en paralelo (8
   workers); la partición no cambia resultados por test.
