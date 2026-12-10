@@ -3153,6 +3153,11 @@ pub const Parser = struct {
 
         const consequence = try this.parseStatement();
 
+        // The consequence statement may leave a trailing ';' unconsumed
+        // (e.g. `return 1;` — the caller loop normally eats it). Absorb
+        // it here so a following `else` is still found.
+        if (this.current_token.type == .Semicolon) this.nextToken();
+
         var alternative: ?*ast.Node = null;
         if (this.current_token.type == .Else) {
             this.nextToken(); // consume 'else'

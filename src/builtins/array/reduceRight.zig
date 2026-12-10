@@ -7,6 +7,7 @@ const evaluate = @import("../../evaluator.zig").evaluate;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
 const ocIndex = @import("../../evaluator.zig").ocIndex;
 const throwError = @import("../error.zig").throwError;
+const arrayLike = @import("array_like.zig");
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (arg) {
@@ -48,45 +49,33 @@ fn resolveNodesCb(arg: Types.Value, env: *Types.Environment) Types.Value {
 
 pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2) return .{ .value = .{ .void = {} } };
-    if (args[0] != .array) return .{ .value = .{ .void = {} } };
 
-    const source = args[0].array;
+    if (args[0] != .array and args[0] != .js_object and args[0] != .string) return .{ .value = .{ .void = {} } };
 
+    const total = arrayLike.sourceLength(args[0]);
     const has_initial = args.len > 2;
 
-    if (source.elements.items.len == 0) {
-        if (has_initial) return .{ .value = args[2] };
-        _ = throwError(env, "TypeError", .{ .string = "Reduce of empty array with no initial value" });
-        return .{ .value = .{ .void = {} } };
-    }
-
+    if (total == 0 and has_initial) return .{ .value = args[2] };
     if (args[1] != .string and !callbackThrow.requireCallable(env, resolveNodesCb(args[1], env))) return .{ .value = .{ .void = {} } };
     const func_node = getFuncNode(args[1], env) orelse {
         return .{ .value = .{ .void = {} } };
     };
     const callback_fn: Types.Value = if (args[1] == .string) .{ .function = @ptrCast(func_node) } else args[1];
 
-
-
     var accumulator: Types.Value = undefined;
-    var i: usize = 0;
+    var i: usize = total;
 
     if (has_initial) {
         accumulator = args[2];
-        i = source.elements.items.len;
     } else {
-        // Find first non-hole element from the right (through getters)
+        // Find first present element from the right (live HasProperty + Get).
         var found = false;
-        i = source.elements.items.len;
         while (i > 0) {
             i -= 1;
-            if (!hasIndexPresent(env, args[0], i)) continue;
-            const elem = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
-            if (elem != .hole) {
-                accumulator = elem;
-                found = true;
-                break;
-            }
+            if (!arrayLike.hasPresent(env, args[0], i)) continue;
+            accumulator = arrayLike.getPresent(env, args[0], i);
+            found = true;
+            break;
         }
         if (!found) {
             _ = throwError(env, "TypeError", .{ .string = "Reduce of empty array with no initial value" });
@@ -96,9 +85,8 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
     while (i > 0) {
         i -= 1;
-        if (!hasIndexPresent(env, args[0], i)) continue;
-        const element = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
-        if (element == .hole) continue;
+        if (!arrayLike.hasPresent(env, args[0], i)) continue;
+        const element = arrayLike.getPresent(env, args[0], i);
         var cb_args = [_]Types.Value{ accumulator, element, .{ .integer = @intCast(i) }, args[0] };
         accumulator = callFunctionValue(callback_fn, &cb_args, env, .{ .void = {} }) catch {
             if (!env.throw_hit) {

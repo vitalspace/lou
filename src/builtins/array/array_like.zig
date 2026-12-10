@@ -179,6 +179,27 @@ pub fn sourceLength(source: Types.Value) usize {
     };
 }
 
+/// Live ES HasProperty for an integer index on any array-like source
+/// (dense array, plain object, string, or String wrapper). Unlike
+/// `presentIndices` (a snapshot), this re-checks the prototype chain
+/// each call, so properties added during iteration are observed.
+/// Typed arrays and other managed values report via their length.
+pub fn hasPresent(env: *Types.Environment, source: Types.Value, index: usize) bool {
+    if (source == .array or source == .string or source == .js_object) {
+        const ocHasIndexEnv = @import("../../evaluator.zig").ocHasIndexEnv;
+        return ocHasIndexEnv(source, index, env);
+    }
+    return false;
+}
+
+/// Live indexed read (Get) for any array-like source. Returns `.hole`
+/// when the index is absent, mirroring `getAtPresent` semantics.
+pub fn getPresent(env: *Types.Environment, source: Types.Value, index: usize) Types.Value {
+    if (!hasPresent(env, source, index)) return .{ .hole = {} };
+    const ocIndex = @import("../../evaluator.zig").ocIndex;
+    return ocIndex(source, .{ .integer = @intCast(index) }, env) catch .{ .hole = {} };
+}
+
 /// Sorted present canonical indices of an array-like object (data
 /// properties only), in ascending order. Lets search methods iterate
 /// present elements instead of the full declared length.

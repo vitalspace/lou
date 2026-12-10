@@ -9190,7 +9190,7 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
             // Mutating methods are excluded because their writes would be lost.
             // Search methods iterate present indices themselves so huge
             // sparse lengths never densify.
-            const is_sparse_search = std.mem.eql(u8, method_name, "indexOf") or std.mem.eql(u8, method_name, "lastIndexOf") or std.mem.eql(u8, method_name, "includes") or std.mem.eql(u8, method_name, "every") or std.mem.eql(u8, method_name, "some");
+            const is_sparse_search = std.mem.eql(u8, method_name, "indexOf") or std.mem.eql(u8, method_name, "lastIndexOf") or std.mem.eql(u8, method_name, "includes") or std.mem.eql(u8, method_name, "every") or std.mem.eql(u8, method_name, "some") or std.mem.eql(u8, method_name, "reduce") or std.mem.eql(u8, method_name, "reduceRight");
             if (!is_sparse_search and std.mem.eql(u8, builtin_name, "Array") and isReadonlyArrayMethod(method_name)) {
                 if (arrayLikeMod.toArray(env, recv)) |arr| effective_receiver = .{ .array = arr };
             }
@@ -9376,6 +9376,85 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
     return error.InvalidMemberAccess;
 }
 
+/// ES HasProperty for an integer index, evaluated live (own or inherited,
+/// dense or extras/accessor). Index methods use this instead of a
+/// snapshot so properties added or exposed during iteration are seen.
+/// Takes an optional environment: when supplied and the receiver is a
+/// dense array without an explicit prototype link, the builtin
+/// `Array.prototype` is consulted as the final inherited link (where
+/// conformance tests install indexed data properties).
+pub fn ocHasIndexEnv(value: ast.Value, index: usize, env: ?*Environment) bool {
+    return ocHasIndexInner(value, index, env);
+}
+
+pub fn ocHasIndex(value: ast.Value, index: usize) bool {
+    return ocHasIndexInner(value, index, null);
+}
+
+fn ocHasIndexInner(value: ast.Value, index: usize, env: ?*Environment) bool {
+    if (value == .string) {
+        // Index by code point, matching sourceLength/getAtPresent.
+        var i: usize = 0;
+        var n: usize = 0;
+        while (i < value.string.len) {
+            if (n == index) return true;
+            i += std.unicode.utf8ByteSequenceLength(value.string[i]) catch 1;
+            n += 1;
+        }
+        return false;
+    }
+    if (value == .array) {
+        const a = value.array;
+        if (a.extras) |extras| {
+            var buf: [32]u8 = undefined;
+            const k = std.fmt.bufPrint(&buf, "{d}", .{index}) catch return false;
+            if (extras.properties.contains(k)) return true;
+        }
+        if (index < a.elements.items.len and a.elements.items[index] != .hole) return true;
+        // Inherited indices (e.g. Array.prototype[1]) still count.
+        var cur: ?*ast.ObjectValue = if (a.prototype_set) a.prototype else null;
+        while (cur) |o| {
+            var buf: [32]u8 = undefined;
+            const k = std.fmt.bufPrint(&buf, "{d}", .{index}) catch return false;
+            if (o.properties.contains(k)) return true;
+            cur = o.prototype;
+        }
+        if (env) |e| {
+            if (e.getBuiltinPrototype("Array")) |proto| {
+                var buf: [32]u8 = undefined;
+                const k = std.fmt.bufPrint(&buf, "{d}", .{index}) catch return false;
+                if (proto.properties.contains(k)) return true;
+            }
+        }
+        return false;
+    }
+    if (value == .js_object) {
+        // String wrapper objects: indices delegate to the primitive.
+        const obj = value.js_object;
+        if (obj.properties.get("@@type")) |tag| {
+            if (tag == .string and std.mem.eql(u8, tag.string, "String")) {
+                if (obj.properties.get("@@primitive")) |prim| {
+                    if (prim == .string) return ocHasIndex(prim, index);
+                }
+            }
+        }
+        var buf: [32]u8 = undefined;
+        const k = std.fmt.bufPrint(&buf, "{d}", .{index}) catch return false;
+        var cur: ?*ast.ObjectValue = obj;
+        while (cur) |o| {
+            if (o.properties.contains(k)) return true;
+            cur = o.prototype;
+        }
+        return false;
+    }
+    if (value == .object) {
+        // Builtin objects (e.g. arguments object is js_object; typed
+        // arrays go through ocIndex elsewhere). No generic indices.
+        return false;
+    }
+    return false;
+}
+
 pub fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerror!ast.Value {
     if (proxyMod.isProxy(value)) {
         const key = try ocKeyString(index_val, env);
@@ -9428,8 +9507,25 @@ pub fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerr
             }
             if (i < value.array.elements.items.len) {
                 const v = value.array.elements.items[i];
-                if (v == .hole) return .{ .void = {} };
-                return v;
+                if (v != .hole) return v;
+                // Hole falls through to the inherited chain below.
+            } else {
+                // Out-of-range hole: inherited chain still applies.
+            }
+            {
+                var buf: [32]u8 = undefined;
+                const k = std.fmt.bufPrint(&buf, "{d}", .{i}) catch "";
+                var cur: ?*ast.ObjectValue = if (value.array.prototype_set) value.array.prototype else env.getBuiltinPrototype("Array");
+                while (cur) |o| {
+                    if (o.properties.get(k)) |v| {
+                        if (accessorPart(v, "get")) |getter| {
+                            return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                        }
+                        if (isAccessorValue(v)) return .{ .void = {} };
+                        return v;
+                    }
+                    cur = o.prototype;
+                }
             }
             return .{ .void = {} };
         }
