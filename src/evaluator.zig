@@ -4149,6 +4149,38 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             } else env;
             defer if (f.kind == .Let or f.kind == .Const) block_env_buf.deinit();
 
+            if (typedArrayMod.isTypedArray(iterable)) {
+                const tlen = typedArrayMod.getLength(iterable);
+                var ti: usize = 0;
+                while (ti < tlen) {
+                    const tval = typedArrayMod.getElement(iterable, ti, env);
+                    try setLoopVar(loop_env, f.kind, f.variable, tval);
+                    result = try evaluate(f.body, loop_env);
+                    if (loop_env.yield_hit) {
+                        env.yield_hit = true;
+                        env.yield_value = loop_env.yield_value;
+                        env.yield_caught_by_loop = true;
+                        result = loop_env.yield_value;
+                        loop_env.yield_hit = false;
+                        break;
+                    }
+                    if (loop_env.return_hit) break;
+                    if (loop_env.break_hit) {
+                        consumeBreak(loop_env, fo_my_label);
+                        break;
+                    }
+                    if (loop_env.continue_hit) {
+                        if (consumeContinue(loop_env, fo_my_label)) {
+                            ti += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    ti += 1;
+                }
+                return result;
+            }
+
             switch (iterable) {
                 .array => |arr| {
                     var i: usize = 0;
@@ -4257,7 +4289,23 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                 if (is_done) break;
                                 const val = next_res.js_object.properties.get("value") orelse @as(ast.Value, .{ .void = {} });
                                 try setLoopVar(loop_env, f.kind, f.variable, val);
-                                result = try evaluate(f.body, loop_env);
+                                result = evaluate(f.body, loop_env) catch |err| {
+                                    // Abrupt completion: IteratorClose, then rethrow.
+                                    if (iterator_obj.properties.get("return")) |ret_fn| {
+                                        _ = callFunctionValue(ret_fn, &[_]ast.Value{}, env, .{ .js_object = iterator_obj }) catch {};
+                                        env.throw_hit = false;
+                                        env.throw_value = .{ .void = {} };
+                                    }
+                                    return err;
+                                };
+                                if (loop_env.throw_hit) {
+                                    if (iterator_obj.properties.get("return")) |ret_fn| {
+                                        const saved_throw = loop_env.throw_value;
+                                        _ = callFunctionValue(ret_fn, &[_]ast.Value{}, env, .{ .js_object = iterator_obj }) catch {};
+                                        loop_env.throw_hit = true;
+                                        loop_env.throw_value = saved_throw;
+                                    }
+                                }
                                 if (loop_env.yield_hit) {
                                     if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
                                     if (loop_env.yield_star_array != null) {
@@ -4271,9 +4319,17 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     loop_env.yield_hit = false;
                                     break;
                                 }
-                                if (loop_env.return_hit) break;
+                                if (loop_env.return_hit) {
+                                    if (iterator_obj.properties.get("return")) |ret_fn| {
+                                        _ = try callFunctionValue(ret_fn, &[_]ast.Value{}, env, .{ .js_object = iterator_obj });
+                                    }
+                                    break;
+                                }
                                 if (loop_env.break_hit) {
                                     consumeBreak(loop_env, fo_my_label);
+                                    if (iterator_obj.properties.get("return")) |ret_fn| {
+                                        _ = try callFunctionValue(ret_fn, &[_]ast.Value{}, env, .{ .js_object = iterator_obj });
+                                    }
                                     break;
                                 }
                                 if (loop_env.continue_hit) {

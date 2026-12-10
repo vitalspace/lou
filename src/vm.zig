@@ -880,6 +880,14 @@ pub const Compiler = struct {
 
     fn forOfStmt(self: *Compiler, n: *ast.Node) void {
         const f = n.ForOfLoop;
+        // Non-array/string iterables need IteratorClose semantics
+        // (iterator.return() on abrupt completion), which only the AST
+        // evaluator implements; delegate those loops wholesale.
+        if (f.iterable.* != .ArrayLiteral and f.iterable.* != .StringLiteral) {
+            self.c.op2w(.eval_node, self.c.addC(.{ .function = @ptrCast(n) }));
+            self.c.op(.pop);
+            return;
+        }
 
         // Pre-declare loop variable with def_global so set_global (setInScope) can find it
         self.c.op(.void_);
