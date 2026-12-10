@@ -16,6 +16,8 @@ Baseline 2026-12-09: `language/statements/class` 1.606 PASS /
 (2.250 en expressions + 1.955 en statements) y `ExpectedPropertyName`.
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Mismo frente en object literals: `test262-computed-property-names.md`. Cobertura: [`../test262-coverage.md`](../test262-coverage.md).
 
+> Corrida fresca 2026-12-10: residual semántico en `test262-class-semantics.md`.
+
 ## Problema
 
 Gran parte de la sintaxis de clase válida se rechaza en el parser antes de

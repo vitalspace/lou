@@ -15,6 +15,8 @@ Baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
 prioridad sobre cualquier FAIL de contenido.
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Matriz subdirectorio→spec: [`../test262-coverage.md`](../test262-coverage.md).
 
+> Corrida fresca 2026-12-10: 9 crashes; detalle en `test262-crashes-signal6.md` y timeouts en `test262-timeouts.md`.
+
 ## Baseline por área
 
 Crashes (69):

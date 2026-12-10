@@ -10,6 +10,8 @@ mitad de statement. Baseline 2026-12-09: `language/expressions/async-generator`
 305; `language/statements/for-await-of` 93 PASS / 1.141 FAIL de 1.234.
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Funciones async sin generators: `test262-async-functions.md`. Cobertura: [`../test262-coverage.md`](../test262-coverage.md).
 
+> Corrida fresca 2026-12-10: residual en `test262-async-generators-resume.md`.
+
 ## Problema
 
 Hay un bug preexistente (reproducible en `d4707fc`, anterior a esta

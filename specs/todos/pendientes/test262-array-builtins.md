@@ -9,6 +9,8 @@ destapados por el gate `$DONE`; motor +44), CRASH 38→4→0 tras
 `Array(NaN)`/reduce-mutación, TIMEOUT 34→21. Ver
 `test262-crash-robustness.md`.
 
+> Corrida fresca 2026-12-10: `built-ins/Array` 1.466 PASS / 1.622 FAIL / 1 CRASH; ver specs hijos por método.
+
 ## Baseline (2026-12-09)
 
 - `built-ins/Array/prototype`: 1030 PASS / 1784 FAIL+CRASH de 2814 (crash=30). Top: `error: Thrown`×1622, `Uncaught exception`×38. Ej.: `built-ins/Array/prototype/Symbol.iterator/not-a-constructor.js` (`error: Thrown`).

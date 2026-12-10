@@ -7,6 +7,8 @@ evaluación síncrona abrupta, ToString rechazado, resolución vía
 scope chain) pendiente de re-medición completa. Residual previo:
 `async $DONE reported failure`×109 (semántica de módulos/async).
 
+> Corrida fresca 2026-12-10: residual de módulos en `test262-dynamic-import-modules.md`.
+
 ## Baseline (2026-12-09)
 
 - `language/expressions/dynamic-import`: 421 PASS / 645 FAIL+CRASH de 1066. Top: `error: ExpectedIdentifier`×335, `error: Thrown`×148. Ej.: `language/expressions/dynamic-import/always-create-new-promise.js` (`UnhandledPromiseRejection: Error: Cannot find module '/`).

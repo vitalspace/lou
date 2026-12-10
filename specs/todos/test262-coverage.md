@@ -1,12 +1,14 @@
-# Test262 — matriz de cobertura de specs (2026-12-09)
+# Test262 — matriz de cobertura de specs (actualizada 2026-12-10)
 
-Cada subdirectorio con FAIL o CRASH en el baseline de adopción apunta al
-spec responsable de cubrirlo. Los crashes/timeouts además se siguen en
-`pendientes/test262-crash-robustness.md` (CRASH=0 transversal).
-Fuente: JSON de la corrida del baseline (`specs/todos/test262-fail-report.md`).
+Cada subdirectorio con FAIL o CRASH en la corrida fresca apunta al spec
+responsable de cubrirlo. Los crashes/timeouts además se siguen en
+`pendientes/test262-crash-robustness.md` y `pendientes/test262-crashes-signal6.md`
+(CRASH=0 transversal).
+Fuente: JSON de la corrida fresca `test262-fresh` (HEAD `c6401c5`:
+18.122 PASS / 6.251 FAIL / 9 CRASH sobre 24.382).
 
-- Subdirectorios con fallos: 93
-- FAIL+CRASH cubiertos: 13218
+- FAIL+CRASH abiertos: 6.260 (detalle por subdirectorio abajo; la tabla
+  histórica completa sigue en `specs/todos/test262-fail-report.md`)
 
 | Subdirectorio | Total | PASS | FAIL+CRASH | CRASH | Spec |
 |---|---|---|---|---|---|

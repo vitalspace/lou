@@ -2,11 +2,15 @@
 
 ## status
 🟡 PARCIAL — runner funcional con smoke test, agrupación por feature y
-baseline de adopción completo (2026-12-09, binario `268d794`): 24.373 tests,
-45,8% PASS, en [`../test262-fail-report.md`](../test262-fail-report.md);
-async y module se ejecutan (sin SKIP automático). Los clusters de fallo
-viven en specs propios (class/parser, async generators, crashes,
-semántica residual).
+baseline de adopción completo. Corrida fresca 2026-12-10 (HEAD `c6401c5`):
+**18.122 PASS / 24.382 (74,3%)**, 6.251 FAIL, 9 CRASH. Detalle en
+[`../test262-fail-report.md`](../test262-fail-report.md) y matriz por
+subdirectorio en [`../test262-coverage.md`](../test262-coverage.md); los
+clusters de fallo viven en specs hijos `test262-*.md` por familia
+(array callbacks/search/reduce/mutation, class semantics, compound
+assignment, object literals, async generators, generators/yield, loops,
+operators, dynamic import modules, super/function/switch, regexp,
+timeouts y crashes signal 6).
 
 ## Problema
 
@@ -20,9 +24,10 @@ de CI más amplia y estable.
 - `tests/compat/`: 187 PASS, 0 FAIL (verificado 2026-12-09 con
   `zig build test`).
 - Runner `scripts/test262.py` con self-test verde: `PASS=4 FAIL=0 SKIP=0 CRASH=0`.
-- **Baseline de adopción completo (2026-12-09, binario `268d794`)** y
-  consolidado posterior (corrida integral `postfix9`, binario
-  pre-IteratorClose): **17.817 PASS / 24.373 (73,1%)**, crashes 69→27.
+- **Baseline de adopción completo (2026-12-09, binario `268d794`)**,
+  consolidado (`postfix9`): **17.817 PASS / 24.373 (73,1%)**, crashes 69→27, y
+  corrida fresca 2026-12-10 (`test262-fresh`, HEAD `c6401c5`):
+  **18.122 PASS / 24.382 (74,3%)**, 6.251 FAIL, **9 CRASH**.
   Detalle en [`../test262-fail-report.md`](../test262-fail-report.md):
 
   | Suite | Total | PASS | FAIL | CRASH | % PASS |
@@ -33,6 +38,9 @@ de CI más amplia y estable.
   | `built-ins/Array` | 3.089 | 1.175 | 1.876 | 38 | 38,0% |
   | **Total (2026-12-09)** | **24.373** | **11.155** | **13.149** | **69** | **45,8%** |
   | **Total (consolidado)** | **24.373** | **17.817** | **6.529** | **27** | **73,1%** |
+  | **Total (fresco 2026-12-10)** | **24.382** | **18.122** | **6.251** | **9** | **74,3%** |
+
+  Por suite (fresco): `language/expressions` 8.405 PASS / 2.891 FAIL / 6 CRASH; `language/statements` 7.760 / 1.693 / 2; `language/literals` 491 / 45 / 0; `built-ins/Array` 1.466 / 1.622 / 1.
 
   SKIP=0. Generado con el runner por subdirectorios en paralelo (8
   workers); la partición no cambia resultados por test.

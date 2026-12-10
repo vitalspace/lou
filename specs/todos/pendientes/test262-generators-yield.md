@@ -3,6 +3,8 @@
 ## status
 🟡 PARCIAL — ver baseline. Async generators: `test262-async-generators.md`.
 
+> Corrida fresca 2026-12-10: ver Baseline fresco en el cuerpo del spec.
+
 ## Baseline (2026-12-09)
 
 - `language/expressions/generators`: 200 PASS / 94 FAIL+CRASH de 294. Top: `error: Thrown`×93, `error: ExpectedLParen`×1. Ej.: `language/expressions/generators/arguments-with-arguments-fn.js` (`error: Thrown`).
