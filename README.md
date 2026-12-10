@@ -7,7 +7,7 @@
 
   <p>
     <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white&style=flat-square" />
-    <img alt="1044 tests passing" src="https://img.shields.io/badge/tests-1044%20passing-2ea44f?style=flat-square" />
+    <img alt="187 compatibility fixtures passing" src="https://img.shields.io/badge/compat-187%20fixtures%20passing-2ea44f?style=flat-square" />
     <img alt="Node console parity" src="https://img.shields.io/badge/console-Node%20parity-339933?logo=node.js&logoColor=white&style=flat-square" />
   </p>
 </div>
@@ -17,16 +17,26 @@ implemented in **Zig 0.17.1**. It combines a bytecode VM with a tree-walking
 evaluator, a type checker for `.lou`/`.ts` files, and a console implementation
 that follows Node's `util.inspect` output.
 
+Current verified status (2026-12-10, HEAD `c6401c5`): **187/187 compatibility
+fixtures pass**, `zig build test` is green, and the fresh Test262 adoption run
+is **18,122 PASS / 24,382 (74.3%)** with 6,251 FAIL and 9 CRASH. Test262 is
+not yet at parity; the remaining clusters are tracked in
+[`specs/todos/test262-coverage.md`](specs/todos/test262-coverage.md) and the
+`specs/todos/pendientes/test262-*.md` specs.
+
 ## Highlights
 
-- **JavaScript/TypeScript syntax** — classes (inheritance, `super`, static members, private fields, getters/setters), closures, arrow functions, default and rest parameters, destructuring, spread, computed properties, and generators (`function*`, `yield`).
-- **Object model** — observable prototype chain, `Object.create`/`getPrototypeOf`/`defineProperty`, property descriptors, and prototype-based `instanceof` for user constructors.
-- **Promises** — a built-in `Promise` object and promise chaining.
-- **Modern data types** — `BigInt`, `Symbol`, `Map`, `Set`, `WeakRef`, `FinalizationRegistry`, and `DisposableStack`.
+- **JavaScript/TypeScript syntax** — classes (inheritance, `super`, static members, private fields/methods/accessors with brand storage, computed names, getters/setters), closures, arrow functions, default and rest parameters, destructuring, spread, computed properties, generators (`function*`, `yield`), async functions/generators, `enum` (including `const`/`declare`), catch patterns, and `using` / `await using` disposal.
+- **Object model** — observable prototype chain, `Object.create`/`getPrototypeOf`/`defineProperty`, property descriptors, sparse arrays with extras-backed accessors, and prototype-based `instanceof` for user constructors.
+- **Promises and event loop** — built-in `Promise`, microtasks/nextTick draining, timers, and `await` driving timers/poll handles until settlement.
+- **Modern data types** — `BigInt`, `Symbol`, `Map`, `Set`, `WeakRef`, `FinalizationRegistry`, `DisposableStack`, resizable `ArrayBuffer`s, `DataView`, and typed arrays.
 - **Node-compatible console** — `dir`, `table`, `trace`, groups, counters, timers, assertion messages, and ANSI colors on real terminals.
+- **Node and web platforms** — `process`, `Buffer`, CommonJS `require`, ESM/CJS loaders, `fs`/`path`/`os`/`events`, Node `stream` and `http` (TLS client for `https`), plus web `URL`, text/base64, `AbortController`, `Blob`/`File`/`FormData`, buffered-body `fetch`/`Headers`/`Request`/`Response`, and client `WebSocket` (`ws://`).
+- **Intl and time** — `Date` uses the system time zone with DST via ICU; `Intl` constructors (`DateTimeFormat`, `NumberFormat`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Locale`, `PluralRules`, `Segmenter`) delegate to ICU. `Temporal` remains a documented UTC subset.
 - **RegExp engine** — parser, compiler, and VM with capture groups and callbacks.
-- **Type checker** — optional static checking for `.lou` and `.ts` sources.
-- **Bytecode VM** — optimized execution with an AST evaluator fallback.
+- **Type checker and `tsconfig.json`** — optional static checking for `.lou`/`.ts`, `checkJs` for `.js`, JSONC `tsconfig.json` discovery with `--tsconfig`/`--no-tsconfig`, and explicit rejection of `.tsx`/`.jsx` in P0.
+- **Diagnostics** — `Error.stack` captures evaluator call frames with file and line (column is `1` in P0; VM frames may report line `0`).
+- **Bytecode VM + evaluator trampoline** — optimized execution with an AST evaluator fallback; self tail calls in the evaluator run in constant stack space.
 - **Compatibility suite** — every fixture is executed by both Lou and Node and diffed byte-for-byte.
 
 ## Requirements
@@ -49,9 +59,13 @@ The binary is written to `zig-out/bin/lou`.
 ```bash
 ./zig-out/bin/lou run script.js
 ./zig-out/bin/lou run script.lou
+./zig-out/bin/lou run --tsconfig path/to/tsconfig.json script.ts
+./zig-out/bin/lou run --no-tsconfig script.ts
 ```
 
-`.lou` and `.ts` files go through the type checker; `.js` files skip it.
+`.lou` and `.ts` files go through the type checker; `.js` files skip it unless
+`checkJs` is enabled by `tsconfig.json`. Entry files ending in `.tsx` or
+`.jsx` are rejected explicitly in P0 (no JSX transform).
 
 ## Build
 
@@ -150,8 +164,10 @@ development machine.
 | Collections | `Array`, `Object`, `Map`, `Set`, iterators |
 | Text | `String`, `RegExp`, `JSON` |
 | Numbers | `Number`, `Boolean`, `BigInt`, `Math`, `parseInt`, `parseFloat`, `isFinite`, `isNaN` |
-| Time | `Date`, `Intl`, `Temporal` |
-| Promises | `Promise` |
+| Time | `Date` (system zone/DST via ICU), `Intl` on ICU, `Temporal` (UTC subset) |
+| Promises | `Promise`, timers, `process.nextTick` |
+| Node | `process`, `Buffer`, `require`, ESM/CJS loaders, `fs`, `path`, `os`, `events`, `stream`, `http`/`https` client |
+| Web | `URL`, text/base64, `AbortController`, `Blob`/`File`/`FormData`, `fetch`, client `WebSocket` (`ws://`) |
 | Runtime | `Symbol`, `WeakRef`, `FinalizationRegistry`, `DisposableStack`, URI helpers |
 
 Method coverage varies; the compatibility fixtures under `tests/compat/` document
@@ -190,9 +206,11 @@ zig build test
 
 Current status:
 
-- **1,188** Zig tests pass, with no skipped tests.
-- **169** JavaScript compatibility fixtures.
-- **169** match their reference output: Node for 168 fixtures, and a checked-in Bun golden for `temporal` (Node has no Temporal API).
+- **187** JavaScript compatibility fixtures pass against Node.
+- The Zig unit suite passes as part of `zig build test` (see `Build Summary`
+  for the exact step count on your Zig version).
+- Dedicated suites: `tests/ts/run.sh` (TypeScript/`tsconfig`), `tests/modules/run.sh`
+  (module loaders), and `tests/web/run.sh` (fetch/WebSocket against local servers).
 - Template literals support nested substitutions and tagged templates, including `String.raw` tags and template-object `.raw` segments.
 - `console-output` and `console-inspection` match Node exactly, including ANSI output on a TTY.
 
@@ -217,19 +235,31 @@ python3 scripts/test262.py --test262-dir /tmp/test262 \
 ```
 
 The harness parses Test262 frontmatter, injects the standard harness files,
-runs sloppy and strict variants, and checks parse/runtime negative tests. It
-reports `PASS`, `FAIL`, `SKIP`, and `CRASH` per test. Module and async tests
-are skipped until a loader and event loop exist. The runner has its own smoke
-test:
+copies sibling fixtures (e.g. dynamic-import `*_FIXTURE.js`) into the temp
+dir, defines `$DONE` completion markers for async tests, runs sloppy and
+strict variants, and checks parse/runtime negative tests. Module and async
+tests execute (there is no automatic SKIP for them). The runner has its own
+smoke test:
 
 ```bash
 python3 scripts/test262.py --self-test
 ```
 
-The first 50-test `language/expressions` sample currently gives **50 PASS /
-0 FAIL / 0 CRASH**. The full `language/expressions/array` suite also passes
-**52/52**, including array and object spread, iterator error propagation,
-symbol own properties, and array `ToPrimitive` joining.
+Latest full adoption measurement (2026-12-10, HEAD `c6401c5`):
+
+| Suite | PASS | FAIL | CRASH | Pass rate |
+| --- | ---: | ---: | ---: | ---: |
+| `language/expressions` | 8,405 | 2,891 | 6 | 74.4% |
+| `language/statements` | 7,760 | 1,693 | 2 | 82.1% |
+| `language/literals` | 491 | 45 | 0 | 91.6% |
+| `built-ins/Array` | 1,466 | 1,622 | 1 | 47.5% |
+| **Total** | **18,122** | **6,251** | **9** | **74.3%** |
+
+Remaining clusters (largest first): `Array.prototype` semantics,
+class elements/destructuring, dynamic-import/module semantics
+(including stage-3 `import.defer`/`import.source`), async-generator
+resumption, compound assignment, and operator coercion. See
+[`specs/todos/test262-coverage.md`](specs/todos/test262-coverage.md).
 
 ## Philosophy
 
