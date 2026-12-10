@@ -20,6 +20,7 @@ const RANGE_ERROR_OBJECT = @import("./error.zig").RANGE_ERROR_OBJECT;
 const REFERENCE_ERROR_OBJECT = @import("./error.zig").REFERENCE_ERROR_OBJECT;
 const EVAL_ERROR_OBJECT = @import("./error.zig").EVAL_ERROR_OBJECT;
 const URI_ERROR_OBJECT = @import("./error.zig").URI_ERROR_OBJECT;
+const AGGREGATE_ERROR_OBJECT = @import("./error.zig").AGGREGATE_ERROR_OBJECT;
 const FINALIZATION_REGISTRY_OBJECT = @import("./finalization-registry.zig").FINALIZATION_REGISTRY_OBJECT;
 const WEAKREF_OBJECT = @import("./weakref.zig").WEAKREF_OBJECT;
 const WEAKMAP_OBJECT = @import("./weak/weakmap.zig").WEAKMAP_OBJECT;
@@ -75,6 +76,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &REFERENCE_ERROR_OBJECT,
     &EVAL_ERROR_OBJECT,
     &URI_ERROR_OBJECT,
+    &AGGREGATE_ERROR_OBJECT,
     &FINALIZATION_REGISTRY_OBJECT,
     &WEAKREF_OBJECT,
     &WEAKMAP_OBJECT,

@@ -15,7 +15,7 @@ pub fn getMap(args: []Types.Value) ?Types.Value {
 
 /// Returns the entries array of a Map js_object, or null if missing.
 pub fn getEntries(obj: Types.Value) ?*Ast.ArrayObject {
-    if (obj.js_object.properties.get("entries")) |v| {
+    if (obj.js_object.properties.get("@@mapEntries")) |v| {
         if (v == .array) return v.array;
     }
     return null;

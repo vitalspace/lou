@@ -42,7 +42,7 @@ pub fn dateTimestamp(value: Value) ?f64 {
     const obj = value.js_object;
     const tag = obj.properties.get("@@type") orelse return null;
     if (tag != .string or !std.mem.eql(u8, tag.string, "Date")) return null;
-    const ts = obj.properties.get("timestamp_ms") orelse return null;
+    const ts = obj.properties.get("@@timestampMs") orelse return null;
     return switch (ts) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,

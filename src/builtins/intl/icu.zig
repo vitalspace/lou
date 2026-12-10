@@ -24,6 +24,15 @@ extern fn lou_icu_date_open(
     status: *i32,
 ) ?*anyopaque;
 extern fn lou_icu_date_format(handle: ?*anyopaque, epoch_ms: f64, status: *i32) ?*CResult;
+extern fn lou_icu_date_interval_open(
+    locale: [*:0]const u8,
+    timezone: ?[*:0]const u8,
+    skeleton: ?[*:0]const u8,
+    date_style: i32,
+    time_style: i32,
+    status: *i32,
+) ?*anyopaque;
+extern fn lou_icu_date_interval_format(handle: ?*anyopaque, from_ms: f64, to_ms: f64, status: *i32) ?*CResult;
 extern fn lou_icu_formatter_close(handle: ?*anyopaque) void;
 extern fn lou_icu_result_free(result: ?*CResult) void;
 extern fn lou_icu_timezone_offset(timezone: [*:0]const u8, epoch_ms: f64, status: *i32) i32;
@@ -165,6 +174,35 @@ pub fn formatDate(allocator: std.mem.Allocator, handle: Handle, epoch_ms: f64) !
     if (!native_available) return error.IntlUnavailable;
     var status: i32 = 0;
     const raw = lou_icu_date_format(handle.ptr, epoch_ms, &status) orelse return error.IntlFormatError;
+    try checkStatus(status);
+    return copyResult(allocator, raw);
+}
+
+/// Open a date-interval formatter (CLDR range patterns), format one
+/// range, and close it. Skeleton and style modes mirror `formatDateOnce`.
+pub fn formatDateIntervalOnce(allocator: std.mem.Allocator, locale: []const u8, timezone: []const u8, skeleton: ?[]const u8, date_style: i32, time_style: i32, from_ms: f64, to_ms: f64) !Result {
+    if (!native_available) return error.IntlUnavailable;
+    const loc = try dupeLocaleId(allocator, locale);
+    defer allocator.free(loc);
+    const tz = try dupeZ(allocator, timezone);
+    defer allocator.free(tz);
+    var sk_z: ?[:0]u8 = null;
+    if (skeleton) |sk| sk_z = try dupeZ(allocator, sk);
+    defer if (sk_z) |sk| allocator.free(sk);
+    var status: i32 = 0;
+    const ptr = lou_icu_date_interval_open(
+        loc.ptr,
+        tz.ptr,
+        if (sk_z) |sk| sk.ptr else null,
+        date_style,
+        time_style,
+        &status,
+    ) orelse return error.IntlFormatError;
+    try checkStatus(status);
+    const handle = Handle{ .ptr = ptr };
+    defer closeHandleNow(handle);
+    status = 0;
+    const raw = lou_icu_date_interval_format(handle.ptr, from_ms, to_ms, &status) orelse return error.IntlFormatError;
     try checkStatus(status);
     return copyResult(allocator, raw);
 }

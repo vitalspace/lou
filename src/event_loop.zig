@@ -248,6 +248,17 @@ pub fn ProcessCwd(_: []const Value, env: *Environment) Types.BuiltinResult {
     return .{ .value = .{ .string = cwd } };
 }
 
+/// Resolve `name` through the prototype chain (error instances carry
+/// no own `name` since the slots migration).
+fn chainName(obj: *const Ast.ObjectValue) ?Value {
+    var cur: ?*const Ast.ObjectValue = obj;
+    while (cur) |o| {
+        if (o.properties.get("name")) |n| return n;
+        cur = o.prototype;
+    }
+    return null;
+}
+
 fn reportUncaught(env: *Environment, err: anyerror) void {
     if (env.throw_hit) {
         env.throw_hit = false;
@@ -255,7 +266,7 @@ fn reportUncaught(env: *Environment, err: anyerror) void {
         env.throw_value = .{ .void = {} };
         switch (reason) {
             .js_object => |obj| {
-                if (obj.properties.get("name")) |name| {
+                if (chainName(obj)) |name| {
                     if (name == .string) {
                         const msg = obj.properties.get("message") orelse Value{ .void = {} };
                         if (msg == .string) {
@@ -348,7 +359,7 @@ fn findNextTimer(root: *Environment) ?usize {
 fn rejectionReason(reason: Value, buffer: []u8) []const u8 {
     if (reason == .string) return reason.string;
     if (reason == .js_object) {
-        const name = reason.js_object.properties.get("name");
+        const name = chainName(reason.js_object);
         const message = reason.js_object.properties.get("message");
         if (name != null and name.? == .string) {
             if (message != null and message.? == .string) {

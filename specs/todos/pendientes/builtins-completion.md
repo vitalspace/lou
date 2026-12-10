@@ -1,7 +1,7 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL (2026-12-02) — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
+🟡 PARCIAL (2026-12-10) — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
 `Number.prototype.toLocaleString`, typed arrays genéricos, `Float16Array`,
 hex/base64, `ArrayBuffer` resizable, `DataView` completo, `Atomics`,
 `structuredClone` con transferencia y `toLocaleString` con locale están
@@ -13,7 +13,50 @@ Los wrappers de `Boolean`/`Number`/`String` ahora son objetos reales con su
 prototype (antes `new Number(1)` devolvía el primitivo) y `Proxy` reenvía
 `[[GetPrototypeOf]]`. `Set`, `Map`, wrappers, Intl, web y Temporal ya despachan por
 prototype (`size` es accessor) y se eliminó el fallback genérico de despacho
-por tag. Quedan detalles de Intl/GC y la limpieza de tags internos.
+por tag.
+
+Cierre del bloque Intl/Error (2026-12-10): los constructores Intl
+(`NumberFormat`, `DateTimeFormat`, `Collator`, `PluralRules`, `Segmenter`,
+`RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Locale`) tienen
+`.prototype` explícito enlazado a las instancias, `name`/`length` correctos
+en stubs (tabla `builtinConstructorLength` para constructores `.object`) y
+`name` en todos los stubs de métodos. `Intl` expone `@@toStringTag` y las
+instancias Intl reportan `[object Intl.*]`. Los slots internos de
+Set/Map/Date/Intl/Error (`values`, `entries`, `timestamp_ms`, opciones
+resueltas, `name`/`message`/`stack`) ya no son enumerables:
+`Object.keys`/`JSON.stringify` no los filtran. `Object.prototype.toString`
+resuelve primitivos (`Symbol`/`String`/`Number`/`Boolean`/`BigInt`),
+subtipos de typed array y namespaces (`Math`/`JSON`/`Intl`).
+`NumberFormat`/`DateTimeFormat.formatRange(+ToParts)` y
+`PluralRules.selectRange` están implementados (fixtures
+`intl-format-range`, `intl-prototype-links`); `roundingIncrement` se valida
+como Node (mantisa {1,2,5,25}×10^k ≤ 5000, solo con `maximumFractionDigits`
+0) y se aplica al formatear. `Intl.Collator.resolvedOptions`,
+`Intl.Locale` con extensión `-u-ca-/-nu-/-hc-` (propiedades, `toString`,
+`getCalendars`, `getWeekInfo` con tabla CLDR verificada),
+`String.fromCharCode/fromCodePoint`, `Error` cause/`isError` y
+`AggregateError` completos (fixture `error-cause`). Queda un pendiente con
+spec propio: la semántica GC real de WeakMap/WeakSet/WeakRef/FinalizationRegistry
+(Opción A cerrada: contrato documentado, fixtures no-GC verdes y casos de
+recolección marcados `@skip-if-no-gc` en el runner, fixture `weak-gc`
+contado `SKIP`; el GC trazador sería un cambio de arquitectura aparte,
+[`weak-collections-gc.md`](../../objects/weak-collections-gc.md)). Los
+patrones CLDR de rango de fechas y los getters de `format` Intl están
+cerrados (`UDateIntervalFormat` de ICU, getters bound de
+`format`/`compare`, tabla `pluralranges`, `formatToParts` de
+RelativeTimeFormat; fixtures `intl-date-range`, `intl-format-getters`;
+[`format-range-patterns.md`](../../intl/format-range-patterns.md)). Los
+slots internos migraron a claves `@@`-prefijadas (Set/Map/Weak*/Headers,
+Date, opciones Intl con getters de `Intl.Locale`, `Error.name` por
+prototipo; fixture `internal-slots`); queda solo la fase estructural
+(mapa de slots separado y colisión string/`@@type`,
+[`internal-slots.md`](../../objects/internal-slots.md)). El global
+`Iterator` como constructor abstracto quedó cerrado (fixture
+`iterator-constructor`): prototipo explícito con `@@toStringTag`,
+rechazo en `new`/llamada con los mensajes de Node, subclases
+constructibles vía `super()`, `length`/`name` de helpers fijos e
+`instanceof Iterator` por cadena de prototipos
+([`iterator-global.md`](../../objects/iterator-global.md)).
 
 ## Problema
 
@@ -115,12 +158,34 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
   `Object.getPrototypeOf` para arrays, sets, maps, typed arrays, Date, RegExp,
   errores y promesas, métodos first-class vía `call`, y el efecto de
   `Object.setPrototypeOf` sobre arrays y funciones.
+- ✅ `tests/compat/intl-prototype-links.js` / `.lou` cubre `.prototype`,
+  `name`/`length` y tags de los constructores Intl, slots no enumerables,
+  `Collator.resolvedOptions`, extensión `-u-` de `Intl.Locale`
+  (`getCalendars`/`getWeekInfo`), errores de canonicalización, lengths de
+  constructores y `String.fromCharCode/fromCodePoint`.
+- ✅ `tests/compat/intl-format-range.js` / `.lou` cubre
+  `formatRange(+ToParts)` de Number/DateTimeFormat, `selectRange` y
+  `roundingIncrement`.
+- ✅ `tests/compat/error-cause.js` / `.lou` cubre `cause`, `Error.isError` y
+  `AggregateError`.
+- ✅ `tests/compat/internal-slots.js` / `.lou` cubre slots `@@`-prefijados
+  de Set/Map/Date/Intl/Weak*/Headers, `Error.name` por prototipo y getters
+  de `Intl.Locale`.
+- ✅ `tests/compat/iterator-constructor.js` / `.lou` cubre el global
+  `Iterator` abstracto (prototipo, rechazos, subclases).
+- ✅ `tests/compat/intl-date-range.js` / `.lou` cubre rangos de fechas
+  CLDR (patterns compartidos, partes `shared`/`startRange`/`endRange`).
+- ✅ `tests/compat/intl-format-getters.js` / `.lou` cubre los getters
+  bound de `format`/`compare` y `formatRange` como método plano.
+- ⏭️ `tests/compat/weak-gc.js` / `.lou` — casos de recolección reales,
+  declarados `@skip-if-no-gc` (SKIP=1 por diseño hasta que haya GC).
 - Unit tests por builtin en `src/builtins/`.
 
 ## Criterio de aceptación
 
 - Todos los probes del baseline devuelven `function`/comportamiento Node.
-- Los fixtures nuevos pasan con `PASS=... FAIL=0 SKIP=0`.
+- Los fixtures nuevos pasan con `FAIL=0` y `SKIP=0` salvo el SKIP
+  declarado de `weak-gc` (`SKIP=1` por diseño, ver arriba).
 - Sin regresiones en los fixtures existentes.
 
 ## Archivos de referencia

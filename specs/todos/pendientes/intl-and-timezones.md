@@ -5,7 +5,8 @@
 constructores Intl (`DateTimeFormat`, `NumberFormat`, `RelativeTimeFormat`,
 `ListFormat`, `DisplayNames`, `Locale`, `PluralRules`, `Segmenter`) están
 cableados a ICU con opciones/partes. Sigue pendiente Temporal con IANA.
-Desviación: `typeof Intl === "function"` en Lou (Node: `"object"`). El
+Los constructores Intl enlazan su `.prototype` real y las instancias
+reportan tags `Intl.*` (ver `builtins-completion.md`). El
 primer corte ejecutable está en
 [`specs/intl/p0-contract.md`](../../intl/p0-contract.md).
 
@@ -27,8 +28,10 @@ Ver `tests/compat/intl-expanded.lou` (plurales en/es/fr, segmentación de
 palabras/graphemes/oraciones y `toLocaleString`).
 
 - `src/builtins/intl/` cablea los constructores a ICU (opciones, `formatToParts`,
-  `resolvedOptions`, `supportedValuesOf`); `roundingIncrement` se resuelve
-  pero no se aplica al formatear en el skeleton.
+  `resolvedOptions`, `supportedValuesOf`, `formatRange(+ToParts)`,
+  `PluralRules.selectRange`); `roundingIncrement` se valida como Node
+  (mantisa {1,2,5,25}×10^k ≤ 5000, solo con `maximumFractionDigits` 0) y se
+  aplica pre-redondeando en `buildNumberParts`.
 - `src/builtins/date/` resuelve la zona local por instante vía ICU (`ucal`)
   con DST; fallback UTC si ICU no tiene zona utilizable.
 - `src/builtins/temporal.zig` documenta el subset UTC-only; Temporal IANA queda P1.

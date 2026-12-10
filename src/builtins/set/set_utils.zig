@@ -12,7 +12,7 @@ pub fn getSet(args: []Types.Value) ?Types.Value {
 }
 
 pub fn getValues(obj: Types.Value) ?*Ast.ArrayObject {
-    if (obj.js_object.properties.get("values")) |v| {
+    if (obj.js_object.properties.get("@@setValues")) |v| {
         if (v == .array) return v.array;
     }
     return null;
@@ -64,7 +64,8 @@ pub fn createSet(env: *Types.Environment) ?Types.Value {
     errdefer values.deinit();
     obj.prototype = env.getBuiltinPrototype("Set");
     obj.properties.put("@@type", .{ .string = "Set" }) catch return null;
-    obj.properties.put("values", .{ .array = values }) catch return null;
+    obj.properties.put("@@setValues", .{ .array = values }) catch return null;
+    obj.hideInternalKeys();
     env.objects.append(env.allocator, obj) catch return null;
     env.arrays.append(env.allocator, values) catch return null;
     return .{ .js_object = obj };

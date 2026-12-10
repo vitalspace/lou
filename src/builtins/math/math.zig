@@ -83,6 +83,7 @@ const MATH_PROPERTIES = [_]Types.BuiltinProperty{
     .{ .name = "PI", .value = .{ .float = std.math.pi } },
     .{ .name = "SQRT1_2", .value = .{ .float = std.math.sqrt1_2 } },
     .{ .name = "SQRT2", .value = .{ .float = std.math.sqrt2 } },
+    .{ .name = "@@toStringTag", .value = .{ .string = "Math" } },
 };
 
 pub const MATH_OBJECT = Types.BuiltinObjectImpl{

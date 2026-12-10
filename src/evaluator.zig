@@ -82,7 +82,7 @@ fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayLi
                         if (type_tag != null and type_tag.? == .string) {
                             if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                 handled = true;
-                                if (obj.properties.get("values")) |vals| {
+                                if (obj.properties.get("@@setValues")) |vals| {
                                     if (vals == .array) {
                                         for (vals.array.elements.items) |item| {
                                             try result.append(env.allocator, item);
@@ -91,7 +91,7 @@ fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayLi
                                 }
                             } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                                 handled = true;
-                                if (obj.properties.get("entries")) |ents| {
+                                if (obj.properties.get("@@mapEntries")) |ents| {
                                     if (ents == .array) {
                                         for (ents.array.elements.items) |item| {
                                             try result.append(env.allocator, item);
@@ -1711,7 +1711,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             if (type_tag != null and type_tag.? == .string) {
                                 if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                     handled = true;
-                                    if (obj.properties.get("values")) |vals| {
+                                    if (obj.properties.get("@@setValues")) |vals| {
                                         if (vals == .array) {
                                             for (vals.array.elements.items) |item| {
                                                 try array_obj.elements.append(env.allocator, item);
@@ -1720,7 +1720,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     }
                                 } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                                     handled = true;
-                                    if (obj.properties.get("entries")) |ents| {
+                                    if (obj.properties.get("@@mapEntries")) |ents| {
                                         if (ents == .array) {
                                             for (ents.array.elements.items) |item| {
                                                 try array_obj.elements.append(env.allocator, item);
@@ -1961,6 +1961,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         env.owned_strings.append(env.allocator, owned) catch {};
                         break :blk owned;
                     },
+                    .symbol => |sym| blk: {
+                        const owned = try ast.symbolPropertyName(env.allocator, sym.property_key);
+                        env.owned_strings.append(env.allocator, owned) catch {};
+                        break :blk owned;
+                    },
                     else => return .{ .void = {} },
                 };
                 const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(array_val.object));
@@ -1968,6 +1973,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (env.getRegExpLegacyProperty(key)) |v| return v;
                 }
                 if (std.mem.eql(u8, key, "@@species") and std.mem.eql(u8, impl.name, "Array")) return array_val;
+                if (std.mem.eql(u8, key, "length")) {
+                    if (builtinsTypes.builtinConstructorLength(impl.name)) |declared| return .{ .integer = declared };
+                }
                 if (impl.getProperty(key)) |v| return v;
                 if (impl.getStaticMethod(key) != null) return try createBuiltinMethodStub(env, impl.name, key);
                 return .{ .void = {} };
@@ -3096,9 +3104,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     if (st == .string and std.mem.eql(u8, st.string, name)) break :blk true;
                                 }
                             }
+                            // Instances of subclasses of a builtin
+                            // constructor (e.g. `class X extends Iterator`)
+                            // carry no @@type tag of their own, but the
+                            // builtin prototype is in their chain.
+                            var cur: ?*ast.ObjectValue = obj.prototype;
+                            while (cur) |o| {
+                                if (o.properties.get("@@proto_name")) |pn| {
+                                    if (pn == .string and std.mem.eql(u8, pn.string, name)) break :blk true;
+                                }
+                                cur = o.prototype;
+                            }
                             // Plain objects match "Object" constructor.
                             break :blk std.mem.eql(u8, name, "Object");
                         },
+                        .iterator, .array_iterator, .generator => std.mem.eql(u8, name, "Iterator"),
                         else => false,
                     },
                 };
@@ -4393,7 +4413,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (type_tag != null and type_tag.? == .string) {
                         if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                             handled = true;
-                            if (obj.properties.get("values")) |vals| {
+                            if (obj.properties.get("@@setValues")) |vals| {
                                 if (vals == .array) {
                                     for (vals.array.elements.items) |val| {
                                         try setLoopVar(loop_env, f.kind, f.variable, val);
@@ -4422,7 +4442,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             }
                         } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                             handled = true;
-                            if (obj.properties.get("entries")) |ents| {
+                            if (obj.properties.get("@@mapEntries")) |ents| {
                                 if (ents == .array) {
                                     for (ents.array.elements.items) |entry| {
                                         try setLoopVar(loop_env, f.kind, f.variable, entry);
@@ -5509,6 +5529,17 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
 
+            if (std.mem.eql(u8, func_name, "Iterator")) {
+                // Abstract constructor: `new Iterator()` throws, while a
+                // derived class reaches this through super() with a
+                // different new.target and must succeed (handled in the
+                // class construction paths below).
+                var iter_args = try evaluateArgs(ne.arguments, env);
+                defer iter_args.deinit(env.allocator);
+                _ = throwError(env, "TypeError", .{ .string = "Abstract class Iterator not directly constructable" });
+                return error.Thrown;
+            }
+
             if (env.get(func_name)) |callee_val| {
                 if (proxyMod.isProxy(callee_val)) {
                     var proxy_ctor_args = try evaluateArgs(ne.arguments, env);
@@ -6073,6 +6104,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                 }
                 if (std.mem.eql(u8, m.property, "name")) return .{ .string = bObjPtr.name };
+                if (std.mem.eql(u8, m.property, "length")) {
+                    if (builtinsTypes.builtinConstructorLength(bObjPtr.name)) |declared| return .{ .integer = declared };
+                }
                 // Array[Symbol.species] === Array (species-aware result
                 // construction for subclasses is tracked separately).
                 if (std.mem.eql(u8, m.property, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) return value;
@@ -7477,6 +7511,9 @@ fn constructClass(env: *Environment, class_val: ast.Value, args: []ast.Value) an
             // Implicit `super(...)` when the base is a builtin constructor:
             // adopt the object it returns (Array → array internals, …).
             const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(parent_val.object));
+            // `class X extends Iterator`: the abstract base accepts the
+            // derived new.target and returns the instance unchanged.
+            if (std.mem.eql(u8, impl.name, "Iterator")) return instance;
             if ((env.getBuiltin(impl.name) orelse impl.getMethod("constructor"))) |builtin_fn| {
                 env.throw_hit = false;
                 const res = builtin_fn(args, env);
@@ -7649,6 +7686,9 @@ fn invokeSuperConstructor(env: *Environment, args: []ast.Value) anyerror!ast.Val
     const this_val = env.get("this") orelse return error.NotAConstructor;
     if (parent == .object) {
         const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(parent.object));
+        // `super()` in a class extending the abstract `Iterator` returns
+        // the derived instance unchanged.
+        if (std.mem.eql(u8, impl.name, "Iterator")) return this_val;
         if ((env.getBuiltin(impl.name) orelse impl.getMethod("constructor"))) |builtin_fn| {
             env.throw_hit = false;
             const res = builtin_fn(args, env);
@@ -9036,6 +9076,22 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
             }
             if (this_val.js_object.properties.get("@@type")) |tag| {
                 if (tag == .string) {
+                    // Typed arrays report their concrete constructor name
+                    // (stored as @@proto_name on the prototype), not the
+                    // shared "TypedArray" internal tag.
+                    if (std.mem.eql(u8, tag.string, "TypedArray")) {
+                        var cur: ?*ast.ObjectValue = this_val.js_object.prototype;
+                        while (cur) |o| {
+                            if (o.properties.get("@@proto_name")) |pn| {
+                                if (pn == .string) {
+                                    const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{pn.string});
+                                    env.owned_strings.append(env.allocator, text) catch {};
+                                    return .{ .string = text };
+                                }
+                            }
+                            cur = o.prototype;
+                        }
+                    }
                     const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
                     env.owned_strings.append(env.allocator, text) catch {};
                     return .{ .string = text };
@@ -9047,6 +9103,25 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
         if (this_val == .regexp) return .{ .string = "[object RegExp]" };
         if (this_val == .null) return .{ .string = "[object Null]" };
         if (this_val == .void) return .{ .string = "[object Undefined]" };
+        if (this_val == .symbol) return .{ .string = "[object Symbol]" };
+        if (this_val == .string) return .{ .string = "[object String]" };
+        if (this_val == .integer or this_val == .float) return .{ .string = "[object Number]" };
+        if (this_val == .boolean) return .{ .string = "[object Boolean]" };
+        if (this_val == .big_int) return .{ .string = "[object BigInt]" };
+        if (this_val == .object) {
+            // Namespace objects (Intl, Math, JSON, ...) report their own
+            // name; constructors report as functions.
+            const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(this_val.object));
+            if (std.mem.eql(u8, impl.name, "Intl") or std.mem.eql(u8, impl.name, "Math") or
+                std.mem.eql(u8, impl.name, "JSON") or std.mem.eql(u8, impl.name, "Reflect") or
+                std.mem.eql(u8, impl.name, "Temporal"))
+            {
+                const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{impl.name});
+                env.owned_strings.append(env.allocator, text) catch {};
+                return .{ .string = text };
+            }
+            return .{ .string = "[object Function]" };
+        }
         return .{ .string = "[object Object]" };
     }
     if (std.mem.eql(u8, stub_name, "valueOf")) return this_val;
@@ -9121,6 +9196,41 @@ pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, meth
     try stub.properties.put("@@builtin", .{ .string = builtin_name });
     try stub.properties.put("@@method", .{ .string = method_name });
     try stub.properties.put("@@static", .{ .boolean = true });
+    // Function-object metadata: `name` always, `length` when the
+    // registration declares it.
+    try stub.properties.put("name", .{ .string = method_name });
+    try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    if (env.getBuiltinObject(builtin_name)) |impl| {
+        if (impl.getMethodEntry(method_name)) |entry| {
+            if (entry.length) |declared| {
+                try stub.properties.put("length", .{ .integer = declared });
+                try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+            }
+        }
+    }
+    // Namespace constructors (`Intl.NumberFormat`, `Temporal.PlainDate`):
+    // the method itself is a constructor with an explicit prototype.
+    // Resolve the prototype by method name, or by `builtin.method` for
+    // dotted registrations, and expose it as `.prototype`.
+    var proto_found: ?*ast.ObjectValue = null;
+    if (env.isExplicitBuiltinPrototype(method_name)) {
+        proto_found = env.getBuiltinPrototype(method_name);
+    } else if (env.getBuiltinObject(method_name) != null) {
+        proto_found = env.getBuiltinPrototype(method_name);
+    }
+    if (proto_found == null) {
+        const dotted = std.fmt.allocPrint(env.allocator, "{s}.{s}", .{ builtin_name, method_name }) catch null;
+        if (dotted) |candidate| {
+            defer env.allocator.free(candidate);
+            if (env.isExplicitBuiltinPrototype(candidate) or env.getBuiltinObject(candidate) != null) {
+                proto_found = env.getBuiltinPrototype(candidate);
+            }
+        }
+    }
+    if (proto_found) |proto_obj| {
+        try stub.properties.put("prototype", .{ .js_object = proto_obj });
+        try stub.setDescriptor("prototype", .{ .writable = true, .enumerable = false, .configurable = false });
+    }
     return .{ .js_object = stub };
 }
 

@@ -3,6 +3,7 @@ const Types = @import("../../types/types.zig");
 const icu = @import("icu.zig");
 const supported = @import("supported_values.zig");
 const throwError = @import("../error.zig").throwError;
+const functionMod = @import("../function/function.zig");
 
 /// `Intl()` constructor — creates a namespace js_object with `@@type="Intl"`.
 /// The object itself has no data; it serves as the carrier for the
@@ -15,7 +16,17 @@ pub fn IntlConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         return .{ .value = .{ .void = {} } };
     };
     obj.properties.put("@@type", .{ .string = "Intl" }) catch {};
+    obj.properties.put("@@toStringTag", .{ .string = "Intl" }) catch {};
     return .{ .value = .{ .js_object = obj } };
+}
+
+/// Intl instances store their resolved options in internal slots under
+/// `@@`-prefixed keys (e.g. `@@locale`), never as plain own properties:
+/// like Node, they are invisible to own-property lists, enumeration and
+/// plain-name reads. `hideInternals` stays as a safety net for any
+/// legacy plain-named slot.
+fn hideInternals(obj: *Types.ObjectValue) void {
+    obj.hideInternalKeys();
 }
 
 /// Helper: detect if args[0] is the Intl namespace object (method call) vs a real arg (new).
@@ -154,7 +165,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         for (cur, 0..) |c, i| up_buf[i] = std.ascii.toUpper(c);
         const owned = env.allocator.dupe(u8, up_buf[0..3]) catch return .{ .value = .{ .void = {} } };
         env.owned_strings.append(env.allocator, owned) catch {};
-        obj.properties.put("currency", .{ .string = owned }) catch {};
+        obj.properties.put("@@currency", .{ .string = owned }) catch {};
         currency_digits = icu.currencyFractionDigits(env.allocator, owned);
         const cdisplay = enumOpt(opts, "currencyDisplay", &.{ "symbol", "narrowSymbol", "code", "name" }, "symbol") orelse return failWith(env, "RangeError", "Invalid currencyDisplay option");
         putOwnedString(env, obj, "currencyDisplay", cdisplay);
@@ -181,8 +192,8 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
             putOwnedString(env, obj, "numberingSystem", ns);
         }
     }
-    if (propString(obj, "numberingSystem") == null) {
-        obj.properties.put("numberingSystem", .{ .string = "latn" }) catch {};
+    if (propString(obj, "@@numberingSystem") == null) {
+        obj.properties.put("@@numberingSystem", .{ .string = "latn" }) catch {};
     }
 
     // Fraction/integer digits with ECMA defaults per style.
@@ -211,27 +222,27 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         mxfd = @max(mnfd, 3);
     }
     if (mxfd < mnfd) mxfd = mnfd;
-    obj.properties.put("minimumIntegerDigits", .{ .integer = opt_min_int orelse 1 }) catch {};
-    obj.properties.put("minimumFractionDigits", .{ .integer = mnfd }) catch {};
-    obj.properties.put("maximumFractionDigits", .{ .integer = mxfd }) catch {};
+    obj.properties.put("@@minimumIntegerDigits", .{ .integer = opt_min_int orelse 1 }) catch {};
+    obj.properties.put("@@minimumFractionDigits", .{ .integer = mnfd }) catch {};
+    obj.properties.put("@@maximumFractionDigits", .{ .integer = mxfd }) catch {};
     if (compact_default_frac) {
         obj.properties.put("@@compactDefaultFrac", .{ .boolean = true }) catch {};
-        obj.properties.put("minimumSignificantDigits", .{ .integer = 1 }) catch {};
-        obj.properties.put("maximumSignificantDigits", .{ .integer = 2 }) catch {};
+        obj.properties.put("@@minimumSignificantDigits", .{ .integer = 1 }) catch {};
+        obj.properties.put("@@maximumSignificantDigits", .{ .integer = 2 }) catch {};
     }
     if (has_opts) {
         if (checkedIntOption(env, opts, "minimumSignificantDigits", 1, 21)) |v| {
             if (env.throw_hit) return .{ .value = .{ .void = {} } };
-            obj.properties.put("minimumSignificantDigits", .{ .integer = v }) catch {};
+            obj.properties.put("@@minimumSignificantDigits", .{ .integer = v }) catch {};
         }
         if (checkedIntOption(env, opts, "maximumSignificantDigits", 1, 21)) |v| {
             if (env.throw_hit) return .{ .value = .{ .void = {} } };
-            obj.properties.put("maximumSignificantDigits", .{ .integer = v }) catch {};
+            obj.properties.put("@@maximumSignificantDigits", .{ .integer = v }) catch {};
         }
-        const mn_sig = numberPropInt(obj, "minimumSignificantDigits", 0);
-        const mx_sig = numberPropInt(obj, "maximumSignificantDigits", 0);
+        const mn_sig = numberPropInt(obj, "@@minimumSignificantDigits", 0);
+        const mx_sig = numberPropInt(obj, "@@maximumSignificantDigits", 0);
         if (mn_sig > 0 and mx_sig > 0 and mx_sig < mn_sig) {
-            obj.properties.put("maximumSignificantDigits", .{ .integer = mn_sig }) catch {};
+            obj.properties.put("@@maximumSignificantDigits", .{ .integer = mn_sig }) catch {};
         }
     }
 
@@ -260,7 +271,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
     }
     if (!grouping_present and std.mem.eql(u8, notation, "compact")) grouping = "min2";
     if (grouping_bool_false) {
-        obj.properties.put("useGrouping", .{ .boolean = false }) catch {};
+        obj.properties.put("@@useGrouping", .{ .boolean = false }) catch {};
     } else {
         putOwnedString(env, obj, "useGrouping", grouping);
     }
@@ -276,22 +287,33 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         rounding_mode = enumOpt(opts, "roundingMode", &.{ "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven" }, "halfExpand") orelse return failWith(env, "RangeError", "Invalid roundingMode option");
         rounding_priority = enumOpt(opts, "roundingPriority", &.{ "auto", "morePrecision", "lessPrecision" }, "auto") orelse return failWith(env, "RangeError", "Invalid roundingPriority option");
         trailing = enumOpt(opts, "trailingZeroDisplay", &.{ "auto", "stripIfInteger" }, "auto") orelse return failWith(env, "RangeError", "Invalid trailingZeroDisplay option");
-        if (checkedIntOption(env, opts, "roundingIncrement", 1, 500)) |ri| {
-            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+        if (intOptionProp(opts, "roundingIncrement")) |raw_ri| {
+            // Node/V8 (ICU4X) accepts only increments of the form
+            // mantissa x 10^k with mantissa in {1, 2, 5, 25} and value
+            // <= 5000, and only when maximumFractionDigits resolves to 0.
+            if (std.math.isNan(raw_ri) or std.math.isInf(raw_ri) or @trunc(raw_ri) < 1 or @trunc(raw_ri) > 5000) {
+                return failWith(env, "RangeError", "roundingIncrement value is out of range.");
+            }
+            const ri: i64 = @intFromFloat(@trunc(raw_ri));
             rounding_increment = ri;
-            const pow10: f64 = std.math.pow(f64, 10.0, @floatFromInt(mxfd));
-            if (@mod(pow10, @as(f64, @floatFromInt(ri))) != 0) return failWith(env, "RangeError", "roundingIncrement must divide 10^maximumFractionDigits");
+            var mantissa: i64 = ri;
+            while (@mod(mantissa, 10) == 0) mantissa = @divExact(mantissa, 10);
+            if (!(mantissa == 1 or mantissa == 2 or mantissa == 5 or mantissa == 25)) {
+                return failWith(env, "RangeError", "roundingIncrement value is out of range.");
+            }
+            if (ri != 1 and mxfd != 0) return failWith(env, "RangeError", "maximumFractionDigits value is out of range.");
         }
         if (env.throw_hit) return .{ .value = .{ .void = {} } };
     }
     putOwnedString(env, obj, "signDisplay", sign_display);
-    obj.properties.put("roundingIncrement", .{ .integer = rounding_increment }) catch {};
+    obj.properties.put("@@roundingIncrement", .{ .integer = rounding_increment }) catch {};
     putOwnedString(env, obj, "roundingMode", rounding_mode);
     if (std.mem.eql(u8, notation, "compact") and !(has_opts and optionsString(opts, "roundingPriority") != null)) {
         rounding_priority = "morePrecision";
     }
     putOwnedString(env, obj, "roundingPriority", rounding_priority);
     putOwnedString(env, obj, "trailingZeroDisplay", trailing);
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -312,46 +334,46 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
             try list.appendSlice(allocator, tok);
         }
     }.f;
-    const style = propString(this, "style") orelse "decimal";
-    const notation = propString(this, "notation") orelse "standard";
+    const style = propString(this, "@@style") orelse "decimal";
+    const notation = propString(this, "@@notation") orelse "standard";
     if (std.mem.eql(u8, notation, "scientific")) {
         try appendTok(&sk, env.allocator, "scientific");
     } else if (std.mem.eql(u8, notation, "engineering")) {
         try appendTok(&sk, env.allocator, "engineering");
     } else if (std.mem.eql(u8, notation, "compact")) {
-        const cdisp = propString(this, "compactDisplay") orelse "short";
+        const cdisp = propString(this, "@@compactDisplay") orelse "short";
         try appendTok(&sk, env.allocator, if (std.mem.eql(u8, cdisp, "long")) "compact-long" else "compact-short");
     }
     if (std.mem.eql(u8, style, "currency")) {
-        const cur = propString(this, "currency") orelse "USD";
+        const cur = propString(this, "@@currency") orelse "USD";
         const tok = try std.fmt.allocPrint(env.allocator, "currency/{s}", .{cur});
         defer env.allocator.free(tok);
         try appendTok(&sk, env.allocator, tok);
-        const csign = propString(this, "currencySign") orelse "standard";
+        const csign = propString(this, "@@currencySign") orelse "standard";
         if (std.mem.eql(u8, csign, "accounting")) try appendTok(&sk, env.allocator, "sign-accounting");
     } else if (std.mem.eql(u8, style, "percent")) {
         try appendTok(&sk, env.allocator, "percent");
     } else if (std.mem.eql(u8, style, "unit")) {
-        const unit = propString(this, "unit") orelse "meter";
+        const unit = propString(this, "@@unit") orelse "meter";
         const tok = try std.fmt.allocPrint(env.allocator, "unit/{s}", .{unit});
         defer env.allocator.free(tok);
         try appendTok(&sk, env.allocator, tok);
-        const udisp = propString(this, "unitDisplay") orelse "short";
+        const udisp = propString(this, "@@unitDisplay") orelse "short";
         if (std.mem.eql(u8, udisp, "narrow")) {
             try appendTok(&sk, env.allocator, "unit-width-narrow");
         } else if (std.mem.eql(u8, udisp, "short")) {
             try appendTok(&sk, env.allocator, "unit-width-short");
         }
     }
-    const min_int = numberPropInt(this, "minimumIntegerDigits", 1);
+    const min_int = numberPropInt(this, "@@minimumIntegerDigits", 1);
     if (min_int > 1) {
         const zeros = try env.allocator.alloc(u8, @intCast(min_int));
         defer env.allocator.free(zeros);
         @memset(zeros, '0');
         try appendTok(&sk, env.allocator, zeros);
     }
-    const mnfd = numberPropInt(this, "minimumFractionDigits", 0);
-    const mxfd = numberPropInt(this, "maximumFractionDigits", 3);
+    const mnfd = numberPropInt(this, "@@minimumFractionDigits", 0);
+    const mxfd = numberPropInt(this, "@@maximumFractionDigits", 3);
     const compact_default = blk: {
         const v = this.properties.get("@@compactDefaultFrac") orelse break :blk false;
         break :blk v == .boolean and v.boolean;
@@ -367,7 +389,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
         for (0..@intCast(mxfd - mnfd)) |_| try sk.append(env.allocator, '#');
     }
     // Grouping.
-    if (this.properties.get("useGrouping")) |ug| {
+    if (this.properties.get("@@useGrouping")) |ug| {
         if (ug == .boolean and !ug.boolean) {
             try appendTok(&sk, env.allocator, "group-off");
         } else if (ug == .string) {
@@ -380,7 +402,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
             }
         }
     }
-    const sign_display = propString(this, "signDisplay") orelse "auto";
+    const sign_display = propString(this, "@@signDisplay") orelse "auto";
     const sign_tok: ?[]const u8 = blk: {
         if (std.mem.eql(u8, sign_display, "never")) break :blk "sign-never";
         if (std.mem.eql(u8, sign_display, "always")) break :blk "sign-always";
@@ -390,7 +412,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
         break :blk null;
     };
     if (sign_tok) |tok| try appendTok(&sk, env.allocator, tok);
-    const rmode = propString(this, "roundingMode") orelse "halfExpand";
+    const rmode = propString(this, "@@roundingMode") orelse "halfExpand";
     const rmode_tok: []const u8 = blk: {
         if (std.mem.eql(u8, rmode, "ceil")) break :blk "rounding-mode-ceiling";
         if (std.mem.eql(u8, rmode, "floor")) break :blk "rounding-mode-floor";
@@ -403,7 +425,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
         break :blk "rounding-mode-half-up"; // halfExpand (ICU default is half-even)
     };
     try appendTok(&sk, env.allocator, rmode_tok);
-    const ns = propString(this, "numberingSystem") orelse "latn";
+    const ns = propString(this, "@@numberingSystem") orelse "latn";
     if (!std.mem.eql(u8, ns, "latn")) {
         const tok = try std.fmt.allocPrint(env.allocator, "numbering-system/{s}", .{ns});
         defer env.allocator.free(tok);
@@ -436,13 +458,61 @@ fn numberPartType(field: i32, value: []const u8) []const u8 {
 
 const NumberSeg = struct { type_name: []const u8, value: []const u8 };
 
+/// Round `value` to a multiple of `step` per ECMA-402 roundingMode.
+fn roundToIncrement(value: f64, step: f64, mode: []const u8) f64 {
+    if (step <= 0 or std.math.isNan(value) or std.math.isInf(value)) return value;
+    const q = value / step;
+    const rounded: f64 = blk: {
+        if (std.mem.eql(u8, mode, "ceil")) break :blk @ceil(q);
+        if (std.mem.eql(u8, mode, "floor")) break :blk @floor(q);
+        if (std.mem.eql(u8, mode, "expand")) break :blk if (q >= 0) @ceil(q) else @floor(q);
+        if (std.mem.eql(u8, mode, "trunc")) break :blk @trunc(q);
+        if (std.mem.eql(u8, mode, "halfCeil")) {
+            const fl = @floor(q);
+            break :blk if (q - fl >= 0.5) fl + 1 else fl;
+        }
+        if (std.mem.eql(u8, mode, "halfFloor")) {
+            const fl = @floor(q);
+            break :blk if (q - fl > 0.5) fl + 1 else fl;
+        }
+        if (std.mem.eql(u8, mode, "halfTrunc")) {
+            const fl = @floor(q);
+            const frac = q - fl;
+            if (frac > 0.5) break :blk fl + 1;
+            if (frac == 0.5 and q < 0) break :blk fl + 1;
+            break :blk fl;
+        }
+        if (std.mem.eql(u8, mode, "halfEven")) {
+            const fl = @floor(q);
+            const frac = q - fl;
+            if (frac > 0.5) break :blk fl + 1;
+            if (frac < 0.5) break :blk fl;
+            break :blk if (@mod(fl, 2.0) == 0.0) fl else fl + 1;
+        }
+        // halfExpand (default): halves round away from zero.
+        const a = @abs(q);
+        const r = if (a - @trunc(a) >= 0.5) @ceil(a) else @floor(a);
+        break :blk if (q < 0) -r else r;
+    };
+    return rounded * step;
+}
+
 /// Format with ICU and return the part segments (literals synthesized
 /// from span gaps). Currency display code/name substitution applied.
 fn buildNumberParts(env: *Types.Environment, this: *Types.ObjectValue, value_in: f64) !std.ArrayList(NumberSeg) {
-    const locale = propString(this, "locale") orelse "en-US";
-    const style = propString(this, "style") orelse "decimal";
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const style = propString(this, "@@style") orelse "decimal";
     var value = value_in;
     if (std.mem.eql(u8, style, "percent")) value *= 100;
+    // roundingIncrement > 1 (only reachable with mxfd == 0, enforced by
+    // the constructor): pre-round to the increment before ICU applies
+    // its own fraction-digit rounding.
+    const rounding_increment = numberPropInt(this, "@@roundingIncrement", 1);
+    if (rounding_increment > 1) {
+        const mxfd_now = numberPropInt(this, "@@maximumFractionDigits", 3);
+        const step = @as(f64, @floatFromInt(rounding_increment)) * std.math.pow(f64, 10.0, -@as(f64, @floatFromInt(mxfd_now)));
+        value = roundToIncrement(value, step, propString(this, "@@roundingMode") orelse "halfExpand");
+    }
     const skeleton = try buildNumberSkeleton(env, this);
     defer env.allocator.free(skeleton);
     var res = try icu.formatNumberOnce(env.allocator, locale, skeleton, value);
@@ -518,9 +588,9 @@ fn buildNumberParts(env: *Types.Environment, this: *Types.ObjectValue, value_in:
 
     // currencyDisplay code/name: substitute the currency part.
     if (std.mem.eql(u8, style, "currency")) {
-        const cdisplay = propString(this, "currencyDisplay") orelse "symbol";
+        const cdisplay = propString(this, "@@currencyDisplay") orelse "symbol";
         if (std.mem.eql(u8, cdisplay, "code") or std.mem.eql(u8, cdisplay, "name")) {
-            const code = propString(this, "currency") orelse "USD";
+            const code = propString(this, "@@currency") orelse "USD";
             var replacement: []const u8 = code;
             var owned_replacement: ?[]u8 = null;
             if (std.mem.eql(u8, cdisplay, "name")) {
@@ -643,6 +713,135 @@ pub fn NumberFormatFormatToParts(args: []Types.Value, env: *Types.Environment) T
     }
 }
 
+const RangeSeg = struct { type_name: []const u8, value: []const u8, source: []const u8 };
+
+fn makeRangePart(env: *Types.Environment, arr: *Types.ArrayObject, seg: RangeSeg) void {
+    const part = Types.ObjectValue.init(env.allocator) catch return;
+    env.objects.append(env.allocator, part) catch {
+        part.deinit();
+        return;
+    };
+    const owned = env.allocator.dupe(u8, seg.value) catch return;
+    env.owned_strings.append(env.allocator, owned) catch {};
+    part.properties.put("type", .{ .string = seg.type_name }) catch {};
+    part.properties.put("value", .{ .string = owned }) catch {};
+    part.properties.put("source", .{ .string = seg.source }) catch {};
+    arr.elements.append(env.allocator, .{ .js_object = part }) catch {};
+}
+
+fn joinedSegs(segs: []const NumberSeg, allocator: std.mem.Allocator) ?[]u8 {
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(allocator);
+    for (segs) |seg| buf.appendSlice(allocator, seg.value) catch {};
+    return buf.toOwnedSlice(allocator) catch null;
+}
+
+/// Build the range partition for NumberFormat: start parts, a shared
+/// separator literal, end parts. Identical bounds collapse to
+/// "~" + the shared formatting (ECMA-402 FormatNumberRange). A common
+/// literal+unit suffix (e.g. " m" for unit style) is emitted once,
+/// after the end range, as shared.
+fn buildNumberRangeParts(env: *Types.Environment, this: *Types.ObjectValue, a: f64, b: f64) !std.ArrayList(RangeSeg) {
+    var parts_a = try buildNumberParts(env, this, a);
+    defer parts_a.deinit(env.allocator);
+    var parts_b = try buildNumberParts(env, this, b);
+    defer parts_b.deinit(env.allocator);
+
+    var out = std.ArrayList(RangeSeg).empty;
+    errdefer out.deinit(env.allocator);
+
+    const joined_a = joinedSegs(parts_a.items, env.allocator) orelse "";
+    defer if (joined_a.len > 0) env.allocator.free(@constCast(joined_a));
+    const joined_b = joinedSegs(parts_b.items, env.allocator) orelse "";
+    defer if (joined_b.len > 0) env.allocator.free(@constCast(joined_b));
+
+    if (std.mem.eql(u8, joined_a, joined_b)) {
+        try out.append(env.allocator, .{ .type_name = "approximatelySign", .value = "~", .source = "shared" });
+        for (parts_a.items) |seg| try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "shared" });
+        return out;
+    }
+
+    // Common literal/unit suffix shared by both formattings.
+    var suffix_len: usize = 0;
+    while (suffix_len < @min(parts_a.items.len, parts_b.items.len)) {
+        const sa = parts_a.items[parts_a.items.len - 1 - suffix_len];
+        const sb = parts_b.items[parts_b.items.len - 1 - suffix_len];
+        const shareable = std.mem.eql(u8, sa.type_name, "literal") or std.mem.eql(u8, sa.type_name, "unit");
+        if (!shareable) break;
+        if (!std.mem.eql(u8, sa.type_name, sb.type_name) or !std.mem.eql(u8, sa.value, sb.value)) break;
+        suffix_len += 1;
+    }
+
+    const style = propString(this, "@@style") orelse "decimal";
+    const spaced = std.mem.eql(u8, style, "currency") or std.mem.eql(u8, style, "percent") or a < 0 or b < 0;
+    const sep: []const u8 = if (spaced) " \u{2013} " else "\u{2013}";
+
+    for (parts_a.items[0 .. parts_a.items.len - suffix_len]) |seg| {
+        try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "startRange" });
+    }
+    try out.append(env.allocator, .{ .type_name = "literal", .value = sep, .source = "shared" });
+    for (parts_b.items[0 .. parts_b.items.len - suffix_len]) |seg| {
+        try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "endRange" });
+    }
+    if (suffix_len > 0) {
+        for (parts_b.items[parts_b.items.len - suffix_len..]) |seg| {
+            try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "shared" });
+        }
+    }
+    return out;
+}
+
+fn numberRangeArgs(args: []Types.Value, env: *Types.Environment) struct { this: *Types.ObjectValue, a: f64, b: f64 } {
+    _ = env;
+    const this = args[0].js_object;
+    const a = if (args.len >= 2) numberFormatValue(args[1]) else std.math.nan(f64);
+    const b = if (args.len >= 3) numberFormatValue(args[2]) else std.math.nan(f64);
+    return .{ .this = this, .a = a, .b = b };
+}
+
+/// `NumberFormat.prototype.formatRange(start, end)`.
+pub fn NumberFormatFormatRange(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat formatRange called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isNumberFormatInstance(this)) return failWith(env, "TypeError", "NumberFormat formatRange called on incompatible receiver");
+    const r = numberRangeArgs(args, env);
+    if (std.math.isNan(r.a)) return failWith(env, "RangeError", "Invalid start : NaN");
+    if (std.math.isNan(r.b)) return failWith(env, "RangeError", "Invalid end : NaN");
+    if (buildNumberRangeParts(env, this, r.a, r.b)) |segs_owned| {
+        var segs = segs_owned;
+        defer segs.deinit(env.allocator);
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(env.allocator);
+        for (segs.items) |seg| buf.appendSlice(env.allocator, seg.value) catch {};
+        const owned = env.allocator.dupe(u8, buf.items) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, owned) catch {};
+        return .{ .value = .{ .string = owned } };
+    } else |_| {
+        return .{ .value = .{ .void = {} } };
+    }
+}
+
+/// `NumberFormat.prototype.formatRangeToParts(start, end)`.
+pub fn NumberFormatFormatRangeToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat formatRangeToParts called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isNumberFormatInstance(this)) return failWith(env, "TypeError", "NumberFormat formatRangeToParts called on incompatible receiver");
+    const r = numberRangeArgs(args, env);
+    if (std.math.isNan(r.a)) return failWith(env, "RangeError", "Invalid start : NaN");
+    if (std.math.isNan(r.b)) return failWith(env, "RangeError", "Invalid end : NaN");
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (buildNumberRangeParts(env, this, r.a, r.b)) |segs_owned| {
+        var segs = segs_owned;
+        defer segs.deinit(env.allocator);
+        for (segs.items) |seg| makeRangePart(env, arr, seg);
+    } else |_| {}
+    return .{ .value = .{ .array = arr } };
+}
+
 /// `NumberFormat.prototype.resolvedOptions()`.
 pub fn NumberFormatResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "NumberFormat resolvedOptions called on incompatible receiver");
@@ -653,35 +852,35 @@ pub fn NumberFormatResolvedOptions(args: []Types.Value, env: *Types.Environment)
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    const style = propString(this, "style") orelse "decimal";
-    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
-    obj.properties.put("numberingSystem", .{ .string = propString(this, "numberingSystem") orelse "latn" }) catch {};
+    const style = propString(this, "@@style") orelse "decimal";
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("numberingSystem", .{ .string = propString(this, "@@numberingSystem") orelse "latn" }) catch {};
     obj.properties.put("style", .{ .string = style }) catch {};
     if (std.mem.eql(u8, style, "currency")) {
-        obj.properties.put("currency", .{ .string = propString(this, "currency") orelse "USD" }) catch {};
-        obj.properties.put("currencyDisplay", .{ .string = propString(this, "currencyDisplay") orelse "symbol" }) catch {};
-        obj.properties.put("currencySign", .{ .string = propString(this, "currencySign") orelse "standard" }) catch {};
+        obj.properties.put("currency", .{ .string = propString(this, "@@currency") orelse "USD" }) catch {};
+        obj.properties.put("currencyDisplay", .{ .string = propString(this, "@@currencyDisplay") orelse "symbol" }) catch {};
+        obj.properties.put("currencySign", .{ .string = propString(this, "@@currencySign") orelse "standard" }) catch {};
     }
     if (std.mem.eql(u8, style, "unit")) {
-        obj.properties.put("unit", .{ .string = propString(this, "unit") orelse "meter" }) catch {};
-        obj.properties.put("unitDisplay", .{ .string = propString(this, "unitDisplay") orelse "short" }) catch {};
+        obj.properties.put("unit", .{ .string = propString(this, "@@unit") orelse "meter" }) catch {};
+        obj.properties.put("unitDisplay", .{ .string = propString(this, "@@unitDisplay") orelse "short" }) catch {};
     }
-    obj.properties.put("minimumIntegerDigits", .{ .integer = numberPropInt(this, "minimumIntegerDigits", 1) }) catch {};
-    obj.properties.put("minimumFractionDigits", .{ .integer = numberPropInt(this, "minimumFractionDigits", 0) }) catch {};
-    obj.properties.put("maximumFractionDigits", .{ .integer = numberPropInt(this, "maximumFractionDigits", 3) }) catch {};
-    if (this.properties.get("minimumSignificantDigits")) |v| obj.properties.put("minimumSignificantDigits", v) catch {};
-    if (this.properties.get("maximumSignificantDigits")) |v| obj.properties.put("maximumSignificantDigits", v) catch {};
-    if (this.properties.get("useGrouping")) |ug| obj.properties.put("useGrouping", ug) catch {};
-    const notation = propString(this, "notation") orelse "standard";
+    obj.properties.put("minimumIntegerDigits", .{ .integer = numberPropInt(this, "@@minimumIntegerDigits", 1) }) catch {};
+    obj.properties.put("minimumFractionDigits", .{ .integer = numberPropInt(this, "@@minimumFractionDigits", 0) }) catch {};
+    obj.properties.put("maximumFractionDigits", .{ .integer = numberPropInt(this, "@@maximumFractionDigits", 3) }) catch {};
+    if (this.properties.get("@@minimumSignificantDigits")) |v| obj.properties.put("minimumSignificantDigits", v) catch {};
+    if (this.properties.get("@@maximumSignificantDigits")) |v| obj.properties.put("maximumSignificantDigits", v) catch {};
+    if (this.properties.get("@@useGrouping")) |ug| obj.properties.put("useGrouping", ug) catch {};
+    const notation = propString(this, "@@notation") orelse "standard";
     obj.properties.put("notation", .{ .string = notation }) catch {};
     if (std.mem.eql(u8, notation, "compact")) {
-        obj.properties.put("compactDisplay", .{ .string = propString(this, "compactDisplay") orelse "short" }) catch {};
+        obj.properties.put("compactDisplay", .{ .string = propString(this, "@@compactDisplay") orelse "short" }) catch {};
     }
-    obj.properties.put("signDisplay", .{ .string = propString(this, "signDisplay") orelse "auto" }) catch {};
-    obj.properties.put("roundingIncrement", .{ .integer = numberPropInt(this, "roundingIncrement", 1) }) catch {};
-    obj.properties.put("roundingMode", .{ .string = propString(this, "roundingMode") orelse "halfExpand" }) catch {};
-    obj.properties.put("roundingPriority", .{ .string = propString(this, "roundingPriority") orelse "auto" }) catch {};
-    obj.properties.put("trailingZeroDisplay", .{ .string = propString(this, "trailingZeroDisplay") orelse "auto" }) catch {};
+    obj.properties.put("signDisplay", .{ .string = propString(this, "@@signDisplay") orelse "auto" }) catch {};
+    obj.properties.put("roundingIncrement", .{ .integer = numberPropInt(this, "@@roundingIncrement", 1) }) catch {};
+    obj.properties.put("roundingMode", .{ .string = propString(this, "@@roundingMode") orelse "halfExpand" }) catch {};
+    obj.properties.put("roundingPriority", .{ .string = propString(this, "@@roundingPriority") orelse "auto" }) catch {};
+    obj.properties.put("trailingZeroDisplay", .{ .string = propString(this, "@@trailingZeroDisplay") orelse "auto" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -693,7 +892,7 @@ fn fallbackNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
     if (std.math.isNan(num)) return .{ .value = .{ .string = "NaN" } };
 
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("locale")) |lv| {
+    if (args[0].js_object.properties.get("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
 
@@ -807,7 +1006,7 @@ pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
             if (opts.js_object.properties.get("fractionalSecondDigits")) |fd| {
                 const n = toF64(fd);
                 if (std.math.isNan(n) or @trunc(n) != n or n < 1 or n > 3) return failWith(env, "RangeError", "Invalid fractionalSecondDigits");
-                obj.properties.put("fractionalSecondDigits", .{ .integer = @intFromFloat(n) }) catch {};
+                obj.properties.put("@@fractionalSecondDigits", .{ .integer = @intFromFloat(n) }) catch {};
                 has_components = true;
             }
             if (opts.js_object.properties.get("hour12")) |h12| {
@@ -819,7 +1018,7 @@ pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
                     .string => |s| s.len > 0,
                     else => true,
                 };
-                obj.properties.put("hour12", .{ .boolean = truthy }) catch {};
+                obj.properties.put("@@hour12", .{ .boolean = truthy }) catch {};
             }
         }
         if (optionsString(opts, "hourCycle")) |hc| {
@@ -836,6 +1035,7 @@ pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
     putOwnedString(env, obj, "numberingSystem", numbering);
     if (date_style) |ds| putOwnedString(env, obj, "dateStyle", ds);
     if (time_style) |ts| putOwnedString(env, obj, "timeStyle", ts);
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -847,11 +1047,11 @@ fn styleCode(style: []const u8) i32 {
 }
 
 fn resolvedHourCycle(env: *Types.Environment, this: *Types.ObjectValue) []const u8 {
-    if (propString(this, "hourCycle")) |hc| return hc;
-    if (this.properties.get("hour12")) |h12| {
+    if (propString(this, "@@hourCycle")) |hc| return hc;
+    if (this.properties.get("@@hour12")) |h12| {
         if (h12 == .boolean) return if (h12.boolean) "h12" else "h23";
     }
-    const locale = propString(this, "locale") orelse "en-US";
+    const locale = propString(this, "@@locale") orelse "en-US";
     return switch (icu.dateHourCycle(env.allocator, locale)) {
         0 => "h11",
         1 => "h12",
@@ -868,32 +1068,32 @@ fn buildDateSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 {
             for (0..n) |_| try list.append(allocator, ch);
         }
     }.f;
-    if (propString(this, "era")) |v| {
+    if (propString(this, "@@era")) |v| {
         const n: usize = if (std.mem.eql(u8, v, "long")) 4 else if (std.mem.eql(u8, v, "short")) 3 else 1;
         try appendRep(&sk, env.allocator, 'G', n);
     }
-    if (propString(this, "year")) |v| try appendRep(&sk, env.allocator, 'y', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
-    if (propString(this, "month")) |v| {
+    if (propString(this, "@@year")) |v| try appendRep(&sk, env.allocator, 'y', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "@@month")) |v| {
         const n: usize = if (std.mem.eql(u8, v, "long")) 4 else if (std.mem.eql(u8, v, "short")) 3 else if (std.mem.eql(u8, v, "narrow")) 5 else if (std.mem.eql(u8, v, "2-digit")) 2 else 1;
         try appendRep(&sk, env.allocator, 'M', n);
     }
-    if (propString(this, "day")) |v| try appendRep(&sk, env.allocator, 'd', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
-    if (propString(this, "weekday")) |v| try appendRep(&sk, env.allocator, 'e', if (std.mem.eql(u8, v, "short")) 3 else 4);
-    if (propString(this, "hour")) |v| {
+    if (propString(this, "@@day")) |v| try appendRep(&sk, env.allocator, 'd', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "@@weekday")) |v| try appendRep(&sk, env.allocator, 'e', if (std.mem.eql(u8, v, "short")) 3 else 4);
+    if (propString(this, "@@hour")) |v| {
         const cycle = resolvedHourCycle(env, this);
         const ch: u8 = if (std.mem.eql(u8, cycle, "h11")) 'K' else if (std.mem.eql(u8, cycle, "h12")) 'h' else if (std.mem.eql(u8, cycle, "h24")) 'k' else 'H';
         try appendRep(&sk, env.allocator, ch, if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
     }
-    if (propString(this, "minute")) |v| try appendRep(&sk, env.allocator, 'm', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
-    if (propString(this, "second")) |v| try appendRep(&sk, env.allocator, 's', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
-    if (this.properties.get("fractionalSecondDigits")) |fd| {
+    if (propString(this, "@@minute")) |v| try appendRep(&sk, env.allocator, 'm', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (propString(this, "@@second")) |v| try appendRep(&sk, env.allocator, 's', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
+    if (this.properties.get("@@fractionalSecondDigits")) |fd| {
         if (fd == .integer) try appendRep(&sk, env.allocator, 'S', @intCast(fd.integer));
     }
-    if (propString(this, "dayPeriod")) |v| {
+    if (propString(this, "@@dayPeriod")) |v| {
         const n: usize = if (std.mem.eql(u8, v, "long")) 5 else if (std.mem.eql(u8, v, "short")) 3 else 1;
         try appendRep(&sk, env.allocator, 'a', n);
     }
-    if (propString(this, "timeZoneName")) |v| {
+    if (propString(this, "@@timeZoneName")) |v| {
         const pat: []const u8 = if (std.mem.eql(u8, v, "long")) "zzzz" else if (std.mem.eql(u8, v, "short")) "z" else if (std.mem.eql(u8, v, "longOffset")) "OOOO" else if (std.mem.eql(u8, v, "shortOffset")) "O" else if (std.mem.eql(u8, v, "longGeneric")) "vvvv" else "v";
         try sk.appendSlice(env.allocator, pat);
     }
@@ -902,16 +1102,20 @@ fn buildDateSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 {
 }
 
 fn dateFormatEpochMs(args: []Types.Value, env: *Types.Environment) f64 {
-    if (args.len < 2 or args[1] == .void) {
+    return epochMsAt(args, 1, env);
+}
+
+fn epochMsAt(args: []Types.Value, idx: usize, env: *Types.Environment) f64 {
+    if (args.len <= idx or args[idx] == .void) {
         const Constructor = @import("../date/constructor.zig");
         return @floatFromInt(Constructor.currentTimeMs());
     }
     _ = env;
-    return switch (args[1]) {
+    return switch (args[idx]) {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
         .js_object => |o| blk: {
-            if (o.properties.get("timestamp_ms")) |tsv| {
+            if (o.properties.get("@@timestampMs")) |tsv| {
                 break :blk switch (tsv) {
                     .float => |f| f,
                     .integer => |i| @floatFromInt(i),
@@ -925,11 +1129,11 @@ fn dateFormatEpochMs(args: []Types.Value, env: *Types.Environment) f64 {
 }
 
 fn formatDateViaIcu(env: *Types.Environment, this: *Types.ObjectValue, epoch_ms: f64) !icu.Result {
-    const locale = propString(this, "locale") orelse "en-US";
-    const time_zone = propString(this, "timeZone") orelse "UTC";
-    if (propString(this, "dateStyle") != null or propString(this, "timeStyle") != null) {
-        const ds: i32 = if (propString(this, "dateStyle")) |s| styleCode(s) else -1;
-        const ts: i32 = if (propString(this, "timeStyle")) |s| styleCode(s) else -1;
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const time_zone = propString(this, "@@timeZone") orelse "UTC";
+    if (propString(this, "@@dateStyle") != null or propString(this, "@@timeStyle") != null) {
+        const ds: i32 = if (propString(this, "@@dateStyle")) |s| styleCode(s) else -1;
+        const ts: i32 = if (propString(this, "@@timeStyle")) |s| styleCode(s) else -1;
         return icu.formatDateOnce(env.allocator, locale, time_zone, null, ds, ts, epoch_ms);
     }
     const skeleton = try buildDateSkeleton(env, this);
@@ -1003,6 +1207,43 @@ fn datePartType(field: i32) []const u8 {
     };
 }
 
+/// ICU date segments for one instant (literals synthesized from span
+/// gaps, adjacent same-type spans merged). Values are re-owned into
+/// `env.owned_strings`. Null when ICU formatting is unavailable.
+fn buildDateParts(env: *Types.Environment, this: *Types.ObjectValue, ts: f64) ?std.ArrayList(NumberSeg) {
+    var res = formatDateViaIcu(env, this, ts) catch return null;
+    defer res.deinit(env.allocator);
+    const Seg = struct { type_name: []const u8, start: usize, end: usize };
+    var spans = std.ArrayList(Seg).empty;
+    defer spans.deinit(env.allocator);
+    var pos: usize = 0;
+    for (0..res.types.len) |i| {
+        const start = utf16ToUtf8Offset(res.text, @intCast(@max(res.starts[i], 0)));
+        const end = utf16ToUtf8Offset(res.text, @intCast(@max(res.ends[i], 0)));
+        if (start > pos) spans.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = start }) catch {};
+        spans.append(env.allocator, .{ .type_name = datePartType(res.types[i]), .start = start, .end = end }) catch {};
+        pos = end;
+    }
+    if (pos < res.text.len) spans.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = res.text.len }) catch {};
+    var out = std.ArrayList(NumberSeg).empty;
+    errdefer out.deinit(env.allocator);
+    var idx: usize = 0;
+    while (idx < spans.items.len) {
+        var end_idx = idx + 1;
+        while (end_idx < spans.items.len and std.mem.eql(u8, spans.items[end_idx].type_name, spans.items[idx].type_name) and
+            spans.items[end_idx].start == spans.items[end_idx - 1].end)
+        {
+            end_idx += 1;
+        }
+        const raw = res.text[spans.items[idx].start..spans.items[end_idx - 1].end];
+        const owned = env.allocator.dupe(u8, raw) catch return null;
+        env.owned_strings.append(env.allocator, owned) catch {};
+        out.append(env.allocator, .{ .type_name = spans.items[idx].type_name, .value = owned }) catch {};
+        idx = end_idx;
+    }
+    return out;
+}
+
 /// `DateTimeFormat.prototype.formatToParts(date)`.
 pub fn DateTimeFormatFormatToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat formatToParts called on incompatible receiver");
@@ -1015,43 +1256,273 @@ pub fn DateTimeFormatFormatToParts(args: []Types.Value, env: *Types.Environment)
         arr.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    if (formatDateViaIcu(env, this, ts)) |result| {
-        var res = result;
-        defer res.deinit(env.allocator);
-        // ICU field spans cover only the fields; literals are the gaps.
-        // Collect segments (literals synthesized), merge adjacent
-        // same-type segments, then emit parts.
-        const Seg = struct { type_name: []const u8, start: usize, end: usize };
-        var segs = std.ArrayList(Seg).empty;
+    if (buildDateParts(env, this, ts)) |segs_owned| {
+        var segs = segs_owned;
         defer segs.deinit(env.allocator);
-        var pos: usize = 0;
-        for (0..res.types.len) |i| {
-            const start = utf16ToUtf8Offset(res.text, @intCast(@max(res.starts[i], 0)));
-            const end = utf16ToUtf8Offset(res.text, @intCast(@max(res.ends[i], 0)));
-            if (start > pos) segs.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = start }) catch {};
-            segs.append(env.allocator, .{ .type_name = datePartType(res.types[i]), .start = start, .end = end }) catch {};
-            pos = end;
-        }
-        if (pos < res.text.len) segs.append(env.allocator, .{ .type_name = "literal", .start = pos, .end = res.text.len }) catch {};
-        var idx: usize = 0;
-        while (idx < segs.items.len) {
-            var end_idx = idx + 1;
-            while (end_idx < segs.items.len and std.mem.eql(u8, segs.items[end_idx].type_name, segs.items[idx].type_name) and
-                segs.items[end_idx].start == segs.items[end_idx - 1].end)
-            {
-                end_idx += 1;
-            }
-            makePart(env, arr, segs.items[idx].type_name, res.text[segs.items[idx].start..segs.items[end_idx - 1].end]);
-            idx = end_idx;
-        }
+        for (segs.items) |seg| makePart(env, arr, seg.type_name, seg.value);
         return .{ .value = .{ .array = arr } };
-    } else |_| {}
+    }
     // Fallback: a single literal part with the M/D/YYYY rendering.
     const fallback_args = args;
     const rendered = fallbackDateTimeFormat(fallback_args, env);
     if (rendered == .value and rendered.value == .string) {
         makePart(env, arr, "literal", rendered.value.string);
     }
+    return .{ .value = .{ .array = arr } };
+}
+
+/// CLDR range partition via ICU `UDateIntervalFormat`: the range text
+/// and its field spans come from ICU (locale/selection of the range
+/// pattern, shared fields emitted once); `source` is assigned by
+/// comparing field occurrences/values against the two single-date
+/// partitions. Falls back to `buildDateRangePartsHeuristic` when ICU
+/// interval formatting is unavailable.
+fn buildDateRangeParts(env: *Types.Environment, this: *Types.ObjectValue, a: f64, b: f64) !std.ArrayList(RangeSeg) {
+    if (buildDateIntervalParts(env, this, a, b)) |segs| return segs;
+    return buildDateRangePartsHeuristic(env, this, a, b);
+}
+
+fn singleSegValue(segs: []const NumberSeg, type_name: []const u8) ?[]const u8 {
+    for (segs) |seg| {
+        if (std.mem.eql(u8, seg.type_name, type_name)) return seg.value;
+    }
+    return null;
+}
+
+fn buildDateIntervalParts(env: *Types.Environment, this: *Types.ObjectValue, a: f64, b: f64) ?std.ArrayList(RangeSeg) {
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const time_zone = propString(this, "@@timeZone") orelse "UTC";
+    var skeleton_owned: ?[]u8 = null;
+    defer if (skeleton_owned) |sk| env.allocator.free(sk);
+    var ds: i32 = -1;
+    var ts: i32 = -1;
+    if (propString(this, "@@dateStyle") != null or propString(this, "@@timeStyle") != null) {
+        if (propString(this, "@@dateStyle")) |s| ds = styleCode(s);
+        if (propString(this, "@@timeStyle")) |s| ts = styleCode(s);
+    } else {
+        skeleton_owned = buildDateSkeleton(env, this) catch return null;
+    }
+    var res = icu.formatDateIntervalOnce(env.allocator, locale, time_zone, skeleton_owned, ds, ts, a, b) catch return null;
+    defer res.deinit(env.allocator);
+    if (res.types.len == 0) return null;
+
+    var parts_a = buildDateParts(env, this, a) orelse return null;
+    defer parts_a.deinit(env.allocator);
+    var parts_b = buildDateParts(env, this, b) orelse return null;
+    defer parts_b.deinit(env.allocator);
+
+    const FSeg = struct { type_name: []const u8, value: []u8, source: []const u8 = "" };
+    var fsegs = std.ArrayList(FSeg).empty;
+    defer fsegs.deinit(env.allocator);
+    var pos: usize = 0;
+    for (0..res.types.len) |i| {
+        const start = utf16ToUtf8Offset(res.text, @intCast(@max(res.starts[i], 0)));
+        const end = utf16ToUtf8Offset(res.text, @intCast(@max(res.ends[i], 0)));
+        if (start > pos) {
+            const owned = env.allocator.dupe(u8, res.text[pos..start]) catch return null;
+            env.owned_strings.append(env.allocator, owned) catch {};
+            fsegs.append(env.allocator, .{ .type_name = "literal", .value = owned }) catch {};
+        }
+        const owned = env.allocator.dupe(u8, res.text[start..end]) catch return null;
+        env.owned_strings.append(env.allocator, owned) catch {};
+        fsegs.append(env.allocator, .{ .type_name = datePartType(res.types[i]), .value = owned }) catch {};
+        pos = end;
+    }
+    if (pos < res.text.len) {
+        const owned = env.allocator.dupe(u8, res.text[pos..]) catch return null;
+        env.owned_strings.append(env.allocator, owned) catch {};
+        fsegs.append(env.allocator, .{ .type_name = "literal", .value = owned }) catch {};
+    }
+    // Merge adjacent same-type contiguous segments (mirrors buildDateParts).
+    var merged = std.ArrayList(FSeg).empty;
+    defer merged.deinit(env.allocator);
+    for (fsegs.items) |seg| {
+        if (merged.items.len > 0) {
+            const last = &merged.items[merged.items.len - 1];
+            if (std.mem.eql(u8, last.type_name, seg.type_name)) {
+                const joined = std.mem.concat(env.allocator, u8, &.{ last.value, seg.value }) catch continue;
+                env.owned_strings.append(env.allocator, joined) catch {};
+                last.value = joined;
+                continue;
+            }
+        }
+        merged.append(env.allocator, seg) catch {};
+    }
+
+    // Occurrence counts per field type; the first second-occurrence is
+    // the start/end boundary for once-occurring differing fields.
+    var first_second_idx: usize = std.math.maxInt(usize);
+    for (merged.items, 0..) |seg, idx| {
+        if (std.mem.eql(u8, seg.type_name, "literal")) continue;
+        var seen: usize = 0;
+        for (merged.items[0..idx]) |prev| {
+            if (std.mem.eql(u8, prev.type_name, seg.type_name)) seen += 1;
+        }
+        if (seen == 1 and idx < first_second_idx) first_second_idx = idx;
+    }
+    var seen_counts = std.StringHashMap(usize).init(env.allocator);
+    defer seen_counts.deinit();
+    for (merged.items, 0..) |*seg, seg_idx| {
+        if (std.mem.eql(u8, seg.type_name, "literal")) continue;
+        var total: usize = 0;
+        for (merged.items) |other| {
+            if (std.mem.eql(u8, other.type_name, seg.type_name)) total += 1;
+        }
+        const occ = seen_counts.get(seg.type_name) orelse 0;
+        seen_counts.put(seg.type_name, occ + 1) catch {};
+        if (total >= 2) {
+            seg.source = if (occ == 0) "startRange" else "endRange";
+            continue;
+        }
+        const va = singleSegValue(parts_a.items, seg.type_name);
+        const vb = singleSegValue(parts_b.items, seg.type_name);
+        if (va != null and vb != null and std.mem.eql(u8, va.?, vb.?)) {
+            seg.source = "shared";
+        } else if (va != null and std.mem.eql(u8, va.?, seg.value) and !(vb != null and std.mem.eql(u8, vb.?, seg.value))) {
+            seg.source = "startRange";
+        } else if (vb != null and std.mem.eql(u8, vb.?, seg.value) and !(va != null and std.mem.eql(u8, va.?, seg.value))) {
+            seg.source = "endRange";
+        } else {
+            // Once-occurring field whose value matches neither single
+            // (or both with different singles): place by boundary.
+            seg.source = if (seg_idx < first_second_idx) "startRange" else "endRange";
+        }
+    }
+    // Literal sources from neighbouring fields.
+    for (merged.items, 0..) |*seg, idx| {
+        if (!std.mem.eql(u8, seg.type_name, "literal")) continue;
+        const prev_source: ?[]const u8 = if (idx > 0) merged.items[idx - 1].source else null;
+        const next_source: ?[]const u8 = if (idx + 1 < merged.items.len) merged.items[idx + 1].source else null;
+        if (prev_source != null and next_source != null and std.mem.eql(u8, prev_source.?, next_source.?)) {
+            seg.source = prev_source.?;
+        } else if (prev_source == null) {
+            seg.source = next_source orelse "shared";
+        } else if (next_source == null) {
+            seg.source = prev_source.?;
+        } else {
+            seg.source = "shared";
+        }
+        // Range parts use a regular space before dayPeriod markers.
+        if (std.mem.indexOf(u8, seg.value, "\u{202F}") != null) {
+            if (std.mem.replaceOwned(u8, env.allocator, seg.value, "\u{202F}", " ")) |replaced| {
+                env.owned_strings.append(env.allocator, replaced) catch {};
+                seg.value = replaced;
+            } else |_| {}
+        }
+    }
+
+    var out = std.ArrayList(RangeSeg).empty;
+    errdefer out.deinit(env.allocator);
+    for (merged.items) |seg| {
+        out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = seg.source }) catch return null;
+    }
+    return out;
+}
+
+/// Heuristic range partition (fallback when ICU interval formatting is
+/// unavailable). Equal formattings collapse to the shared parts; a
+/// trailing dayPeriod/era/timeZoneName field (plus its preceding
+/// literal) that both sides share is emitted once at the end. The
+/// separator is the en thin-space range pattern (U+2009 U+2013
+/// U+2009), matching Node for en locales in common cases.
+fn buildDateRangePartsHeuristic(env: *Types.Environment, this: *Types.ObjectValue, a: f64, b: f64) !std.ArrayList(RangeSeg) {
+    var parts_a = buildDateParts(env, this, a) orelse return error.OutOfMemory;
+    defer parts_a.deinit(env.allocator);
+    var parts_b = buildDateParts(env, this, b) orelse return error.OutOfMemory;
+    defer parts_b.deinit(env.allocator);
+
+    var out = std.ArrayList(RangeSeg).empty;
+    errdefer out.deinit(env.allocator);
+
+    const joined_a = joinedSegs(parts_a.items, env.allocator) orelse "";
+    defer if (joined_a.len > 0) env.allocator.free(@constCast(joined_a));
+    const joined_b = joinedSegs(parts_b.items, env.allocator) orelse "";
+    defer if (joined_b.len > 0) env.allocator.free(@constCast(joined_b));
+
+    if (std.mem.eql(u8, joined_a, joined_b)) {
+        for (parts_a.items) |seg| try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "shared" });
+        return out;
+    }
+
+    // Trailing dayPeriod/era/timeZoneName shared suffix.
+    var suffix_len: usize = 0;
+    const last_a = parts_a.items[parts_a.items.len - 1];
+    const last_b = parts_b.items[parts_b.items.len - 1];
+    const shareable_last = std.mem.eql(u8, last_a.type_name, "dayPeriod") or std.mem.eql(u8, last_a.type_name, "era") or std.mem.eql(u8, last_a.type_name, "timeZoneName");
+    if (shareable_last and std.mem.eql(u8, last_a.type_name, last_b.type_name) and std.mem.eql(u8, last_a.value, last_b.value)) {
+        suffix_len = 1;
+        if (parts_a.items.len >= 2 and parts_b.items.len >= 2) {
+            const pa = parts_a.items[parts_a.items.len - 2];
+            const pb = parts_b.items[parts_b.items.len - 2];
+            if (std.mem.eql(u8, pa.type_name, "literal") and std.mem.eql(u8, pa.value, pb.value)) suffix_len = 2;
+        }
+    }
+
+    for (parts_a.items[0 .. parts_a.items.len - suffix_len]) |seg| {
+        try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "startRange" });
+    }
+    try out.append(env.allocator, .{ .type_name = "literal", .value = "\u{2009}\u{2013}\u{2009}", .source = "shared" });
+    for (parts_b.items[0 .. parts_b.items.len - suffix_len]) |seg| {
+        try out.append(env.allocator, .{ .type_name = seg.type_name, .value = seg.value, .source = "endRange" });
+    }
+    if (suffix_len > 0) {
+        for (parts_b.items[parts_b.items.len - suffix_len..]) |seg| {
+            // Node's range parts use a regular space before dayPeriod
+            // (formatToParts keeps U+202F, range parts do not).
+            var value = seg.value;
+            if (std.mem.eql(u8, seg.type_name, "literal") and std.mem.indexOf(u8, seg.value, "\u{202F}") != null) {
+                const replaced = try std.mem.replaceOwned(u8, env.allocator, seg.value, "\u{202F}", " ");
+                env.owned_strings.append(env.allocator, replaced) catch {};
+                value = replaced;
+            }
+            try out.append(env.allocator, .{ .type_name = seg.type_name, .value = value, .source = "shared" });
+        }
+    }
+    return out;
+}
+
+/// `DateTimeFormat.prototype.formatRange(start, end)`.
+pub fn DateTimeFormatFormatRange(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat formatRange called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isDateTimeFormatInstance(this)) return failWith(env, "TypeError", "DateTimeFormat formatRange called on incompatible receiver");
+    const a = epochMsAt(args, 1, env);
+    const b = epochMsAt(args, 2, env);
+    if (std.math.isNan(a) or std.math.isNan(b)) return failWith(env, "RangeError", "Invalid time value");
+    if (buildDateRangeParts(env, this, a, b)) |segs_owned| {
+        var segs = segs_owned;
+        defer segs.deinit(env.allocator);
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(env.allocator);
+        for (segs.items) |seg| buf.appendSlice(env.allocator, seg.value) catch {};
+        const normalized = normalizeAmPmSpace(env.allocator, buf.items) catch return .{ .value = .{ .void = {} } };
+        defer env.allocator.free(normalized);
+        const owned = env.allocator.dupe(u8, normalized) catch return .{ .value = .{ .void = {} } };
+        env.owned_strings.append(env.allocator, owned) catch {};
+        return .{ .value = .{ .string = owned } };
+    } else |_| {
+        return .{ .value = .{ .void = {} } };
+    }
+}
+
+/// `DateTimeFormat.prototype.formatRangeToParts(start, end)`.
+pub fn DateTimeFormatFormatRangeToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "DateTimeFormat formatRangeToParts called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!isDateTimeFormatInstance(this)) return failWith(env, "TypeError", "DateTimeFormat formatRangeToParts called on incompatible receiver");
+    const a = epochMsAt(args, 1, env);
+    const b = epochMsAt(args, 2, env);
+    if (std.math.isNan(a) or std.math.isNan(b)) return failWith(env, "RangeError", "Invalid time value");
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (buildDateRangeParts(env, this, a, b)) |segs_owned| {
+        var segs = segs_owned;
+        defer segs.deinit(env.allocator);
+        for (segs.items) |seg| makeRangePart(env, arr, seg);
+    } else |_| {}
     return .{ .value = .{ .array = arr } };
 }
 
@@ -1088,23 +1559,23 @@ pub fn DateTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environmen
         return .{ .value = .{ .void = {} } };
     };
     const cycle = resolvedHourCycle(env, this);
-    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
-    obj.properties.put("calendar", .{ .string = propString(this, "calendar") orelse "gregory" }) catch {};
-    obj.properties.put("numberingSystem", .{ .string = propString(this, "numberingSystem") orelse "latn" }) catch {};
-    obj.properties.put("timeZone", .{ .string = propString(this, "timeZone") orelse "UTC" }) catch {};
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("calendar", .{ .string = propString(this, "@@calendar") orelse "gregory" }) catch {};
+    obj.properties.put("numberingSystem", .{ .string = propString(this, "@@numberingSystem") orelse "latn" }) catch {};
+    obj.properties.put("timeZone", .{ .string = propString(this, "@@timeZone") orelse "UTC" }) catch {};
     obj.properties.put("hourCycle", .{ .string = cycle }) catch {};
     obj.properties.put("hour12", .{ .boolean = std.mem.eql(u8, cycle, "h11") or std.mem.eql(u8, cycle, "h12") }) catch {};
-    if (propString(this, "dateStyle")) |v| obj.properties.put("dateStyle", .{ .string = v }) catch {};
-    if (propString(this, "timeStyle")) |v| obj.properties.put("timeStyle", .{ .string = v }) catch {};
+    if (propString(this, "@@dateStyle")) |v| obj.properties.put("dateStyle", .{ .string = v }) catch {};
+    if (propString(this, "@@timeStyle")) |v| obj.properties.put("timeStyle", .{ .string = v }) catch {};
     for ([_][]const u8{ "weekday", "era", "year", "month", "day", "hour", "minute", "second" }) |key| {
-        if (propString(this, key)) |v| obj.properties.put(key, .{ .string = v }) catch {};
+        if (slotString(this, key)) |v| obj.properties.put(key, .{ .string = v }) catch {};
     }
     // V8 derives resolved hour/minute/second from the actual pattern
     // (en-GB pads numeric hours to two digits), not the raw options.
-    if (propString(this, "hour") != null or propString(this, "minute") != null or propString(this, "second") != null) {
+    if (propString(this, "@@hour") != null or propString(this, "@@minute") != null or propString(this, "@@second") != null) {
         if (buildDateSkeleton(env, this)) |skeleton| {
             defer env.allocator.free(skeleton);
-            const locale2 = propString(this, "locale") orelse "en-US";
+            const locale2 = propString(this, "@@locale") orelse "en-US";
             if (icu.bestPattern(env.allocator, locale2, skeleton)) |pattern| {
                 defer env.allocator.free(pattern);
                 const adjustments = [_]struct { key: []const u8, chars: []const u8 }{
@@ -1113,7 +1584,7 @@ pub fn DateTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environmen
                     .{ .key = "second", .chars = "s" },
                 };
                 for (adjustments) |adj| {
-                    const current = propString(this, adj.key) orelse continue;
+                    const current = slotString(this, adj.key) orelse continue;
                     if (!std.mem.eql(u8, current, "numeric")) continue;
                     if (patternFieldCount(pattern, adj.chars) >= 2) {
                         obj.properties.put(adj.key, .{ .string = "2-digit" }) catch {};
@@ -1122,9 +1593,9 @@ pub fn DateTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environmen
             } else |_| {}
         } else |_| {}
     }
-    if (this.properties.get("fractionalSecondDigits")) |fd| obj.properties.put("fractionalSecondDigits", fd) catch {};
-    if (propString(this, "timeZoneName")) |v| obj.properties.put("timeZoneName", .{ .string = v }) catch {};
-    if (propString(this, "dayPeriod")) |v| obj.properties.put("dayPeriod", .{ .string = v }) catch {};
+    if (this.properties.get("@@fractionalSecondDigits")) |fd| obj.properties.put("fractionalSecondDigits", fd) catch {};
+    if (propString(this, "@@timeZoneName")) |v| obj.properties.put("timeZoneName", .{ .string = v }) catch {};
+    if (propString(this, "@@dayPeriod")) |v| obj.properties.put("dayPeriod", .{ .string = v }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1136,7 +1607,7 @@ fn fallbackDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
     const date_val: Types.Value = if (args.len >= 2) args[1] else .{ .void = {} };
     const ts: f64 = switch (date_val) {
         .js_object => |o| blk: {
-            if (o.properties.get("timestamp_ms")) |tsv| {
+            if (o.properties.get("@@timestampMs")) |tsv| {
                 break :blk switch (tsv) {
                     .float => |f| f,
                     .integer => |i| @as(f64, @floatFromInt(i)),
@@ -1194,11 +1665,44 @@ fn localeLanguage(locale: []const u8) []const u8 {
     return locale;
 }
 
+fn localeRegion(locale: []const u8) []const u8 {
+    const first = std.mem.indexOfScalar(u8, locale, '-') orelse return "";
+    const rest = locale[first + 1 ..];
+    if (std.mem.indexOfScalar(u8, rest, '-')) |dash| return rest[0..dash];
+    return rest;
+}
+
 fn pluralCategory(locale: []const u8, n: f64) []const u8 {
     const lang = localeLanguage(locale);
     const is_one = n == 1.0;
-    if (std.mem.eql(u8, lang, "fr")) return if (n == 0.0 or is_one) "one" else "other";
-    if (std.mem.eql(u8, lang, "es") or std.mem.eql(u8, lang, "it") or std.mem.eql(u8, lang, "pt")) return if (is_one) "one" else "other";
+    // fr and generic pt (incl. pt-BR): "one" for integer parts 0 and 1.
+    // pt-PT is stricter: only exactly 1.
+    if (std.mem.eql(u8, lang, "fr")) return if (@abs(n) < 2.0) "one" else "other";
+    if (std.mem.eql(u8, lang, "pt")) {
+        if (std.mem.eql(u8, localeRegion(locale), "PT")) return if (is_one) "one" else "other";
+        return if (@abs(n) < 2.0) "one" else "other";
+    }
+    if (std.mem.eql(u8, lang, "es") or std.mem.eql(u8, lang, "it")) return if (is_one) "one" else "other";
+    if (std.mem.eql(u8, lang, "ru") or std.mem.eql(u8, lang, "uk") or std.mem.eql(u8, lang, "be")) {
+        // Cardinal rules for Russian/Ukrainian/Belarusian (v = 0 only).
+        if (n != @trunc(n) or std.math.isNan(n) or std.math.isInf(n)) return "other";
+        const i: i64 = @intFromFloat(@mod(@abs(n), 1e15));
+        const mod10 = @mod(i, 10);
+        const mod100 = @mod(i, 100);
+        if (mod10 == 1 and mod100 != 11) return "one";
+        if (mod10 >= 2 and mod10 <= 4 and !(mod100 >= 12 and mod100 <= 14)) return "few";
+        if (mod10 == 0 or (mod10 >= 5 and mod10 <= 9) or (mod100 >= 11 and mod100 <= 14)) return "many";
+        return "other";
+    }
+    if (std.mem.eql(u8, lang, "ar")) {
+        if (n == 0.0) return "zero";
+        if (is_one) return "one";
+        if (n == 2.0) return "two";
+        const mod100 = @mod(@abs(n), 100.0);
+        if (mod100 >= 3 and mod100 <= 10) return "few";
+        if (mod100 >= 11 and mod100 <= 99) return "many";
+        return "other";
+    }
     if (std.mem.eql(u8, lang, "pl")) {
         if (is_one) return "one";
         const i: i64 = @intFromFloat(@floor(n));
@@ -1218,9 +1722,13 @@ fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*
         return null;
     };
     obj.properties.put("@@type", .{ .string = tag }) catch {};
+    if (std.fmt.allocPrint(env.allocator, "Intl.{s}", .{tag})) |tag_name| {
+        env.owned_strings.append(env.allocator, tag_name) catch {};
+        obj.properties.put("@@toStringTag", .{ .string = tag_name }) catch {};
+    } else |_| {}
     const owned_locale = env.allocator.dupe(u8, locale) catch locale;
     env.owned_strings.append(env.allocator, owned_locale) catch {};
-    obj.properties.put("locale", .{ .string = owned_locale }) catch {};
+    obj.properties.put("@@locale", .{ .string = owned_locale }) catch {};
     return obj;
 }
 
@@ -1237,7 +1745,8 @@ pub fn IntlPluralRules(args: []Types.Value, env: *Types.Environment) Types.Built
     const rule_type = if (opts_idx < args.len) optionsString(args[opts_idx], "type") orelse "cardinal" else "cardinal";
     const type_owned = env.allocator.dupe(u8, rule_type) catch "cardinal";
     env.owned_strings.append(env.allocator, type_owned) catch {};
-    obj.properties.put("type", .{ .string = type_owned }) catch {};
+    obj.properties.put("@@optType", .{ .string = type_owned }) catch {};
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1246,10 +1755,77 @@ pub fn PluralRulesSelect(args: []Types.Value, _: *Types.Environment) Types.Built
     const n = toF64(args[1]);
     if (std.math.isNan(n)) return .{ .value = .{ .string = "other" } };
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("locale")) |lv| {
+    if (args[0].js_object.properties.get("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
     return .{ .value = .{ .string = pluralCategory(locale, n) } };
+}
+
+/// CLDR `pluralranges` table (start category, end category) -> result,
+/// for the languages `pluralCategory` models. Transcribed from CLDR
+/// (verified against Node/ICU per entry); unlisted locales and pairs
+/// fall back to "other".
+fn pluralRangeResult(lang: []const u8, start_cat: []const u8, end_cat: []const u8) []const u8 {
+    const eq = std.mem.eql;
+    // en, es: every range is "other".
+    if (eq(u8, lang, "en") or eq(u8, lang, "es")) return "other";
+    // fr, pt: only one..one keeps "one".
+    if (eq(u8, lang, "fr") or eq(u8, lang, "pt")) {
+        if (eq(u8, start_cat, "one") and eq(u8, end_cat, "one")) return "one";
+        return "other";
+    }
+    // it, de: only other..one resolves to "one".
+    if (eq(u8, lang, "it") or eq(u8, lang, "de")) {
+        if (eq(u8, start_cat, "other") and eq(u8, end_cat, "one")) return "one";
+        return "other";
+    }
+    // ru, uk, be: same category keeps it; mixed few/many/one takes the
+    // end category, except one..one is "one" (not "other").
+    if (eq(u8, lang, "ru") or eq(u8, lang, "uk") or eq(u8, lang, "be")) {
+        if (eq(u8, start_cat, "one") and eq(u8, end_cat, "one")) return "one";
+        if (eq(u8, start_cat, end_cat)) return start_cat;
+        if (eq(u8, end_cat, "one") or eq(u8, end_cat, "few") or eq(u8, end_cat, "many")) return end_cat;
+        return "other";
+    }
+    // pl: like ru/uk/be except one..one is "other" and few..one is "other".
+    if (eq(u8, lang, "pl")) {
+        if (eq(u8, start_cat, "few") and eq(u8, end_cat, "few")) return "few";
+        if (eq(u8, start_cat, "many") and eq(u8, end_cat, "many")) return "many";
+        if (eq(u8, end_cat, "few") or eq(u8, end_cat, "many")) return end_cat;
+        if (eq(u8, start_cat, "many") and eq(u8, end_cat, "one")) return "one";
+        return "other";
+    }
+    // ar: end few/many wins; zero start keeps "zero" for one/two ends.
+    if (eq(u8, lang, "ar")) {
+        if (eq(u8, end_cat, "few")) return "few";
+        if (eq(u8, end_cat, "many")) return "many";
+        if (eq(u8, start_cat, "zero") and (eq(u8, end_cat, "one") or eq(u8, end_cat, "two"))) return "zero";
+        return "other";
+    }
+    return "other";
+}
+
+/// `PluralRules.prototype.selectRange(start, end)` — CLDR plural-range
+/// mapping via `pluralRangeResult`. NaN bounds are a RangeError (Node
+/// wording).
+pub fn PluralRulesSelectRange(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 1 or args[0] != .js_object) return failWith(env, "TypeError", "PluralRules selectRange called on incompatible receiver");
+    if (!std.mem.eql(u8, propString(args[0].js_object, "@@type") orelse "", "PluralRules")) return failWith(env, "TypeError", "PluralRules selectRange called on incompatible receiver");
+    const start = if (args.len >= 2) toF64(args[1]) else std.math.nan(f64);
+    if (std.math.isNan(start)) return failWith(env, "RangeError", "Invalid startRange : NaN");
+    const end = if (args.len >= 3) toF64(args[2]) else std.math.nan(f64);
+    if (std.math.isNan(end)) return failWith(env, "RangeError", "Invalid endRange : NaN");
+    var locale: []const u8 = "en-US";
+    if (args[0].js_object.properties.get("@@locale")) |lv| {
+        if (lv == .string) locale = lv.string;
+    }
+    const lang = localeLanguage(locale);
+    const start_cat = pluralCategory(locale, start);
+    const end_cat = pluralCategory(locale, end);
+    const result: []const u8 = pluralRangeResult(lang, start_cat, end_cat);
+    const owned = env.allocator.dupe(u8, result) catch return .{ .value = .{ .string = result } };
+    env.owned_strings.append(env.allocator, owned) catch {};
+    return .{ .value = .{ .string = owned } };
 }
 
 fn pluralCategoriesFor(locale: []const u8) []const []const u8 {
@@ -1267,7 +1843,7 @@ pub fn PluralRulesResolvedOptions(args: []Types.Value, env: *Types.Environment) 
         return .{ .value = .{ .void = {} } };
     };
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("locale")) |lv| {
+    if (args[0].js_object.properties.get("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
     obj.properties.put("locale", .{ .string = locale }) catch {};
@@ -1289,7 +1865,8 @@ pub fn IntlSegmenter(args: []Types.Value, env: *Types.Environment) Types.Builtin
     const granularity = if (opts_idx < args.len) optionsString(args[opts_idx], "granularity") orelse "grapheme" else "grapheme";
     const gran_owned = env.allocator.dupe(u8, granularity) catch "grapheme";
     env.owned_strings.append(env.allocator, gran_owned) catch {};
-    obj.properties.put("granularity", .{ .string = gran_owned }) catch {};
+    obj.properties.put("@@granularity", .{ .string = gran_owned }) catch {};
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1361,7 +1938,7 @@ pub fn SegmenterSegment(args: []Types.Value, env: *Types.Environment) Types.Buil
         return .{ .value = .{ .void = {} } };
     };
     var granularity: []const u8 = "grapheme";
-    if (args[0].js_object.properties.get("granularity")) |gv| {
+    if (args[0].js_object.properties.get("@@granularity")) |gv| {
         if (gv == .string) granularity = gv.string;
     }
     if (std.mem.eql(u8, granularity, "word")) {
@@ -1381,8 +1958,8 @@ pub fn SegmenterResolvedOptions(args: []Types.Value, env: *Types.Environment) Ty
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    if (args[0].js_object.properties.get("locale")) |lv| obj.properties.put("locale", lv) catch {};
-    if (args[0].js_object.properties.get("granularity")) |gv| obj.properties.put("granularity", gv) catch {};
+    if (args[0].js_object.properties.get("@@locale")) |lv| obj.properties.put("locale", lv) catch {};
+    if (args[0].js_object.properties.get("@@granularity")) |gv| obj.properties.put("granularity", gv) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1432,6 +2009,9 @@ fn resolveLocale(env: *Types.Environment, value: Types.Value) ?[]const u8 {
             break :blk first.string;
         },
         .js_object => |o| blk: {
+            if (o.properties.get("@@baseName")) |bn| {
+                if (bn == .string) break :blk bn.string;
+            }
             if (o.properties.get("baseName")) |bn| {
                 if (bn == .string) break :blk bn.string;
             }
@@ -1456,10 +2036,27 @@ fn propString(obj: *Types.ObjectValue, key: []const u8) ?[]const u8 {
     return if (v == .string) v.string else null;
 }
 
+/// Read an internal slot (`@@<key>`) by its dynamic option name.
+fn slotString(obj: *Types.ObjectValue, key: []const u8) ?[]const u8 {
+    const slot_key = std.fmt.allocPrint(obj.allocator, "@@{s}", .{key}) catch return null;
+    defer obj.allocator.free(slot_key);
+    return propString(obj, slot_key);
+}
+
+/// Store a resolved option in an Intl instance's internal slot.
+/// Slots live under `@@`-prefixed keys (like `@@type`), so they never
+/// shadow prototype methods, appear in own-property lists, or leak as
+/// user data. Only used for instance storage, never for result objects.
 fn putOwnedString(env: *Types.Environment, obj: *Types.ObjectValue, key: []const u8, value: []const u8) void {
     const owned = env.allocator.dupe(u8, value) catch return;
     env.owned_strings.append(env.allocator, owned) catch {};
-    obj.properties.put(key, .{ .string = owned }) catch {};
+    // The `type` option slot must not collide with the @@type brand tag.
+    const slot_key = if (std.mem.eql(u8, key, "type"))
+        env.allocator.dupe(u8, "@@optType") catch return
+    else
+        std.fmt.allocPrint(env.allocator, "@@{s}", .{key}) catch return;
+    env.owned_strings.append(env.allocator, slot_key) catch {};
+    obj.properties.put(slot_key, .{ .string = owned }) catch {};
 }
 
 /// Read an enum option: default when absent/non-string, the value when
@@ -1514,6 +2111,7 @@ pub fn IntlRelativeTimeFormat(args: []Types.Value, env: *Types.Environment) Type
     }
     putOwnedString(env, obj, "style", style);
     putOwnedString(env, obj, "numeric", numeric);
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1538,25 +2136,143 @@ fn fallbackRelative(allocator: std.mem.Allocator, value: f64, unit: []const u8, 
     return std.fmt.allocPrint(allocator, "in {d} {s}", .{ abs_n, name });
 }
 
-pub fn RelativeTimeFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len < 2 or args[0] != .js_object) return failWith(env, "TypeError", "RelativeTimeFormat format requires an instance");
+fn relativeFormatted(args: []Types.Value, env: *Types.Environment, verb: []const u8) ?[]const u8 {
+    if (args.len < 2 or args[0] != .js_object) {
+        _ = failWith(env, "TypeError", if (std.mem.eql(u8, verb, "formatToParts")) "RelativeTimeFormat formatToParts requires an instance" else "RelativeTimeFormat format requires an instance");
+        return null;
+    }
     const raw_value = toF64(args[1]);
-    if (std.math.isNan(raw_value) or std.math.isInf(raw_value)) return failWith(env, "RangeError", "Invalid value");
-    if (args.len < 3 or args[2] != .string) return failWith(env, "TypeError", "Unit must be a string");
-    if (!std.mem.eql(u8, propString(args[0].js_object, "@@type") orelse "", "RelativeTimeFormat")) return failWith(env, "TypeError", "RelativeTimeFormat format called on incompatible receiver");
+    if (std.math.isNan(raw_value) or std.math.isInf(raw_value)) {
+        _ = failWith(env, "RangeError", "Invalid value");
+        return null;
+    }
+    if (args.len < 3 or args[2] != .string) {
+        _ = failWith(env, "TypeError", "Unit must be a string");
+        return null;
+    }
+    if (!std.mem.eql(u8, propString(args[0].js_object, "@@type") orelse "", "RelativeTimeFormat")) {
+        const msg = if (std.mem.eql(u8, verb, "formatToParts")) "RelativeTimeFormat formatToParts called on incompatible receiver" else "RelativeTimeFormat format called on incompatible receiver";
+        _ = failWith(env, "TypeError", msg);
+        return null;
+    }
     const unit_str = args[2].string;
-    const unit_code = relativeUnitCode(unit_str) orelse return failWith(env, "RangeError", "Invalid unit");
-    const value: f64 = @trunc(raw_value);
+    const unit_code = relativeUnitCode(unit_str) orelse {
+        _ = failWith(env, "RangeError", "Invalid unit");
+        return null;
+    };
     const this = args[0].js_object;
-    const locale = propString(this, "locale") orelse "en-US";
-    const style = propString(this, "style") orelse "long";
-    const numeric = propString(this, "numeric") orelse "always";
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const style = propString(this, "@@style") orelse "long";
+    const numeric = propString(this, "@@numeric") orelse "always";
     const style_code: i32 = if (std.mem.eql(u8, style, "short")) 1 else if (std.mem.eql(u8, style, "narrow")) 2 else 0;
-    const formatted = icu.formatRelativeOnce(env.allocator, locale, style_code, value, unit_code, std.mem.eql(u8, numeric, "auto")) catch
-        fallbackRelative(env.allocator, value, unit_str, std.mem.eql(u8, numeric, "auto")) catch
-        return .{ .value = .{ .void = {} } };
+    const formatted = icu.formatRelativeOnce(env.allocator, locale, style_code, raw_value, unit_code, std.mem.eql(u8, numeric, "auto")) catch
+        fallbackRelative(env.allocator, raw_value, unit_str, std.mem.eql(u8, numeric, "auto")) catch
+        return null;
     env.owned_strings.append(env.allocator, formatted) catch {};
+    return formatted;
+}
+
+pub fn RelativeTimeFormatFormat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const formatted = relativeFormatted(args, env, "format") orelse return .{ .value = .{ .void = {} } };
     return .{ .value = .{ .string = formatted } };
+}
+
+fn rtfIsDigitCp(cp: u21) bool {
+    return (cp >= '0' and cp <= '9') or
+        (cp >= 0x0660 and cp <= 0x0669) or
+        (cp >= 0x06F0 and cp <= 0x06F9) or
+        (cp >= 0x0966 and cp <= 0x096F) or
+        (cp >= 0xFF10 and cp <= 0xFF19);
+}
+
+fn rtfDecodeCp(s: []const u8, i: usize) struct { cp: u21, len: usize } {
+    const len = std.unicode.utf8ByteSequenceLength(s[i]) catch return .{ .cp = s[i], .len = 1 };
+    const end = @min(i + len, s.len);
+    return .{ .cp = std.unicode.utf8Decode(s[i..end]) catch s[i], .len = end - i };
+}
+
+fn appendRtfPart(env: *Types.Environment, arr: *Types.ArrayObject, type_name: []const u8, value: []const u8, unit: ?[]const u8) void {
+    const part = Types.ObjectValue.init(env.allocator) catch return;
+    env.objects.append(env.allocator, part) catch {
+        part.deinit();
+        return;
+    };
+    const owned = env.allocator.dupe(u8, value) catch return;
+    env.owned_strings.append(env.allocator, owned) catch {};
+    part.properties.put("type", .{ .string = type_name }) catch {};
+    part.properties.put("value", .{ .string = owned }) catch {};
+    if (unit) |u| {
+        const owned_unit = env.allocator.dupe(u8, u) catch return;
+        env.owned_strings.append(env.allocator, owned_unit) catch {};
+        part.properties.put("unit", .{ .string = owned_unit }) catch {};
+    }
+    arr.elements.append(env.allocator, .{ .js_object = part }) catch {};
+}
+
+/// `RelativeTimeFormat.prototype.formatToParts`: partition the formatted
+/// string into literal and numeric parts (integer/group/decimal/fraction
+/// carrying the unit), matching PartitionRelativeTimePattern's shape for
+/// the locales ICU formats here.
+pub fn RelativeTimeFormatFormatToParts(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const formatted = relativeFormatted(args, env, "formatToParts") orelse return .{ .value = .{ .void = {} } };
+    const unit_str = args[2].string;
+    const this = args[0].js_object;
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const sep = separatorsFor(locale);
+
+    const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, arr) catch {
+        arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+
+    // Locate the numeric span: first digit through the last digit of the
+    // digit/separator run.
+    var num_start: ?usize = null;
+    var num_end: usize = 0;
+    var i: usize = 0;
+    while (i < formatted.len) {
+        const d = rtfDecodeCp(formatted, i);
+        if (rtfIsDigitCp(d.cp)) {
+            if (num_start == null) num_start = i;
+            num_end = i + d.len;
+        } else if (num_start != null) {
+            const is_sep = d.cp == ',' or d.cp == '.' or d.cp == ' ' or d.cp == '\'' or
+                d.cp == 0x00A0 or d.cp == 0x202F or d.cp == 0x2009 or d.cp == 0x2019;
+            if (!is_sep) break;
+        }
+        i += d.len;
+    }
+
+    const start = num_start orelse {
+        appendRtfPart(env, arr, "literal", formatted, null);
+        return .{ .value = .{ .array = arr } };
+    };
+    if (start > 0) appendRtfPart(env, arr, "literal", formatted[0..start], null);
+
+    var seen_decimal = false;
+    var j = start;
+    while (j < num_end) {
+        const d = rtfDecodeCp(formatted, j);
+        if (rtfIsDigitCp(d.cp)) {
+            const run_start = j;
+            while (j < num_end) {
+                const d2 = rtfDecodeCp(formatted, j);
+                if (!rtfIsDigitCp(d2.cp)) break;
+                j += d2.len;
+            }
+            appendRtfPart(env, arr, if (seen_decimal) "fraction" else "integer", formatted[run_start..j], unit_str);
+        } else if (d.cp == sep.decimal) {
+            appendRtfPart(env, arr, "decimal", formatted[j .. j + d.len], unit_str);
+            seen_decimal = true;
+            j += d.len;
+        } else {
+            appendRtfPart(env, arr, "group", formatted[j .. j + d.len], unit_str);
+            j += d.len;
+        }
+    }
+    if (num_end < formatted.len) appendRtfPart(env, arr, "literal", formatted[num_end..], null);
+    return .{ .value = .{ .array = arr } };
 }
 
 pub fn RelativeTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -1567,9 +2283,9 @@ pub fn RelativeTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Enviro
         return .{ .value = .{ .void = {} } };
     };
     const this = args[0].js_object;
-    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
-    obj.properties.put("style", .{ .string = propString(this, "style") orelse "long" }) catch {};
-    obj.properties.put("numeric", .{ .string = propString(this, "numeric") orelse "always" }) catch {};
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("style", .{ .string = propString(this, "@@style") orelse "long" }) catch {};
+    obj.properties.put("numeric", .{ .string = propString(this, "@@numeric") orelse "always" }) catch {};
     obj.properties.put("numberingSystem", .{ .string = "latn" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
@@ -1593,6 +2309,7 @@ pub fn IntlListFormat(args: []Types.Value, env: *Types.Environment) Types.Builti
     }
     putOwnedString(env, obj, "type", type_opt);
     putOwnedString(env, obj, "style", style);
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1673,9 +2390,9 @@ pub fn ListFormatFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
     var items = std.ArrayList([]const u8).empty;
     defer items.deinit(env.allocator);
     if (!listItems(env, args[1], &items)) return failWith(env, "TypeError", "List must be an array of strings");
-    const locale = propString(this, "locale") orelse "en-US";
-    const type_opt = propString(this, "type") orelse "conjunction";
-    const style = propString(this, "style") orelse "long";
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const type_opt = propString(this, "@@optType") orelse "conjunction";
+    const style = propString(this, "@@style") orelse "long";
     const formatted = icu.formatListOnce(env.allocator, locale, listTypeCode(type_opt), listWidthCode(style), items.items) catch
         fallbackListJoin(env.allocator, items.items, type_opt) catch
         return .{ .value = .{ .void = {} } };
@@ -1691,9 +2408,9 @@ pub fn ListFormatResolvedOptions(args: []Types.Value, env: *Types.Environment) T
         return .{ .value = .{ .void = {} } };
     };
     const this = args[0].js_object;
-    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
-    obj.properties.put("type", .{ .string = propString(this, "type") orelse "conjunction" }) catch {};
-    obj.properties.put("style", .{ .string = propString(this, "style") orelse "long" }) catch {};
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("type", .{ .string = propString(this, "@@optType") orelse "conjunction" }) catch {};
+    obj.properties.put("style", .{ .string = propString(this, "@@style") orelse "long" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1729,9 +2446,9 @@ pub fn ListFormatFormatToParts(args: []Types.Value, env: *Types.Environment) Typ
     var items = std.ArrayList([]const u8).empty;
     defer items.deinit(env.allocator);
     if (!listItems(env, args[1], &items)) return failWith(env, "TypeError", "List must be an array of strings");
-    const locale = propString(this, "locale") orelse "en-US";
-    const type_opt = propString(this, "type") orelse "conjunction";
-    const style = propString(this, "style") orelse "long";
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const type_opt = propString(this, "@@optType") orelse "conjunction";
+    const style = propString(this, "@@style") orelse "long";
 
     const arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
     env.arrays.append(env.allocator, arr) catch {
@@ -1795,6 +2512,7 @@ pub fn IntlDisplayNames(args: []Types.Value, env: *Types.Environment) Types.Buil
     putOwnedString(env, obj, "type", type_opt);
     putOwnedString(env, obj, "style", style);
     putOwnedString(env, obj, "fallback", fallback);
+    hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1816,10 +2534,10 @@ pub fn DisplayNamesOf(args: []Types.Value, env: *Types.Environment) Types.Builti
     if (args.len < 2 or args[0] != .js_object) return failWith(env, "TypeError", "DisplayNames.of requires an instance and a code");
     const this = args[0].js_object;
     if (!std.mem.eql(u8, propString(this, "@@type") orelse "", "DisplayNames")) return failWith(env, "TypeError", "DisplayNames.of called on incompatible receiver");
-    const type_opt = propString(this, "type") orelse "region";
-    const locale = propString(this, "locale") orelse "en-US";
-    const fallback = propString(this, "fallback") orelse "code";
-    const style = propString(this, "style") orelse "long";
+    const type_opt = propString(this, "@@optType") orelse "region";
+    const locale = propString(this, "@@locale") orelse "en-US";
+    const fallback = propString(this, "@@fallback") orelse "code";
+    const style = propString(this, "@@style") orelse "long";
     const code: []const u8 = switch (args[1]) {
         .string => |s| s,
         .integer => |i| std.fmt.allocPrint(env.allocator, "{d}", .{i}) catch return .{ .value = .{ .void = {} } },
@@ -1918,10 +2636,10 @@ pub fn DisplayNamesResolvedOptions(args: []Types.Value, env: *Types.Environment)
         return .{ .value = .{ .void = {} } };
     };
     const this = args[0].js_object;
-    obj.properties.put("locale", .{ .string = propString(this, "locale") orelse "en-US" }) catch {};
-    obj.properties.put("style", .{ .string = propString(this, "style") orelse "long" }) catch {};
-    obj.properties.put("type", .{ .string = propString(this, "type") orelse "region" }) catch {};
-    obj.properties.put("fallback", .{ .string = propString(this, "fallback") orelse "code" }) catch {};
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("style", .{ .string = propString(this, "@@style") orelse "long" }) catch {};
+    obj.properties.put("type", .{ .string = propString(this, "@@optType") orelse "region" }) catch {};
+    obj.properties.put("fallback", .{ .string = propString(this, "@@fallback") orelse "code" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -1932,30 +2650,33 @@ const LocaleParts = struct {
     script: ?[]const u8 = null,
     region: ?[]const u8 = null,
     hour_cycle: ?[]const u8 = null,
+    calendar: ?[]const u8 = null,
+    numbering_system: ?[]const u8 = null,
     rest: []const u8 = "",
 };
 
 fn parseLocaleParts(tag: []const u8) LocaleParts {
     var base = tag;
     var hour_cycle: ?[]const u8 = null;
-    // Split off the -u- extension for hourCycle; keep variants in rest.
+    var calendar: ?[]const u8 = null;
+    var numbering_system: ?[]const u8 = null;
+    // Split off the -u- extension (ca/hc/nu keys); keep variants in rest.
     if (std.mem.indexOf(u8, base, "-u-")) |u_pos| {
         const ext = base[u_pos + 3 ..];
         var it = std.mem.splitScalar(u8, ext, '-');
         var prev: []const u8 = "";
         while (it.next()) |sub| {
-            if (std.mem.eql(u8, prev, "hc")) {
-                hour_cycle = sub;
-                break;
-            }
             if (sub.len == 1) break;
+            if (std.mem.eql(u8, prev, "hc")) hour_cycle = sub;
+            if (std.mem.eql(u8, prev, "ca")) calendar = sub;
+            if (std.mem.eql(u8, prev, "nu")) numbering_system = sub;
             prev = sub;
         }
         base = base[0..u_pos];
     }
     var it = std.mem.splitScalar(u8, base, '-');
     const language = it.next() orelse return .{ .language = "" };
-    var parts = LocaleParts{ .language = language, .hour_cycle = hour_cycle };
+    var parts = LocaleParts{ .language = language, .hour_cycle = hour_cycle, .calendar = calendar, .numbering_system = numbering_system };
     var rest_start: usize = base.len;
     while (it.next()) |sub| {
         if (sub.len == 1) break;
@@ -1981,7 +2702,7 @@ fn titleScript(allocator: std.mem.Allocator, s: []const u8) []const u8 {
     return out;
 }
 
-fn buildLocaleObject(env: *Types.Environment, base_name: []const u8, language: []const u8, script: ?[]const u8, region: ?[]const u8, hour_cycle: ?[]const u8) ?*Types.ObjectValue {
+fn buildLocaleObject(env: *Types.Environment, base_name: []const u8, language: []const u8, script: ?[]const u8, region: ?[]const u8, hour_cycle: ?[]const u8, calendar: ?[]const u8, numbering_system: ?[]const u8) ?*Types.ObjectValue {
     const obj = Types.ObjectValue.init(env.allocator) catch return null;
     obj.prototype = env.getBuiltinPrototype("Locale");
     env.objects.append(env.allocator, obj) catch {
@@ -1995,6 +2716,8 @@ fn buildLocaleObject(env: *Types.Environment, base_name: []const u8, language: [
     if (script) |s| putOwnedString(env, obj, "script", s);
     if (region) |r| putOwnedString(env, obj, "region", r);
     if (hour_cycle) |h| putOwnedString(env, obj, "hourCycle", h);
+    if (calendar) |c| putOwnedString(env, obj, "calendar", c);
+    if (numbering_system) |n| putOwnedString(env, obj, "numberingSystem", n);
     return obj;
 }
 
@@ -2041,6 +2764,8 @@ pub fn IntlLocale(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
         break :blk @as([]const u8, owned);
     } else null;
     var hour_cycle = parsed.hour_cycle;
+    var calendar = parsed.calendar;
+    var numbering_system = parsed.numbering_system;
     var overridden = false;
 
     if (opts_idx < args.len and args[opts_idx] != .void) {
@@ -2074,6 +2799,18 @@ pub fn IntlLocale(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
             env.owned_strings.append(env.allocator, owned) catch {};
             hour_cycle = owned;
         }
+        if (optionsString(opts, "calendar")) |cal| {
+            if (!isOneOf(&supported.CALENDAR_VALUES, cal)) return failWith(env, "RangeError", "Invalid calendar option");
+            const owned = env.allocator.dupe(u8, cal) catch return .{ .value = .{ .void = {} } };
+            env.owned_strings.append(env.allocator, owned) catch {};
+            calendar = owned;
+        }
+        if (optionsString(opts, "numberingSystem")) |ns| {
+            if (!isOneOf(&supported.NUMBERING_SYSTEM_VALUES, ns)) return failWith(env, "RangeError", "Invalid numberingSystem option");
+            const owned = env.allocator.dupe(u8, ns) catch return .{ .value = .{ .void = {} } };
+            env.owned_strings.append(env.allocator, owned) catch {};
+            numbering_system = owned;
+        }
     }
 
     const effective_language = parts.language;
@@ -2091,7 +2828,7 @@ pub fn IntlLocale(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     };
     defer if (join_owned) |j| env.allocator.free(j);
 
-    const obj = buildLocaleObject(env, base_name, effective_language, effective_script, effective_region, hour_cycle) orelse return .{ .value = .{ .void = {} } };
+    const obj = buildLocaleObject(env, base_name, effective_language, effective_script, effective_region, hour_cycle, calendar, numbering_system) orelse return .{ .value = .{ .void = {} } };
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -2100,10 +2837,188 @@ fn isLocaleInstance(obj: *Types.ObjectValue) bool {
     return std.mem.eql(u8, tag, "Locale");
 }
 
+/// `Intl.Locale` data getters live on the prototype (installed by the
+/// bootstrap in main.zig); the values themselves stay in `@@` slots.
+fn makeLocaleGetter(comptime prop: []const u8, comptime slot: []const u8) Types.BuiltinFn {
+    return struct {
+        fn getter(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+            if (args.len == 0 or args[0] != .js_object or !isLocaleInstance(args[0].js_object)) {
+                return failWith(env, "TypeError", "Method Intl.Locale.prototype." ++ prop ++ " called on incompatible receiver");
+            }
+            const v = args[0].js_object.properties.get(slot) orelse return .{ .value = .{ .void = {} } };
+            return .{ .value = v };
+        }
+    }.getter;
+}
+
+/// ECMA-402 bound-format getters: `NumberFormat.prototype.format`,
+/// `DateTimeFormat.prototype.format` and `Collator.prototype.compare`
+/// are accessors returning a bound function cached on the instance
+/// (name "", spec length). Accessing them on the prototype or on an
+/// incompatible receiver throws TypeError.
+fn makeIntlBoundGetter(comptime tag: []const u8, comptime builtin: []const u8, comptime method: []const u8, comptime slot: []const u8, comptime bound_len: i64, comptime err_msg: []const u8) Types.BuiltinFn {
+    return struct {
+        fn getter(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+            if (args.len == 0 or args[0] != .js_object or !std.mem.eql(u8, propString(args[0].js_object, "@@type") orelse "", tag)) {
+                return failWith(env, "TypeError", err_msg);
+            }
+            const receiver = args[0].js_object;
+            if (receiver.properties.get(slot)) |cached| return .{ .value = cached };
+            const stub = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+            env.objects.append(env.allocator, stub) catch {
+                stub.deinit();
+                return .{ .value = .{ .void = {} } };
+            };
+            stub.properties.put("@@native", .{ .string = "BuiltinMethod" }) catch {};
+            stub.properties.put("@@callable", .{ .boolean = true }) catch {};
+            stub.properties.put("@@builtin", .{ .string = builtin }) catch {};
+            stub.properties.put("@@method", .{ .string = method }) catch {};
+            stub.properties.put("@@static", .{ .boolean = false }) catch {};
+            stub.properties.put("name", .{ .string = method }) catch {};
+            const bound = functionMod.makeBoundFunction(env, .{ .js_object = stub }, args[0], &[_]Types.Value{});
+            bound.properties.put("name", .{ .string = "" }) catch {};
+            bound.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true }) catch {};
+            bound.properties.put("length", .{ .integer = bound_len }) catch {};
+            bound.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true }) catch {};
+            receiver.properties.put(slot, .{ .js_object = bound }) catch {};
+            return .{ .value = .{ .js_object = bound } };
+        }
+    }.getter;
+}
+
+pub const INTL_FORMAT_GETTER_OBJECT = Types.BuiltinObjectImpl{
+    .name = "IntlFormatGetter",
+    .methods = &[_]Types.BuiltinMethod{
+        .{ .name = "getNumberFormatFormat", .func = makeIntlBoundGetter("NumberFormat", "NumberFormat", "format", "@@boundFormat", 1, "Method UnwrapNumberFormat called on incompatible receiver undefined") },
+        .{ .name = "getDateTimeFormatFormat", .func = makeIntlBoundGetter("DateTimeFormat", "DateTimeFormat", "format", "@@boundFormat", 1, "Method UnwrapDateTimeFormat called on incompatible receiver") },
+        .{ .name = "getCollatorCompare", .func = makeIntlBoundGetter("Collator", "Collator", "compare", "@@boundCompare", 2, "Method get Intl.Collator.prototype.compare called on incompatible receiver") },
+    },
+};
+
+pub const LOCALE_GETTER_OBJECT = Types.BuiltinObjectImpl{
+    .name = "LocaleGetter",
+    .methods = &[_]Types.BuiltinMethod{
+        .{ .name = "getBaseName", .func = makeLocaleGetter("baseName", "@@baseName") },
+        .{ .name = "getLanguage", .func = makeLocaleGetter("language", "@@language") },
+        .{ .name = "getScript", .func = makeLocaleGetter("script", "@@script") },
+        .{ .name = "getRegion", .func = makeLocaleGetter("region", "@@region") },
+        .{ .name = "getCalendar", .func = makeLocaleGetter("calendar", "@@calendar") },
+        .{ .name = "getHourCycle", .func = makeLocaleGetter("hourCycle", "@@hourCycle") },
+        .{ .name = "getNumberingSystem", .func = makeLocaleGetter("numberingSystem", "@@numberingSystem") },
+    },
+};
+
 pub fn LocaleToString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "Intl.Locale.prototype.toString called on incompatible receiver");
     if (!isLocaleInstance(args[0].js_object)) return failWith(env, "TypeError", "Intl.Locale.prototype.toString called on incompatible receiver");
-    return .{ .value = .{ .string = propString(args[0].js_object, "baseName") orelse "" } };
+    const this = args[0].js_object;
+    const base = propString(this, "@@baseName") orelse "";
+    // Re-append the unicode extension keys we track (ca, hc, nu),
+    // in canonical alphabetical order like Node.
+    const calendar = propString(this, "@@calendar");
+    const hour_cycle = propString(this, "@@hourCycle");
+    const numbering = propString(this, "@@numberingSystem");
+    if (calendar == null and hour_cycle == null and numbering == null) {
+        return .{ .value = .{ .string = base } };
+    }
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(env.allocator);
+    buf.appendSlice(env.allocator, base) catch {};
+    buf.appendSlice(env.allocator, "-u-") catch {};
+    if (calendar) |c| {
+        buf.appendSlice(env.allocator, "ca-") catch {};
+        buf.appendSlice(env.allocator, c) catch {};
+    }
+    if (hour_cycle) |h| {
+        if (calendar != null) buf.append(env.allocator, '-') catch {};
+        buf.appendSlice(env.allocator, "hc-") catch {};
+        buf.appendSlice(env.allocator, h) catch {};
+    }
+    if (numbering) |n| {
+        if (calendar != null or hour_cycle != null) buf.append(env.allocator, '-') catch {};
+        buf.appendSlice(env.allocator, "nu-") catch {};
+        buf.appendSlice(env.allocator, n) catch {};
+    }
+    const owned = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .string = base } };
+    env.owned_strings.append(env.allocator, owned) catch {};
+    return .{ .value = .{ .string = owned } };
+}
+
+/// `Locale.prototype.getWeekInfo()` — CLDR week data. ICU's C API does
+/// not expose week data, so a table verified against Node covers the
+/// locales with non-default weeks; everything else falls back to the
+/// CLDR root default (Monday, Sat+Sun weekend).
+const WeekInfo = struct { first_day: i64, weekend: []const i64 };
+
+fn weekInfoFor(lang: []const u8, region: ?[]const u8) WeekInfo {
+    // Region overrides verified against Node.
+    if (region) |r| {
+        if (std.mem.eql(u8, lang, "en") and (std.mem.eql(u8, r, "GB") or std.mem.eql(u8, r, "AU") or std.mem.eql(u8, r, "NZ")))
+            return .{ .first_day = 1, .weekend = &.{ 6, 7 } };
+        if (std.mem.eql(u8, lang, "es") and std.mem.eql(u8, r, "MX"))
+            return .{ .first_day = 7, .weekend = &.{ 6, 7 } };
+        if (std.mem.eql(u8, lang, "ar") and std.mem.eql(u8, r, "SA"))
+            return .{ .first_day = 7, .weekend = &.{ 5, 6 } };
+        if (std.mem.eql(u8, lang, "ar") and std.mem.eql(u8, r, "EG"))
+            return .{ .first_day = 6, .weekend = &.{ 5, 6 } };
+    }
+    // Language-level defaults.
+    if (std.mem.eql(u8, lang, "en") or std.mem.eql(u8, lang, "ja") or std.mem.eql(u8, lang, "ko") or
+        std.mem.eql(u8, lang, "id") or std.mem.eql(u8, lang, "th") or std.mem.eql(u8, lang, "ur") or
+        std.mem.eql(u8, lang, "bn") or std.mem.eql(u8, lang, "pt"))
+    {
+        return .{ .first_day = 7, .weekend = &.{ 6, 7 } };
+    }
+    if (std.mem.eql(u8, lang, "ar")) return .{ .first_day = 6, .weekend = &.{ 5, 6 } };
+    if (std.mem.eql(u8, lang, "he")) return .{ .first_day = 7, .weekend = &.{ 5, 6 } };
+    if (std.mem.eql(u8, lang, "fa")) return .{ .first_day = 6, .weekend = &.{5} };
+    if (std.mem.eql(u8, lang, "hi") or std.mem.eql(u8, lang, "gu") or std.mem.eql(u8, lang, "pa") or
+        std.mem.eql(u8, lang, "te") or std.mem.eql(u8, lang, "ta") or std.mem.eql(u8, lang, "kn") or
+        std.mem.eql(u8, lang, "ml") or std.mem.eql(u8, lang, "mr"))
+    {
+        return .{ .first_day = 7, .weekend = &.{7} };
+    }
+    return .{ .first_day = 1, .weekend = &.{ 6, 7 } };
+}
+
+pub fn LocaleGetWeekInfo(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "Locale.prototype.getWeekInfo called on incompatible receiver");
+    if (!isLocaleInstance(args[0].js_object)) return failWith(env, "TypeError", "Locale.prototype.getWeekInfo called on incompatible receiver");
+    const this = args[0].js_object;
+    const lang = propString(this, "@@language") orelse "";
+    const region = propString(this, "@@region");
+    const info = weekInfoFor(lang, region);
+    const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.objects.append(env.allocator, obj) catch {
+        obj.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    obj.properties.put("firstDay", .{ .integer = info.first_day }) catch {};
+    const weekend = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .js_object = obj } };
+    env.arrays.append(env.allocator, weekend) catch {};
+    // Node orders the weekend array ascending by weekday number.
+    var days: [7]i64 = undefined;
+    const n = @min(info.weekend.len, 7);
+    @memcpy(days[0..n], info.weekend[0..n]);
+    std.mem.sort(i64, days[0..n], {}, std.sort.asc(i64));
+    for (days[0..n]) |d| weekend.elements.append(env.allocator, .{ .integer = d }) catch {};
+    obj.properties.put("weekend", .{ .array = weekend }) catch {};
+    return .{ .value = .{ .js_object = obj } };
+}
+
+/// `Locale.prototype.getCalendars()` — the specified calendar, or the
+/// locale's default ([gregory] for most locales, [buddhist, gregory]
+/// for Thai, matching CLDR defaults used by Node).
+pub fn LocaleGetCalendars(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "Locale.prototype.getCalendars called on incompatible receiver");
+    if (!isLocaleInstance(args[0].js_object)) return failWith(env, "TypeError", "Locale.prototype.getCalendars called on incompatible receiver");
+    const this = args[0].js_object;
+    if (propString(this, "@@calendar")) |cal| {
+        return stringArray(env, &.{cal});
+    }
+    const lang = propString(this, "@@language") orelse "";
+    if (std.mem.eql(u8, lang, "th")) return stringArray(env, &.{ "buddhist", "gregory" });
+    return stringArray(env, &.{"gregory"});
 }
 
 fn localeObjectFromTag(env: *Types.Environment, tag: []const u8) Types.BuiltinResult {
@@ -2112,13 +3027,13 @@ fn localeObjectFromTag(env: *Types.Environment, tag: []const u8) Types.BuiltinRe
     const base_end = if (std.mem.indexOf(u8, canon, "-u-")) |u_pos| u_pos else canon.len;
     const script_owned: ?[]const u8 = if (parsed.script) |s| titleScript(env.allocator, s) else null;
     if (script_owned) |s| env.owned_strings.append(env.allocator, @constCast(s)) catch {};
-    const obj = buildLocaleObject(env, canon[0..base_end], parsed.language, script_owned orelse parsed.script, parsed.region, parsed.hour_cycle) orelse return .{ .value = .{ .void = {} } };
+    const obj = buildLocaleObject(env, canon[0..base_end], parsed.language, script_owned orelse parsed.script, parsed.region, parsed.hour_cycle, parsed.calendar, parsed.numbering_system) orelse return .{ .value = .{ .void = {} } };
     return .{ .value = .{ .js_object = obj } };
 }
 
 pub fn LocaleMaximize(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0 or args[0] != .js_object or !isLocaleInstance(args[0].js_object)) return failWith(env, "TypeError", "Locale.prototype.maximize requires an instance");
-    const base = propString(args[0].js_object, "baseName") orelse return .{ .value = .{ .void = {} } };
+    const base = propString(args[0].js_object, "@@baseName") orelse return .{ .value = .{ .void = {} } };
     const maximized = icu.maximizeLocale(env.allocator, base) catch return .{ .value = .{ .void = {} } };
     defer env.allocator.free(maximized);
     return localeObjectFromTag(env, maximized);
@@ -2126,7 +3041,7 @@ pub fn LocaleMaximize(args: []Types.Value, env: *Types.Environment) Types.Builti
 
 pub fn LocaleMinimize(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0 or args[0] != .js_object or !isLocaleInstance(args[0].js_object)) return failWith(env, "TypeError", "Locale.prototype.minimize requires an instance");
-    const base = propString(args[0].js_object, "baseName") orelse return .{ .value = .{ .void = {} } };
+    const base = propString(args[0].js_object, "@@baseName") orelse return .{ .value = .{ .void = {} } };
     const parsed = parseLocaleParts(base);
     // Drop script/region when they equal the likely-subtag defaults.
     const lang_max = icu.maximizeLocale(env.allocator, parsed.language) catch return localeObjectFromTag(env, base);
@@ -2177,8 +3092,30 @@ pub fn IntlGetCanonicalLocales(args: []Types.Value, env: *Types.Environment) Typ
     var deduped = std.ArrayList([]const u8).empty;
     defer deduped.deinit(env.allocator);
     for (result.items) |raw| {
-        if (!isValidLangTag(raw)) return failWith(env, "RangeError", "Invalid language tag");
-        const canon = resolveLocale(env, .{ .string = raw }) orelse return failWith(env, "RangeError", "Invalid language tag");
+        // Grandfathered `i-` tags are only well-formed when registered;
+        // Node rejects unknown ones (e.g. "i-notexist").
+        const bad_grandfathered = blk: {
+            if (raw.len < 2 or (raw[0] != 'i' and raw[0] != 'I') or raw[1] != '-') break :blk false;
+            const known = [_][]const u8{ "i-ami", "i-bnn", "i-default", "i-enochian", "i-hak", "i-klingon", "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu" };
+            for (known) |k| {
+                if (std.ascii.eqlIgnoreCase(raw, k)) break :blk false;
+            }
+            break :blk true;
+        };
+        if (bad_grandfathered or !isValidLangTag(raw)) {
+            const msg = std.fmt.allocPrint(env.allocator, "Invalid language tag: {s}", .{raw}) catch {
+                return failWith(env, "RangeError", "Invalid language tag");
+            };
+            defer env.allocator.free(msg);
+            return failWith(env, "RangeError", msg);
+        }
+        const canon = resolveLocale(env, .{ .string = raw }) orelse {
+            const msg = std.fmt.allocPrint(env.allocator, "Invalid language tag: {s}", .{raw}) catch {
+                return failWith(env, "RangeError", "Invalid language tag");
+            };
+            defer env.allocator.free(msg);
+            return failWith(env, "RangeError", msg);
+        };
         var seen = false;
         for (deduped.items) |prev| {
             if (std.mem.eql(u8, prev, canon)) seen = true;
@@ -2199,14 +3136,19 @@ pub fn IntlSupportedValuesOf(args: []Types.Value, env: *Types.Environment) Types
         if (std.mem.eql(u8, key, "numberingSystem")) break :blk &supported.NUMBERING_SYSTEM_VALUES;
         if (std.mem.eql(u8, key, "timeZone")) break :blk &supported.TIME_ZONE_VALUES;
         if (std.mem.eql(u8, key, "unit")) break :blk &supported.UNIT_VALUES;
-        return failWith(env, "RangeError", "Invalid key");
+        const msg = std.fmt.allocPrint(env.allocator, "Invalid key : {s}", .{key}) catch {
+            return failWith(env, "RangeError", "Invalid key");
+        };
+        defer env.allocator.free(msg);
+        return failWith(env, "RangeError", msg);
     };
     return stringArray(env, values);
 }
 
 pub const PLURALRULES_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "select", .func = PluralRulesSelect },
-    .{ .name = "resolvedOptions", .func = PluralRulesResolvedOptions },
+    .{ .name = "select", .func = PluralRulesSelect, .length = 1 },
+    .{ .name = "selectRange", .func = PluralRulesSelectRange, .length = 2 },
+    .{ .name = "resolvedOptions", .func = PluralRulesResolvedOptions, .length = 0 },
 };
 
 pub const PLURALRULES_OBJECT = Types.BuiltinObjectImpl{
@@ -2216,8 +3158,8 @@ pub const PLURALRULES_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const SEGMENTER_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "segment", .func = SegmenterSegment },
-    .{ .name = "resolvedOptions", .func = SegmenterResolvedOptions },
+    .{ .name = "segment", .func = SegmenterSegment, .length = 1 },
+    .{ .name = "resolvedOptions", .func = SegmenterResolvedOptions, .length = 0 },
 };
 
 pub const SEGMENTER_OBJECT = Types.BuiltinObjectImpl{
@@ -2227,8 +3169,9 @@ pub const SEGMENTER_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const RELATIVETIMEFORMAT_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "format", .func = RelativeTimeFormatFormat },
-    .{ .name = "resolvedOptions", .func = RelativeTimeFormatResolvedOptions },
+    .{ .name = "format", .func = RelativeTimeFormatFormat, .length = 2 },
+    .{ .name = "formatToParts", .func = RelativeTimeFormatFormatToParts, .length = 2 },
+    .{ .name = "resolvedOptions", .func = RelativeTimeFormatResolvedOptions, .length = 0 },
 };
 
 pub const RELATIVETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
@@ -2238,9 +3181,9 @@ pub const RELATIVETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const LISTFORMAT_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "format", .func = ListFormatFormat },
-    .{ .name = "formatToParts", .func = ListFormatFormatToParts },
-    .{ .name = "resolvedOptions", .func = ListFormatResolvedOptions },
+    .{ .name = "format", .func = ListFormatFormat, .length = 1 },
+    .{ .name = "formatToParts", .func = ListFormatFormatToParts, .length = 1 },
+    .{ .name = "resolvedOptions", .func = ListFormatResolvedOptions, .length = 0 },
 };
 
 pub const LISTFORMAT_OBJECT = Types.BuiltinObjectImpl{
@@ -2250,8 +3193,8 @@ pub const LISTFORMAT_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const DISPLAYNAMES_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "of", .func = DisplayNamesOf },
-    .{ .name = "resolvedOptions", .func = DisplayNamesResolvedOptions },
+    .{ .name = "of", .func = DisplayNamesOf, .length = 1 },
+    .{ .name = "resolvedOptions", .func = DisplayNamesResolvedOptions, .length = 0 },
 };
 
 pub const DISPLAYNAMES_OBJECT = Types.BuiltinObjectImpl{
@@ -2261,9 +3204,11 @@ pub const DISPLAYNAMES_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const LOCALE_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "toString", .func = LocaleToString },
-    .{ .name = "maximize", .func = LocaleMaximize },
-    .{ .name = "minimize", .func = LocaleMinimize },
+    .{ .name = "toString", .func = LocaleToString, .length = 0 },
+    .{ .name = "maximize", .func = LocaleMaximize, .length = 0 },
+    .{ .name = "minimize", .func = LocaleMinimize, .length = 0 },
+    .{ .name = "getCalendars", .func = LocaleGetCalendars, .length = 0 },
+    .{ .name = "getWeekInfo", .func = LocaleGetWeekInfo, .length = 0 },
 };
 
 pub const LOCALE_OBJECT = Types.BuiltinObjectImpl{
@@ -2275,29 +3220,31 @@ pub const LOCALE_OBJECT = Types.BuiltinObjectImpl{
 // === Builtin object registrations ===
 
 pub const INTL_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "NumberFormat", .func = IntlNumberFormat },
-    .{ .name = "DateTimeFormat", .func = IntlDateTimeFormat },
-    .{ .name = "Collator", .func = IntlCollator },
-    .{ .name = "PluralRules", .func = IntlPluralRules },
-    .{ .name = "Segmenter", .func = IntlSegmenter },
-    .{ .name = "RelativeTimeFormat", .func = IntlRelativeTimeFormat },
-    .{ .name = "ListFormat", .func = IntlListFormat },
-    .{ .name = "DisplayNames", .func = IntlDisplayNames },
-    .{ .name = "Locale", .func = IntlLocale },
-    .{ .name = "getCanonicalLocales", .func = IntlGetCanonicalLocales },
-    .{ .name = "supportedValuesOf", .func = IntlSupportedValuesOf },
+    .{ .name = "NumberFormat", .func = IntlNumberFormat, .length = 0 },
+    .{ .name = "DateTimeFormat", .func = IntlDateTimeFormat, .length = 0 },
+    .{ .name = "Collator", .func = IntlCollator, .length = 0 },
+    .{ .name = "PluralRules", .func = IntlPluralRules, .length = 0 },
+    .{ .name = "Segmenter", .func = IntlSegmenter, .length = 0 },
+    .{ .name = "RelativeTimeFormat", .func = IntlRelativeTimeFormat, .length = 0 },
+    .{ .name = "ListFormat", .func = IntlListFormat, .length = 0 },
+    .{ .name = "DisplayNames", .func = IntlDisplayNames, .length = 2 },
+    .{ .name = "Locale", .func = IntlLocale, .length = 1 },
+    .{ .name = "getCanonicalLocales", .func = IntlGetCanonicalLocales, .length = 1 },
+    .{ .name = "supportedValuesOf", .func = IntlSupportedValuesOf, .length = 1 },
 };
 
 pub const INTL_OBJECT = Types.BuiltinObjectImpl{
     .name = "Intl",
     .methods = &INTL_METHODS,
-    .properties = &.{},
+    .properties = &.{.{ .name = "@@toStringTag", .value = .{ .string = "Intl" } }},
 };
 
 pub const NUMBERFORMAT_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "format", .func = NumberFormatFormat },
-    .{ .name = "formatToParts", .func = NumberFormatFormatToParts },
-    .{ .name = "resolvedOptions", .func = NumberFormatResolvedOptions },
+    .{ .name = "format", .func = NumberFormatFormat, .length = 1 },
+    .{ .name = "formatToParts", .func = NumberFormatFormatToParts, .length = 1 },
+    .{ .name = "formatRange", .func = NumberFormatFormatRange, .length = 2 },
+    .{ .name = "formatRangeToParts", .func = NumberFormatFormatRangeToParts, .length = 2 },
+    .{ .name = "resolvedOptions", .func = NumberFormatResolvedOptions, .length = 0 },
 };
 
 pub const NUMBERFORMAT_OBJECT = Types.BuiltinObjectImpl{
@@ -2307,9 +3254,11 @@ pub const NUMBERFORMAT_OBJECT = Types.BuiltinObjectImpl{
 };
 
 pub const DATETIMEFORMAT_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "format", .func = DateTimeFormatFormat },
-    .{ .name = "formatToParts", .func = DateTimeFormatFormatToParts },
-    .{ .name = "resolvedOptions", .func = DateTimeFormatResolvedOptions },
+    .{ .name = "format", .func = DateTimeFormatFormat, .length = 1 },
+    .{ .name = "formatToParts", .func = DateTimeFormatFormatToParts, .length = 1 },
+    .{ .name = "formatRange", .func = DateTimeFormatFormatRange, .length = 2 },
+    .{ .name = "formatRangeToParts", .func = DateTimeFormatFormatRangeToParts, .length = 2 },
+    .{ .name = "resolvedOptions", .func = DateTimeFormatResolvedOptions, .length = 0 },
 };
 
 pub const DATETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
@@ -2322,7 +3271,13 @@ pub const DATETIMEFORMAT_OBJECT = Types.BuiltinObjectImpl{
 /// Returns a `Collator` js_object tagged with `@@type="Collator"`.
 /// Options: `sensitivity` ("base" | "accent" | "case" | "variant").
 pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    const locale = if (isMethodCall(args)) localeFrom(args, 1) else localeFrom(args, 0);
+    const method = isMethodCall(args);
+    const loc_idx: usize = if (method) 1 else 0;
+    const opts_idx: usize = if (method) 2 else 1;
+    var locale: []const u8 = "en-US";
+    if (loc_idx < args.len and args[loc_idx] != .void) {
+        locale = resolveLocale(env, args[loc_idx]) orelse return failWith(env, "RangeError", "Invalid language tag");
+    }
     const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
     obj.prototype = env.getBuiltinPrototype("Collator");
     env.objects.append(env.allocator, obj) catch {
@@ -2330,23 +3285,85 @@ pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
         return .{ .value = .{ .void = {} } };
     };
     obj.properties.put("@@type", .{ .string = "Collator" }) catch {};
+    obj.properties.put("@@toStringTag", .{ .string = "Intl.Collator" }) catch {};
 
     const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";
     env.owned_strings.append(env.allocator, locale_owned) catch {};
-    obj.properties.put("locale", .{ .string = locale_owned }) catch {};
+    obj.properties.put("@@locale", .{ .string = locale_owned }) catch {};
 
-    // Parse options object if present
+    // Parse options object if present (ECMA-402 defaults: usage "sort",
+    // sensitivity "variant", collation "default", numeric false,
+    // ignorePunctuation false, caseFirst "false").
     var sensitivity: []const u8 = "variant";
-    const opts_idx: usize = if (isMethodCall(args)) @as(usize, 2) else @as(usize, 1);
+    var usage: []const u8 = "sort";
+    var collation: []const u8 = "default";
+    var case_first: []const u8 = "false";
+    var numeric = false;
+    var ignore_punct = false;
     if (opts_idx < args.len and args[opts_idx] == .js_object) {
-        if (args[opts_idx].js_object.properties.get("sensitivity")) |sv| {
-            if (sv == .string) sensitivity = sv.string;
+        const opts = args[opts_idx];
+        if (optionsString(opts, "sensitivity")) |sv| {
+            if (!isOneOf(&.{ "base", "accent", "case", "variant" }, sv)) return failWith(env, "RangeError", "Invalid sensitivity option");
+            sensitivity = sv;
+        }
+        if (optionsString(opts, "usage")) |uv| {
+            if (!isOneOf(&.{ "sort", "search" }, uv)) return failWith(env, "RangeError", "Invalid usage option");
+            usage = uv;
+        }
+        if (optionsString(opts, "collation")) |cv| collation = cv;
+        if (optionsString(opts, "caseFirst")) |cf| {
+            if (!isOneOf(&.{ "upper", "lower", "false" }, cf)) return failWith(env, "RangeError", "Invalid caseFirst option");
+            case_first = cf;
+        }
+        if (opts.js_object.properties.get("numeric")) |nv| {
+            numeric = switch (nv) {
+                .boolean => |b| b,
+                .integer => |i| i != 0,
+                .float => |f| f != 0.0 and !std.math.isNan(f),
+                .string => |s| s.len > 0,
+                else => false,
+            };
+        }
+        if (opts.js_object.properties.get("ignorePunctuation")) |ipv| {
+            ignore_punct = switch (ipv) {
+                .boolean => |b| b,
+                .integer => |i| i != 0,
+                .float => |f| f != 0.0 and !std.math.isNan(f),
+                .string => |s| s.len > 0,
+                else => false,
+            };
         }
     }
-    const sens_owned = env.allocator.dupe(u8, sensitivity) catch "variant";
-    env.owned_strings.append(env.allocator, sens_owned) catch {};
-    obj.properties.put("sensitivity", .{ .string = sens_owned }) catch {};
+    putOwnedString(env, obj, "sensitivity", sensitivity);
+    putOwnedString(env, obj, "usage", usage);
+    putOwnedString(env, obj, "collation", collation);
+    putOwnedString(env, obj, "caseFirst", case_first);
+    obj.properties.put("@@numeric", .{ .boolean = numeric }) catch {};
+    obj.properties.put("@@ignorePunctuation", .{ .boolean = ignore_punct }) catch {};
+    hideInternals(obj);
 
+    return .{ .value = .{ .js_object = obj } };
+}
+
+/// `Collator.prototype.resolvedOptions()`.
+pub fn CollatorResolvedOptions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] != .js_object) return failWith(env, "TypeError", "Collator resolvedOptions called on incompatible receiver");
+    const this = args[0].js_object;
+    if (!std.mem.eql(u8, propString(this, "@@type") orelse "", "Collator")) return failWith(env, "TypeError", "Collator resolvedOptions called on incompatible receiver");
+    const obj = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.objects.append(env.allocator, obj) catch {
+        obj.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
+    obj.properties.put("usage", .{ .string = propString(this, "@@usage") orelse "sort" }) catch {};
+    obj.properties.put("sensitivity", .{ .string = propString(this, "@@sensitivity") orelse "variant" }) catch {};
+    const ip: Types.Value = this.properties.get("@@ignorePunctuation") orelse .{ .boolean = false };
+    obj.properties.put("ignorePunctuation", if (ip == .boolean) ip else .{ .boolean = false }) catch {};
+    obj.properties.put("collation", .{ .string = propString(this, "@@collation") orelse "default" }) catch {};
+    const num: Types.Value = this.properties.get("@@numeric") orelse .{ .boolean = false };
+    obj.properties.put("numeric", if (num == .boolean) num else .{ .boolean = false }) catch {};
+    obj.properties.put("caseFirst", .{ .string = propString(this, "@@caseFirst") orelse "false" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -2365,7 +3382,7 @@ pub fn CollatorCompare(args: []Types.Value, env: *Types.Environment) Types.Built
         else => return .{ .value = .{ .integer = 0 } },
     } else "";
 
-    const sensitivity = args[0].js_object.properties.get("sensitivity");
+    const sensitivity = args[0].js_object.properties.get("@@sensitivity");
     const sens = if (sensitivity) |s| (if (s == .string) s.string else "variant") else "variant";
 
     var cmp: i64 = 0;
@@ -2393,7 +3410,8 @@ pub fn CollatorCompare(args: []Types.Value, env: *Types.Environment) Types.Built
 }
 
 pub const COLLATOR_METHODS = [_]Types.BuiltinMethod{
-    .{ .name = "compare", .func = CollatorCompare },
+    .{ .name = "compare", .func = CollatorCompare, .length = 2 },
+    .{ .name = "resolvedOptions", .func = CollatorResolvedOptions, .length = 0 },
 };
 
 pub const COLLATOR_OBJECT = Types.BuiltinObjectImpl{

@@ -138,7 +138,7 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
             // Handle Set directly
             if (type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Set")) {
-                if (obj.properties.get("values")) |vals| {
+                if (obj.properties.get("@@setValues")) |vals| {
                     if (vals == .array) {
                         for (vals.array.elements.items) |elem| {
                             new_array.elements.append(env.allocator, elem) catch {
@@ -152,7 +152,7 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
             // Handle Map directly
             if (!iter_consumed and type_tag != null and type_tag.? == .string and std.mem.eql(u8, type_tag.?.string, "Map")) {
-                if (obj.properties.get("entries")) |ents| {
+                if (obj.properties.get("@@mapEntries")) |ents| {
                     if (ents == .array) {
                         for (ents.array.elements.items) |pair| {
                             if (pair == .array) {

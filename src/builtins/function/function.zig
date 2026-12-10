@@ -123,6 +123,7 @@ pub fn makeBoundFunction(
 
     obj.prototype = env.getBuiltinPrototype("Function");
     obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.properties.put("@@callable", .{ .boolean = true }) catch {};
     obj.properties.put("@@target", target) catch {};
     obj.properties.put("@@bound_this", bound_this) catch {};
 

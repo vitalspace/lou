@@ -161,6 +161,20 @@ pub const ObjectValue = struct {
         try this.descriptors.put(this.allocator, key, desc);
     }
 
+    /// Mark every own non-@@ property non-enumerable. For builtin
+    /// instances whose state lives in own properties (Set `values`,
+    /// Map `entries`, Date `timestamp_ms`, Intl resolved options):
+    /// the slots stay readable/writable by the implementation but no
+    /// longer leak into Object.keys / for...in / JSON.stringify.
+    pub fn hideInternalKeys(this: *ObjectValue) void {
+        var it = this.properties.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (std.mem.startsWith(u8, key, "@@")) continue;
+            this.setDescriptor(key, .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+        }
+    }
+
     pub fn removeDescriptor(this: *ObjectValue, key: []const u8) void {
         _ = this.descriptors.swapRemove(key);
     }

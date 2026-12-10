@@ -140,7 +140,9 @@ Handle ICU `UNumberFormat`. Opciones P0, todas validadas antes de abrir ICU:
 | `localeMatcher` | `best fit`, `lookup` |
 
 Métodos: `format`, `formatToParts`, `resolvedOptions`. `formatRange` y
-`formatRangeToParts` quedan P1.
+`formatRangeToParts` quedaron implementados en 2026-12-10 con heurística de
+partes; los patrones de rango CLDR completos son trabajo posterior
+(ver [`format-range-patterns.md`](format-range-patterns.md)).
 
 Casos obligatorios: `NaN`, `Infinity`, `-0`, `0`, negativos, porcentajes,
 monedas, unidades, notación compacta y `formatToParts` con tipos
@@ -166,7 +168,10 @@ aceptan `long`, `short`, `narrow`; `timeZoneName` acepta `short`, `long`,
 `shortOffset`, `longOffset`, `shortGeneric`, `longGeneric`.
 
 Métodos: `format`, `formatToParts`, `resolvedOptions`. `formatRange` y
-`formatRangeToParts` quedan P1.
+`formatRangeToParts` quedaron implementados en 2026-12-10 con heurística de
+partes; los patrones de rango CLDR completos (campos compartidos en estilos
+largos) son trabajo posterior
+(ver [`format-range-patterns.md`](format-range-patterns.md)).
 
 `format` acepta `Date` o número (epoch ms). Un `Date` inválido lanza
 `RangeError`, no devuelve `Invalid Date`.
@@ -185,7 +190,9 @@ usadas. No inventa defaults que ICU no aplicó.
   `fallback` (`code`, `none`), `languageDisplay`; `of(code)`,
   `resolvedOptions`.
 - `Intl.PluralRules`: reemplaza la heurística actual por `uplrules`; `type`
-  (`cardinal`, `ordinal`), `select`, `selectRange` (P1), `resolvedOptions`.
+  (`cardinal`, `ordinal`), `select`, `selectRange` (implementado en 2026-12-10
+  con heurística por idioma; la tabla CLDR pluralranges completa está en
+  [`format-range-patterns.md`](format-range-patterns.md)), `resolvedOptions`.
 - `Intl.Collator`: mantiene la implementación ICU actual; agrega
   `resolvedOptions` y opciones `usage`, `sensitivity`, `ignorePunctuation`,
   `numeric`, `caseFirst`, `collation`.

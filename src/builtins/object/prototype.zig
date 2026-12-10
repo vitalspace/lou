@@ -83,6 +83,20 @@ pub fn addMethodStubs(
     builtin_name: []const u8,
     methods: []const []const u8,
 ) !void {
+    try addMethodStubsWithLengths(allocator, proto, objects_list, builtin_name, methods, null);
+}
+
+/// Same as `addMethodStubs`, but `lengths[i]` (when non-null) is installed
+/// as the stub's `length` property. Every stub gets a non-enumerable
+/// `name` property per ECMA-262 function-object requirements.
+pub fn addMethodStubsWithLengths(
+    allocator: std.mem.Allocator,
+    proto: *ObjectValue,
+    objects_list: *std.ArrayList(*ObjectValue),
+    builtin_name: []const u8,
+    methods: []const []const u8,
+    lengths: ?[]const ?u8,
+) !void {
     const call_helper = try makeFunctionHelper(allocator, "call");
     errdefer call_helper.deinit();
     try objects_list.append(allocator, call_helper);
@@ -92,7 +106,7 @@ pub fn addMethodStubs(
     const bind_helper = try makeFunctionHelper(allocator, "bind");
     errdefer bind_helper.deinit();
     try objects_list.append(allocator, bind_helper);
-    for (methods) |method| {
+    for (methods, 0..) |method, mi| {
         const stub = try ObjectValue.initWithProto(allocator, proto);
         errdefer stub.deinit();
         try objects_list.append(allocator, stub);
@@ -100,6 +114,16 @@ pub fn addMethodStubs(
         try stub.properties.put("@@callable", .{ .boolean = true });
         try stub.properties.put("@@builtin", .{ .string = builtin_name });
         try stub.properties.put("@@method", .{ .string = method });
+        try stub.properties.put("name", .{ .string = method });
+        try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+        if (lengths) |ls| {
+            if (mi < ls.len) {
+                if (ls[mi]) |declared| {
+                    try stub.properties.put("length", .{ .integer = declared });
+                    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+                }
+            }
+        }
         try stub.properties.put("call", .{ .js_object = call_helper });
         try stub.properties.put("apply", .{ .js_object = apply_helper });
         try stub.properties.put("bind", .{ .js_object = bind_helper });

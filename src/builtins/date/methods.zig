@@ -8,7 +8,7 @@ fn getTimestamp(val: Types.Value) ?i64 {
     if (val != .js_object) return null;
     const tag = val.js_object.properties.get("@@type");
     if (tag == null or tag.? != .string or !std.mem.eql(u8, tag.?.string, "Date")) return null;
-    const ts = val.js_object.properties.get("timestamp_ms") orelse return null;
+    const ts = val.js_object.properties.get("@@timestampMs") orelse return null;
     return switch (ts) {
         .float => |f| if (std.math.isNan(f)) null else @as(i64, @intFromFloat(f)),
         .integer => |i| i,
@@ -19,7 +19,7 @@ fn getTimestamp(val: Types.Value) ?i64 {
 /// Store a timestamp in ms into a Date `.js_object` value.
 fn setTimestamp(val: Types.Value, ms: i64) void {
     if (val == .js_object) {
-        val.js_object.properties.put("timestamp_ms", .{ .float = @as(f64, @floatFromInt(ms)) }) catch {};
+        val.js_object.properties.put("@@timestampMs", .{ .float = @as(f64, @floatFromInt(ms)) }) catch {};
     }
 }
 
@@ -475,7 +475,7 @@ test "Date prototype getters" {
     const date_obj = try Types.ObjectValue.init(allocator);
     env.objects.append(allocator, date_obj) catch {};
     date_obj.properties.put("@@type", .{ .string = "Date" }) catch {};
-    date_obj.properties.put("timestamp_ms", .{ .float = @as(f64, @floatFromInt(1705314600000)) }) catch {}; // 2024-01-15T10:30:00Z
+    date_obj.properties.put("@@timestampMs", .{ .float = @as(f64, @floatFromInt(1705314600000)) }) catch {}; // 2024-01-15T10:30:00Z
 
     var args = [_]Types.Value{.{ .js_object = date_obj }};
 

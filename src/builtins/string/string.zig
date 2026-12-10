@@ -232,10 +232,101 @@ pub const STRING_METHODS = [_]Types.BuiltinMethod{
 
 const testing = std.testing;
 
+/// ToNumber for the numeric argument conversions below (no objects with
+/// valueOf — plain coercion is enough for the common cases).
+fn staticToNumber(v: Types.Value) f64 {
+    return switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        .boolean => |b| if (b) 1 else 0,
+        .null => 0,
+        .string => |s| std.fmt.parseFloat(f64, std.mem.trim(u8, s, " \t\n\r")) catch std.math.nan(f64),
+        else => std.math.nan(f64),
+    };
+}
+
+fn appendUtf8Codepoint(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, cp: u21) void {
+    var tmp: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(cp, &tmp) catch return;
+    buf.appendSlice(allocator, tmp[0..len]) catch {};
+}
+
+/// `String.fromCodePoint(...codePoints)`.
+pub fn FromCodePoint(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(env.allocator);
+    for (args) |arg| {
+        const n = staticToNumber(arg);
+        const valid = !std.math.isNan(n) and !std.math.isInf(n) and n == @trunc(n) and n >= 0 and n <= 0x10FFFF;
+        if (!valid) {
+            const msg = switch (arg) {
+                .integer => |i| std.fmt.allocPrint(env.allocator, "Invalid code point {d}", .{i}) catch std.fmt.allocPrint(env.allocator, "Invalid code point", .{}) catch return .{ .value = .{ .void = {} } },
+                else => std.fmt.allocPrint(env.allocator, "Invalid code point {d}", .{n}) catch return .{ .value = .{ .void = {} } },
+            };
+            defer env.allocator.free(msg);
+            _ = throwError(env, "RangeError", .{ .string = msg });
+            return .{ .value = .{ .void = {} } };
+        }
+        appendUtf8Codepoint(&buf, env.allocator, @intFromFloat(n));
+    }
+    const result = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, result) catch {};
+    return .{ .value = .{ .string = result } };
+}
+
+/// `String.fromCharCode(...codes)` — each argument is converted with
+/// ToUint16; surrogate pairs combine into one code point.
+pub fn FromCharCode(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    var units = std.ArrayList(u16).empty;
+    defer units.deinit(env.allocator);
+    for (args) |arg| {
+        const n = staticToNumber(arg);
+        var unit: u16 = 0;
+        if (!std.math.isNan(n) and !std.math.isInf(n)) {
+            const m = @mod(@trunc(n), 65536.0);
+            unit = @intFromFloat(if (m < 0) m + 65536.0 else m);
+        }
+        units.append(env.allocator, unit) catch {};
+    }
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(env.allocator);
+    var i: usize = 0;
+    while (i < units.items.len) {
+        const u = units.items[i];
+        if (u >= 0xD800 and u <= 0xDBFF and i + 1 < units.items.len) {
+            const lo = units.items[i + 1];
+            if (lo >= 0xDC00 and lo <= 0xDFFF) {
+                const cp: u21 = 0x10000 + ((@as(u21, u - 0xD800) << 10) | (lo - 0xDC00));
+                appendUtf8Codepoint(&buf, env.allocator, cp);
+                i += 2;
+                continue;
+            }
+        }
+        if (u < 0x80) {
+            buf.append(env.allocator, @intCast(u)) catch {};
+        } else if (u < 0x800) {
+            buf.append(env.allocator, 0xC0 | @as(u8, @intCast(u >> 6))) catch {};
+            buf.append(env.allocator, 0x80 | @as(u8, @intCast(u & 0x3F))) catch {};
+        } else {
+            // Includes lone surrogates, encoded WTF-8 style (CESU-8),
+            // matching how JS strings surface unpaired units.
+            buf.append(env.allocator, 0xE0 | @as(u8, @intCast(u >> 12))) catch {};
+            buf.append(env.allocator, 0x80 | @as(u8, @intCast((u >> 6) & 0x3F))) catch {};
+            buf.append(env.allocator, 0x80 | @as(u8, @intCast(u & 0x3F))) catch {};
+        }
+        i += 1;
+    }
+    const result = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, result) catch {};
+    return .{ .value = .{ .string = result } };
+}
+
 pub const STRING_OBJECT = Types.BuiltinObjectImpl{
     .name = "String",
     .methods = &STRING_METHODS,
     .statics = &.{
-        .{ .name = "raw", .func = Raw },
+        .{ .name = "raw", .func = Raw, .length = 1 },
+        .{ .name = "fromCharCode", .func = FromCharCode, .length = 1 },
+        .{ .name = "fromCodePoint", .func = FromCodePoint, .length = 1 },
     },
 };

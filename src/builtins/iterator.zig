@@ -102,7 +102,12 @@ fn createWrapper(
     try obj.properties.put(COUNT_KEY, .{ .integer = count });
     try obj.properties.put(INDEX_KEY, .{ .integer = 0 });
     try obj.properties.put(INNER_KEY, .{ .void = {} });
-    try objectPrototypeMod.addMethodStubs(env.allocator, obj, &env.objects, "Iterator", &HELPER_METHODS);
+    var lengths: [HELPER_METHODS.len]?u8 = undefined;
+    @memset(&lengths, null);
+    for (HELPER_METHODS, 0..) |m_name, i| {
+        if (ITERATOR_OBJECT.getMethodEntry(m_name)) |entry| lengths[i] = entry.length;
+    }
+    try objectPrototypeMod.addMethodStubsWithLengths(env.allocator, obj, &env.objects, "Iterator", &HELPER_METHODS, &lengths);
     return .{ .js_object = obj };
 }
 
@@ -352,6 +357,22 @@ fn makeMethod(comptime name: []const u8) Types.BuiltinFn {
     }.method;
 }
 
+/// The `Iterator` global is an abstract constructor: a plain call throws
+/// (Node: "Constructor Iterator requires 'new'"). Direct `new Iterator()`
+/// is rejected in the evaluator's NewExpression path with the abstract
+/// message (which the `constructor` method entry below also carries for
+/// aliased callees); the implicit/explicit `super()` paths special-case
+/// `Iterator` so subclassing stays constructable like in Node.
+pub fn iteratorConstructor(_: []Types.Value, env: *Environment) Types.BuiltinResult {
+    _ = throwError(env, "TypeError", .{ .string = "Constructor Iterator requires 'new'" });
+    return .{ .value = .{ .void = {} } };
+}
+
+pub fn iteratorAbstractConstructor(_: []Types.Value, env: *Environment) Types.BuiltinResult {
+    _ = throwError(env, "TypeError", .{ .string = "Abstract class Iterator not directly constructable" });
+    return .{ .value = .{ .void = {} } };
+}
+
 pub fn iteratorFrom(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     const value: Types.Value = if (args.len > 0) args[0] else .{ .void = {} };
     const wrapper = fromValue(env, value) catch {
@@ -364,22 +385,23 @@ pub fn iteratorFrom(args: []Types.Value, env: *Environment) Types.BuiltinResult 
 pub const ITERATOR_OBJECT = Types.BuiltinObjectImpl{
     .name = "Iterator",
     .methods = &[_]Types.BuiltinMethod{
-        .{ .name = "next", .func = makeMethod("next") },
-        .{ .name = "@@iterator", .func = makeMethod("@@iterator") },
-        .{ .name = "map", .func = makeMethod("map") },
-        .{ .name = "filter", .func = makeMethod("filter") },
-        .{ .name = "take", .func = makeMethod("take") },
-        .{ .name = "drop", .func = makeMethod("drop") },
-        .{ .name = "flatMap", .func = makeMethod("flatMap") },
-        .{ .name = "toArray", .func = makeMethod("toArray") },
-        .{ .name = "forEach", .func = makeMethod("forEach") },
-        .{ .name = "reduce", .func = makeMethod("reduce") },
-        .{ .name = "some", .func = makeMethod("some") },
-        .{ .name = "every", .func = makeMethod("every") },
-        .{ .name = "find", .func = makeMethod("find") },
+        .{ .name = "constructor", .func = iteratorAbstractConstructor, .length = 0 },
+        .{ .name = "next", .func = makeMethod("next"), .length = 0, .on_prototype = false },
+        .{ .name = "@@iterator", .func = makeMethod("@@iterator"), .length = 0 },
+        .{ .name = "map", .func = makeMethod("map"), .length = 1 },
+        .{ .name = "filter", .func = makeMethod("filter"), .length = 1 },
+        .{ .name = "take", .func = makeMethod("take"), .length = 1 },
+        .{ .name = "drop", .func = makeMethod("drop"), .length = 1 },
+        .{ .name = "flatMap", .func = makeMethod("flatMap"), .length = 1 },
+        .{ .name = "toArray", .func = makeMethod("toArray"), .length = 0 },
+        .{ .name = "forEach", .func = makeMethod("forEach"), .length = 1 },
+        .{ .name = "reduce", .func = makeMethod("reduce"), .length = 1 },
+        .{ .name = "some", .func = makeMethod("some"), .length = 1 },
+        .{ .name = "every", .func = makeMethod("every"), .length = 1 },
+        .{ .name = "find", .func = makeMethod("find"), .length = 1 },
     },
     .statics = &[_]Types.BuiltinMethod{
-        .{ .name = "from", .func = iteratorFrom },
+        .{ .name = "from", .func = iteratorFrom, .length = 1 },
     },
 };
 

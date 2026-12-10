@@ -24,7 +24,8 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
     };
 
     obj.properties.put("@@type", .{ .string = "Set" }) catch {};
-    obj.properties.put("values", .{ .array = values_arr }) catch {};
+    obj.properties.put("@@setValues", .{ .array = values_arr }) catch {};
+    obj.hideInternalKeys();
 
     if (args.len >= 1) {
         const source = args[0];

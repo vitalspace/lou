@@ -622,13 +622,26 @@ fn trackAst(env: *Types.Environment, node: *Ast.Node) void {
     env.synthetic_asts.append(env.allocator, node) catch {};
 }
 
+/// Resolve an error's `name` through its prototype chain (error
+/// instances carry no own `name`; it lives on e.g. SyntaxError.prototype).
+fn errorNameString(obj: *const Types.ObjectValue) []const u8 {
+    var cur: ?*const Types.ObjectValue = obj;
+    while (cur) |o| {
+        if (o.properties.get("name")) |n| {
+            if (n == .string) return n.string;
+        }
+        cur = o.prototype;
+    }
+    return "";
+}
+
 fn expectSyntaxError(env: *Types.Environment) !void {
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
     const err = env.throw_value.js_object;
     try testing.expectEqualStrings("Error", err.properties.get("@@type").?.string);
     try testing.expectEqualStrings("SyntaxError", err.properties.get("@@subtype").?.string);
-    try testing.expectEqualStrings("SyntaxError", err.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(err));
     const message = err.properties.get("message").?.string;
     try testing.expect(std.mem.startsWith(u8, message, "JSON.parse:"));
 }
@@ -843,7 +856,7 @@ test "Parse: SyntaxError on unknown escape character (\\x, \\v, \\0, \\a)" {
         env.throw_value = .{ .void = {} };
         _ = parseInput("\"" ++ esc ++ "\"", &env);
         try testing.expect(env.throw_hit);
-        try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+        try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
     }
 }
 
@@ -852,7 +865,7 @@ test "Parse: SyntaxError on too-short unicode escape (\\u12)" {
     defer env.deinit();
     _ = parseInput("\"\\u12\"", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on non-hex unicode escape (\\uZZZZ)" {
@@ -860,7 +873,7 @@ test "Parse: SyntaxError on non-hex unicode escape (\\uZZZZ)" {
     defer env.deinit();
     _ = parseInput("\"\\uZZZZ\"", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on unescaped control character in string" {
@@ -869,7 +882,7 @@ test "Parse: SyntaxError on unescaped control character in string" {
     // \x01 is a literal control char (not JSON syntax).
     _ = parseInput("\"a\x01b\"", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on trailing garbage after toplevel value" {
@@ -877,7 +890,7 @@ test "Parse: SyntaxError on trailing garbage after toplevel value" {
     defer env.deinit();
     _ = parseInput("42 garbage", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: no reviver returns parsed value verbatim" {
@@ -900,7 +913,7 @@ test "Parse: TypeError when reviver arg is not a function" {
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
     try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("@@subtype").?.string);
-    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("TypeError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: pass-through reviver returns value parameter for every key" {
@@ -990,7 +1003,7 @@ test "Parse: leading zero with extra digits throws SyntaxError" {
         env.throw_value = .{ .void = {} };
         _ = parseInput(input, &env);
         try testing.expect(env.throw_hit);
-        try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+        try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
     }
 }
 
@@ -1005,7 +1018,7 @@ test "Parse: SyntaxError on trailing comma in array" {
     defer env.deinit();
     _ = parseInput("[1,]", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on trailing comma in object" {
@@ -1013,7 +1026,7 @@ test "Parse: SyntaxError on trailing comma in object" {
     defer env.deinit();
     _ = parseInput("{\"a\":1,}", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on lone opening brace" {
@@ -1021,7 +1034,7 @@ test "Parse: SyntaxError on lone opening brace" {
     defer env.deinit();
     _ = parseInput("{", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on lone opening bracket" {
@@ -1029,7 +1042,7 @@ test "Parse: SyntaxError on lone opening bracket" {
     defer env.deinit();
     _ = parseInput("[", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: SyntaxError on lone closing brace" {
@@ -1037,7 +1050,7 @@ test "Parse: SyntaxError on lone closing brace" {
     defer env.deinit();
     _ = parseInput("}", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 
 test "Parse: duplicate object keys: last write wins" {
@@ -1091,6 +1104,6 @@ test "Parse: lone \\u with no hex digits after throws SyntaxError" {
     defer env.deinit();
     _ = parseInput("\"\\u\"", &env);
     try testing.expect(env.throw_hit);
-    try testing.expectEqualStrings("SyntaxError", env.throw_value.js_object.properties.get("name").?.string);
+    try testing.expectEqualStrings("SyntaxError", errorNameString(env.throw_value.js_object));
 }
 

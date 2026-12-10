@@ -229,7 +229,7 @@ pub fn FromEntries(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
         .js_object => |o| blk: {
             const t = o.properties.get("@@type");
             if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, "Map")) {
-                if (o.properties.get("entries")) |e| {
+                if (o.properties.get("@@mapEntries")) |e| {
                     if (e == .array) break :blk e.array;
                 }
             }

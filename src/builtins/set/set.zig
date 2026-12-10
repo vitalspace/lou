@@ -14,7 +14,7 @@ fn getSet(args: []Types.Value) ?Types.Value {
 }
 
 fn getValues(obj: Types.Value) ?*Ast.ArrayObject {
-    if (obj.js_object.properties.get("values")) |v| {
+    if (obj.js_object.properties.get("@@setValues")) |v| {
         if (v == .array) return v.array;
     }
     return null;
@@ -45,7 +45,8 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
 
     obj.prototype = env.getBuiltinPrototype("Set");
     obj.properties.put("@@type", .{ .string = "Set" }) catch {};
-    obj.properties.put("values", .{ .array = values_arr }) catch {};
+    obj.properties.put("@@setValues", .{ .array = values_arr }) catch {};
+    obj.hideInternalKeys();
 
     if (args.len >= 1) {
         const source = args[0];
@@ -65,7 +66,7 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
         } else if (source == .js_object) {
             const source_type = source.js_object.properties.get("@@type");
             if (source_type != null and source_type.? == .string and std.mem.eql(u8, source_type.?.string, "Set")) {
-                if (source.js_object.properties.get("values")) |vals| {
+                if (source.js_object.properties.get("@@setValues")) |vals| {
                     if (vals == .array) {
                         for (vals.array.elements.items) |elem| {
                             if (!set_utils.hasValue(values_arr, elem)) values_arr.elements.append(env.allocator, elem) catch {};

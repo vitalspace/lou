@@ -1,7 +1,7 @@
 const std = @import("std");
 const Types = @import("../types/types.zig");
 
-/// List of all 7 Error class names used by the hierarchy check
+/// List of all 8 Error class names used by the hierarchy check
 /// for `e instanceof Error` (which must match ALL error subclasses).
 pub const ERROR_SUBTYPES = [_][]const u8{
     "Error",
@@ -11,6 +11,7 @@ pub const ERROR_SUBTYPES = [_][]const u8{
     "SyntaxError",
     "EvalError",
     "URIError",
+    "AggregateError",
 };
 
 /// Build an Error class instance as a `.js_object` with:
@@ -45,7 +46,7 @@ pub const ERROR_SUBTYPES = [_][]const u8{
 /// an additional reference. No double-free risk because the lifecycle is
 /// exclusively owned by `env.objects` + the env's `deinit`.
 pub fn throwError(env: *Types.Environment, subtype: []const u8, message_arg: ?Types.Value) Types.Value {
-    const result = makeErrorObject(env, subtype, message_arg);
+    const result = makeErrorObject(env, subtype, message_arg, null);
     switch (result) {
         .value => |val| {
             if (val == .js_object) {
@@ -58,7 +59,7 @@ pub fn throwError(env: *Types.Environment, subtype: []const u8, message_arg: ?Ty
     return .{ .void = {} };
 }
 
-fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?Types.Value) Types.BuiltinResult {
+fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?Types.Value, options_arg: ?Types.Value) Types.BuiltinResult {
     const alloc = env.allocator;
     const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
 
@@ -86,11 +87,14 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
     // Static-literal `@@type` — matches Date pattern, no allocation needed.
     obj.properties.put("@@type", .{ .string = "Error" }) catch {};
     obj.properties.put("@@subtype", .{ .string = name_owned }) catch {};
-    obj.properties.put("name", .{ .string = name_owned }) catch {};
-    // Error instances expose their constructor so `e.constructor === TypeError`
-    // works without materializing a full Error.prototype chain.
-    if (env.getBuiltinObject(subtype)) |ctor| {
-        obj.properties.put("constructor", .{ .object = @ptrCast(ctor) }) catch {};
+    // No own `name`/`constructor` for the standard error types: both
+    // resolve through the prototype chain (`TypeError.prototype.name`,
+    // `.constructor`), as in Node. `@@subtype` keeps the concrete type
+    // for brand checks. Non-standard subtypes (DOMException-style
+    // names like "DataCloneError"/"TypeMismatchError") have no
+    // prototype carrying their name, so they keep an own `name`.
+    if (Types.errorPrototypeName(subtype) == null) {
+        obj.properties.put("name", .{ .string = name_owned }) catch {};
     }
 
     // `message`: coerce first arg to string, fallback to "" on failure.
@@ -214,35 +218,119 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
         } else |_| {}
     }
 
+    // ES2022 error cause: installed only when the options object has an
+    // own "cause" property, as a non-enumerable own data property.
+    if (options_arg) |opts| {
+        const cause_val: ?Types.Value = switch (opts) {
+            .js_object => |o| o.properties.get("cause"),
+            .object => |ob| blk: {
+                const impl: *const Types.BuiltinObjectImpl = @ptrCast(@alignCast(ob));
+                break :blk impl.getProperty("cause");
+            },
+            else => null,
+        };
+        if (cause_val) |cv| {
+            obj.properties.put("cause", cv) catch {};
+        }
+    }
+
+    // Error own properties are non-enumerable in Node/V8
+    // (Object.keys(new Error()) === []): message, stack and cause are
+    // own non-enumerable data properties; name/constructor live on
+    // the prototype (except `name` for non-standard subtypes above).
+    for ([_][]const u8{ "name", "message", "stack", "cause" }) |key| {
+        if (obj.properties.contains(key)) {
+            obj.setDescriptor(key, .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+        }
+    }
+
     return .{ .value = .{ .js_object = obj } };
 }
 
 pub fn ErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "Error", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "Error", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn TypeErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "TypeError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "TypeError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn RangeErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "RangeError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "RangeError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn ReferenceErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "ReferenceError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "ReferenceError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn SyntaxErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "SyntaxError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "SyntaxError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn EvalErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "EvalError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "EvalError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
 }
 
 pub fn URIErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    return makeErrorObject(env, "URIError", if (args.len > 0) args[0] else null);
+    return makeErrorObject(env, "URIError", if (args.len > 0) args[0] else null, if (args.len > 1) args[1] else null);
+}
+
+/// `AggregateError(errors, message, options)` — copies the iterable
+/// `errors` into an own non-enumerable `errors` array.
+pub fn AggregateErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len == 0 or args[0] == .void) {
+        _ = throwError(env, "TypeError", .{ .string = "undefined is not iterable (cannot read property Symbol(Symbol.iterator))" });
+        return .{ .value = .{ .void = {} } };
+    }
+    const errors_arr = Types.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+    env.arrays.append(env.allocator, errors_arr) catch {
+        errors_arr.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
+    if (args.len > 0) {
+        switch (args[0]) {
+            .array => |arr| {
+                for (arr.elements.items) |el| {
+                    if (el == .hole) {
+                        errors_arr.elements.append(env.allocator, .{ .void = {} }) catch {};
+                    } else {
+                        errors_arr.elements.append(env.allocator, el) catch {};
+                    }
+                }
+            },
+            .string => |s| {
+                var i: usize = 0;
+                while (i < s.len) {
+                    const seq_len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+                    const end = @min(i + seq_len, s.len);
+                    const ch = env.allocator.dupe(u8, s[i..end]) catch break;
+                    env.owned_strings.append(env.allocator, ch) catch {};
+                    errors_arr.elements.append(env.allocator, .{ .string = ch }) catch {};
+                    i = end;
+                }
+            },
+            else => {
+                _ = throwError(env, "TypeError", .{ .string = "AggregateError errors must be iterable" });
+                return .{ .value = .{ .void = {} } };
+            },
+        }
+    }
+    const result = makeErrorObject(env, "AggregateError", if (args.len > 1) args[1] else null, if (args.len > 2) args[2] else null);
+    if (result == .value and result.value == .js_object) {
+        const obj = result.value.js_object;
+        obj.properties.put("errors", .{ .array = errors_arr }) catch {};
+        obj.setDescriptor("errors", .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+    }
+    return result;
+}
+
+/// `Error.isError(arg)` — true when `arg` carries the Error internal
+/// brand (@@type "Error" in Lou's representation).
+pub fn ErrorIsError(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .boolean = false } };
+    const tag = args[0].js_object.properties.get("@@type") orelse return .{ .value = .{ .boolean = false } };
+    return .{ .value = .{ .boolean = tag == .string and std.mem.eql(u8, tag.string, "Error") } };
 }
 
 /// `Error.prototype.toString()` — returns `"<name>: <message>"` or just
@@ -253,8 +341,12 @@ pub fn ErrorToString(args: []Types.Value, env: *Types.Environment) Types.Builtin
     const obj = args[0].js_object;
 
     const name: []const u8 = blk: {
-        if (obj.properties.get("name")) |n| {
-            if (n == .string and n.string.len > 0) break :blk n.string;
+        var cur: ?*Types.ObjectValue = obj;
+        while (cur) |o| {
+            if (o.properties.get("name")) |n| {
+                if (n == .string and n.string.len > 0) break :blk n.string;
+            }
+            cur = o.prototype;
         }
         break :blk "Error";
     };
@@ -289,6 +381,7 @@ pub const ERROR_METHODS = [_]Types.BuiltinMethod{
 pub const ERROR_OBJECT = Types.BuiltinObjectImpl{
     .name = "Error",
     .methods = &ERROR_METHODS,
+    .statics = &.{.{ .name = "isError", .func = ErrorIsError, .length = 1 }},
 };
 
 /// BuiltinObject entries for each Error subtype so `instanceof` works
@@ -318,17 +411,27 @@ pub const URI_ERROR_OBJECT = Types.BuiltinObjectImpl{
     .name = "URIError",
     .methods = &.{},
 };
+pub const AGGREGATE_ERROR_OBJECT = Types.BuiltinObjectImpl{
+    .name = "AggregateError",
+    .methods = &.{},
+};
 
 const testing = std.testing;
 
-// Helper: assert that an object's property `key` is the given string.
+// Helper: assert that an object's property `key` (resolved through the
+// prototype chain, like a JS read) is the given string.
 fn expectPropString(obj: *const Types.ObjectValue, key: []const u8, expected: []const u8) !void {
-    const v = obj.properties.get(key) orelse {
-        std.debug.print("missing key: {s}\n", .{key});
-        return error.TestExpectedProperty;
-    };
-    if (v != .string) return error.TestExpectedStringProperty;
-    try testing.expectEqualStrings(expected, v.string);
+    var cur: ?*const Types.ObjectValue = obj;
+    while (cur) |o| {
+        if (o.properties.get(key)) |v| {
+            if (v != .string) return error.TestExpectedStringProperty;
+            try testing.expectEqualStrings(expected, v.string);
+            return;
+        }
+        cur = o.prototype;
+    }
+    std.debug.print("missing key: {s}\n", .{key});
+    return error.TestExpectedProperty;
 }
 
 test "Error() with no args creates Error name and empty message" {
@@ -341,21 +444,16 @@ test "Error() with no args creates Error name and empty message" {
     const obj = result.value.js_object;
 
     try expectPropString(obj, "name", "Error");
-    // `@@type` is a static-literal "Error" (allocated nowhere) — distinct
-    // from the heap-allocated `name`. The shared-buffer invariant below
-    // is specifically about `name` ↔ `@@subtype`, both written with the
-    // same `name_owned` dupe inside makeErrorObject.
+    // `@@type` is a static-literal "Error" (allocated nowhere).
     try expectPropString(obj, "@@type", "Error");
     try expectPropString(obj, "@@subtype", "Error");
     try expectPropString(obj, "message", "");
 
-    // name ↔ @@subtype must share the same backing buffer (same ptr
-    // AND same len) so makeErrorObject can store one `name_owned` dupe
-    // under both keys without leaking on deinit.
-    const name_val = obj.properties.get("name").?.string;
-    const subtype_val = obj.properties.get("@@subtype").?.string;
-    try testing.expectEqual(@intFromPtr(name_val.ptr), @intFromPtr(subtype_val.ptr));
-    try testing.expectEqual(name_val.len, subtype_val.len);
+    // `name` is NOT an own property: it resolves through the prototype
+    // (`Error.prototype.name`), and `@@subtype` carries the type for
+    // brand checks. Same for `constructor`.
+    try testing.expect(obj.properties.get("name") == null);
+    try testing.expect(obj.properties.get("constructor") == null);
 }
 
 test "Error(string) sets message verbatim" {
@@ -524,12 +622,12 @@ test "ErrorObject is registered with single toString method" {
     try testing.expectEqualStrings("toString", ERROR_METHODS[0].name);
 }
 
-test "ERROR_SUBTYPES lists the 7 ES2025 Error subclasses in canonical order" {
-    try testing.expect(ERROR_SUBTYPES.len == 7);
+test "ERROR_SUBTYPES lists the 8 ES2025 Error subclasses in canonical order" {
+    try testing.expect(ERROR_SUBTYPES.len == 8);
     const expected = [_][]const u8{
         "Error",          "TypeError",      "RangeError",
         "ReferenceError", "SyntaxError",    "EvalError",
-        "URIError",
+        "URIError",       "AggregateError",
     };
     for (expected, 0..) |name, i| try testing.expectEqualStrings(name, ERROR_SUBTYPES[i]);
 }
@@ -552,7 +650,7 @@ test "throwError sets env.throw_hit + env.throw_value (.js_object) and returns .
     const obj = env.throw_value.js_object;
     try testing.expectEqualStrings("Error", obj.properties.get("@@type").?.string);
     try testing.expectEqualStrings("RangeError", obj.properties.get("@@subtype").?.string);
-    try testing.expectEqualStrings("RangeError", obj.properties.get("name").?.string);
+    try expectPropString(obj, "name", "RangeError");
     try testing.expectEqualStrings("Exponent must be positive", obj.properties.get("message").?.string);
 }
 
@@ -564,7 +662,65 @@ test "throwError with no message arg still produces a valid error object with em
     _ = throwError(&env, "TypeError", null);
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
-    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("name").?.string);
+    try expectPropString(env.throw_value.js_object, "name", "TypeError");
     try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("@@subtype").?.string);
     try testing.expectEqualStrings("", env.throw_value.js_object.properties.get("message").?.string);
+}
+
+test "Error cause option installs a non-enumerable cause" {
+    var env = try @import("../evaluator.zig").Environment.init(testing.allocator, null);
+    defer env.deinit();
+
+    const opts = try Types.ObjectValue.init(testing.allocator);
+    try env.objects.append(testing.allocator, opts);
+    try opts.properties.put("cause", .{ .integer = 42 });
+    var args = [_]Types.Value{ .{ .string = "x" }, .{ .js_object = opts } };
+    const obj = ErrorConstructor(&args, &env).value.js_object;
+    try testing.expectEqual(@as(i64, 42), obj.properties.get("cause").?.integer);
+    try testing.expect(!obj.descriptorOf("cause").enumerable);
+    try testing.expect(!obj.descriptorOf("message").enumerable);
+    // `name` is not own; the prototype's copy is non-enumerable.
+    try testing.expect(obj.properties.get("name") == null);
+    try testing.expect(!obj.prototype.?.descriptorOf("name").enumerable);
+
+    // No options / options without cause: no own cause property.
+    var plain_args = [_]Types.Value{.{ .string = "y" }};
+    const plain = ErrorConstructor(&plain_args, &env).value.js_object;
+    try testing.expect(plain.properties.get("cause") == null);
+}
+
+test "Error.isError brand check" {
+    var env = try @import("../evaluator.zig").Environment.init(testing.allocator, null);
+    defer env.deinit();
+
+    const err = ErrorConstructor(&[_]Types.Value{}, &env).value;
+    var a1 = [_]Types.Value{err};
+    try testing.expect(ErrorIsError(&a1, &env).value.boolean);
+    const terr = TypeErrorConstructor(&[_]Types.Value{}, &env).value;
+    var a2 = [_]Types.Value{terr};
+    try testing.expect(ErrorIsError(&a2, &env).value.boolean);
+    var a3 = [_]Types.Value{.{ .null = {} }};
+    try testing.expect(!ErrorIsError(&a3, &env).value.boolean);
+    const plain = try Types.ObjectValue.init(testing.allocator);
+    try env.objects.append(testing.allocator, plain);
+    var a4 = [_]Types.Value{.{ .js_object = plain }};
+    try testing.expect(!ErrorIsError(&a4, &env).value.boolean);
+}
+
+test "AggregateError copies errors into a non-enumerable errors array" {
+    var env = try @import("../evaluator.zig").Environment.init(testing.allocator, null);
+    defer env.deinit();
+
+    const arr = try Types.ArrayObject.init(testing.allocator);
+    try env.arrays.append(testing.allocator, arr);
+    try arr.elements.append(testing.allocator, .{ .integer = 1 });
+    try arr.elements.append(testing.allocator, .{ .integer = 2 });
+    var args = [_]Types.Value{ .{ .array = arr }, .{ .string = "many" } };
+    const obj = AggregateErrorConstructor(&args, &env).value.js_object;
+    try expectPropString(obj, "name", "AggregateError");
+    try expectPropString(obj, "message", "many");
+    const errs = obj.properties.get("errors").?.array;
+    try testing.expectEqual(@as(usize, 2), errs.elements.items.len);
+    try testing.expectEqual(@as(i64, 1), errs.elements.items[0].integer);
+    try testing.expect(!obj.descriptorOf("errors").enumerable);
 }

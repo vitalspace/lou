@@ -19,6 +19,16 @@ for lou in tests/compat/*.lou; do
     continue
   fi
 
+  # GC-dependent fixtures declare `@skip-if-no-gc`: Lou's arena has no
+  # tracing GC yet, so collection behavior (WeakRef/FinalizationRegistry
+  # after the target dies) is not observable. Set LOU_GC=1 once a real
+  # GC exists to run them.
+  if [ "${LOU_GC:-0}" != "1" ] && { grep -q '@skip-if-no-gc' "$js" 2>/dev/null || grep -q '@skip-if-no-gc' "$lou" 2>/dev/null; }; then
+    RESULTS+=("SKIP  $name  (@skip-if-no-gc)")
+    SKIP=$((SKIP+1))
+    continue
+  fi
+
   # Normalize: collapse multi-line node array printing to a single line and
   # remove cosmetic whitespace so formatting differences don't mask real bugs.
   normalize() {

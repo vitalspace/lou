@@ -22,6 +22,7 @@ const objectPrototypeMod = @import("builtins/object/prototype.zig");
 const typedarrayMod = @import("builtins/typedarray.zig");
 const setMod = @import("builtins/set/set.zig");
 const mapMod = @import("builtins/map/map.zig");
+const intlMod = @import("builtins/intl/intl.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
 const TsConfig = @import("tsconfig.zig");
 
@@ -101,6 +102,48 @@ fn installSizeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: *Ast.
     try proto.properties.put("size", .{ .js_object = accessor });
 }
 
+/// Install one prototype accessor whose getter is a builtin method stub
+/// dispatching to `builtin_name.method_name` (name `get <prop>`).
+fn installPrototypeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: *Ast.ObjectValue, prop: []const u8, builtin_name: []const u8, method_name: []const u8) !void {
+    const getter = try Ast.ObjectValue.init(allocator);
+    try env_.objects.append(allocator, getter);
+    getter.prototype = env_.functionPrototype();
+    try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
+    try getter.properties.put("@@callable", .{ .boolean = true });
+    try getter.properties.put("@@builtin", .{ .string = builtin_name });
+    try getter.properties.put("@@method", .{ .string = method_name });
+    const getter_name = try std.fmt.allocPrint(allocator, "get {s}", .{prop});
+    try env_.owned_strings.append(allocator, getter_name);
+    try getter.properties.put("name", .{ .string = getter_name });
+    try getter.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    try getter.properties.put("length", .{ .integer = 0 });
+    try getter.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+    const accessor = try Ast.ObjectValue.init(allocator);
+    try env_.objects.append(allocator, accessor);
+    try accessor.properties.put("@@native", .{ .string = "Accessor" });
+    try accessor.properties.put("get", .{ .js_object = getter });
+    try accessor.properties.put("set", .{ .void = {} });
+    try proto.properties.put(prop, .{ .js_object = accessor });
+    try proto.setDescriptor(prop, .{ .writable = false, .enumerable = false, .configurable = true });
+}
+
+/// Install the `Intl.Locale` data getters (`baseName`, `language`, ...)
+/// on its prototype. The values live in `@@` slots on the instance.
+fn installLocaleAccessors(allocator: std.mem.Allocator, env_: anytype, proto: *Ast.ObjectValue) !void {
+    const props = [_][2][]const u8{
+        .{ "baseName", "getBaseName" },
+        .{ "language", "getLanguage" },
+        .{ "script", "getScript" },
+        .{ "region", "getRegion" },
+        .{ "calendar", "getCalendar" },
+        .{ "hourCycle", "getHourCycle" },
+        .{ "numberingSystem", "getNumberingSystem" },
+    };
+    for (props) |pair| {
+        try installPrototypeAccessor(allocator, env_, proto, pair[0], "LocaleGetter", pair[1]);
+    }
+}
+
 /// Function.prototype is itself a callable function that returns undefined.
 fn emptyFunction(_: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
     return .{ .value = .{ .void = {} } };
@@ -112,9 +155,21 @@ fn bootstrapBuiltinPrototype(allocator: std.mem.Allocator, env_: anytype, name: 
     try env_.registerBuiltinPrototype(name, proto);
     var method_names = try allocator.alloc([]const u8, builtin_obj.methods.len);
     defer allocator.free(method_names);
-    for (builtin_obj.methods, 0..) |method, i| method_names[i] = method.name;
-    try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, name, method_names);
+    var method_lengths = try allocator.alloc(?u8, builtin_obj.methods.len);
+    defer allocator.free(method_lengths);
+    var method_count: usize = 0;
+    for (builtin_obj.methods) |method| {
+        if (!method.on_prototype) continue;
+        method_names[method_count] = method.name;
+        method_lengths[method_count] = method.length;
+        method_count += 1;
+    }
+    try objectPrototypeMod.addMethodStubsWithLengths(allocator, proto, &env_.objects, name, method_names[0..method_count], method_lengths[0..method_count]);
     try proto.properties.put("constructor", .{ .object = @ptrCast(@alignCast(builtin_obj)) });
+    if (Types.errorPrototypeName(name)) |err_name| {
+        try proto.properties.put("name", .{ .string = err_name });
+        try proto.setDescriptor("name", .{ .writable = true, .enumerable = false, .configurable = true });
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -265,6 +320,7 @@ pub fn main(init: std.process.Init) !void {
         "Promise",      "Error",         "TypeError",    "RangeError",
         "ReferenceError", "SyntaxError", "EvalError",    "URIError",
         "WeakMap",      "WeakSet",       "WeakRef",      "FinalizationRegistry",
+        "AggregateError", "Iterator",
         "DisposableStack", "ArrayBuffer", "SharedArrayBuffer", "DataView",
         "Int8Array",    "Uint8Array",    "Uint8ClampedArray", "Int16Array",
         "Uint16Array",  "Int32Array",    "Uint32Array",  "Float32Array",
@@ -275,7 +331,9 @@ pub fn main(init: std.process.Init) !void {
     // real prototype chain instead of the generic @@type dispatch.
     const platform_prototypes = [_][]const u8{
         "NumberFormat",         "DateTimeFormat",        "Collator",
-        "PluralRules",          "Segmenter",             "TextEncoder",
+        "PluralRules",          "Segmenter",             "RelativeTimeFormat",
+        "ListFormat",           "DisplayNames",          "Locale",
+        "TextEncoder",
         "TextDecoder",          "AbortController",       "AbortSignal",
         "URL",                  "URLSearchParams",       "Blob",
         "File",                 "FormData",              "Temporal.PlainDate",
@@ -289,10 +347,22 @@ pub fn main(init: std.process.Init) !void {
         "ServerResponse",       "WebSocket",
     };
     for (platform_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
+    // Intl prototype objects carry their @@toStringTag (e.g.
+    // Intl.NumberFormat.prototype[Symbol.toStringTag] === "Intl.NumberFormat").
+    for ([_][]const u8{ "NumberFormat", "DateTimeFormat", "Collator", "PluralRules", "Segmenter", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale" }) |name| {
+        if (env_.getBuiltinPrototype(name)) |proto| {
+            const tag = try std.fmt.allocPrint(allocator, "Intl.{s}", .{name});
+            try env_.owned_strings.append(allocator, tag);
+            try proto.properties.put("@@toStringTag", .{ .string = tag });
+        }
+    }
+    if (env_.getBuiltinPrototype("Iterator")) |proto| {
+        try proto.properties.put("@@toStringTag", .{ .string = "Iterator" });
+    }
     // Error subtypes inherit from Error.prototype so `e.toString()` resolves
     // to Error.prototype.toString instead of Object.prototype.toString.
     if (env_.getBuiltinPrototype("Error")) |error_proto| {
-        for ([_][]const u8{ "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError" }) |name| {
+        for ([_][]const u8{ "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError", "AggregateError" }) |name| {
             if (env_.getBuiltinPrototype(name)) |proto| proto.prototype = error_proto;
         }
     }
@@ -304,6 +374,22 @@ pub fn main(init: std.process.Init) !void {
     }
     if (env_.getBuiltinPrototype("Map")) |proto| {
         try installSizeAccessor(allocator, &env_, proto, "MapSizeGetter");
+    }
+    try env_.builtin_objects.put("LocaleGetter", &intlMod.LOCALE_GETTER_OBJECT);
+    if (env_.getBuiltinPrototype("Locale")) |proto| {
+        try installLocaleAccessors(allocator, &env_, proto);
+    }
+    // ECMA-402 bound-format getters replace the plain method stubs for
+    // NumberFormat.format, DateTimeFormat.format and Collator.compare.
+    try env_.builtin_objects.put("IntlFormatGetter", &intlMod.INTL_FORMAT_GETTER_OBJECT);
+    if (env_.getBuiltinPrototype("NumberFormat")) |proto| {
+        try installPrototypeAccessor(allocator, &env_, proto, "format", "IntlFormatGetter", "getNumberFormatFormat");
+    }
+    if (env_.getBuiltinPrototype("DateTimeFormat")) |proto| {
+        try installPrototypeAccessor(allocator, &env_, proto, "format", "IntlFormatGetter", "getDateTimeFormatFormat");
+    }
+    if (env_.getBuiltinPrototype("Collator")) |proto| {
+        try installPrototypeAccessor(allocator, &env_, proto, "compare", "IntlFormatGetter", "getCollatorCompare");
     }
 
     // Typed arrays share one method table (TypedArray.prototype); the

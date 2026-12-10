@@ -682,9 +682,21 @@ pub const Environment = struct {
         try self.builtin_prototypes_by_name.put(self.allocator, impl.name, proto);
         const method_names = try self.allocator.alloc([]const u8, impl.methods.len);
         defer self.allocator.free(method_names);
-        for (impl.methods, 0..) |method, i| method_names[i] = method.name;
-        try objectPrototypeMod.addMethodStubs(self.allocator, proto, &self.objects, impl.name, method_names);
+        var method_lengths = try self.allocator.alloc(?u8, impl.methods.len);
+        defer self.allocator.free(method_lengths);
+        var method_count: usize = 0;
+        for (impl.methods) |method| {
+            if (!method.on_prototype) continue;
+            method_names[method_count] = method.name;
+            method_lengths[method_count] = method.length;
+            method_count += 1;
+        }
+        try objectPrototypeMod.addMethodStubsWithLengths(self.allocator, proto, &self.objects, impl.name, method_names[0..method_count], method_lengths[0..method_count]);
         try proto.properties.put("constructor", .{ .object = @ptrCast(@alignCast(impl)) });
+        if (builtinsTypes.errorPrototypeName(impl.name)) |err_name| {
+            try proto.properties.put("name", .{ .string = err_name });
+            try proto.setDescriptor("name", .{ .writable = true, .enumerable = false, .configurable = true });
+        }
         return proto;
     }
 

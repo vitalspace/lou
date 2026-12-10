@@ -2,9 +2,14 @@
 
 ## status
 
-CONTRATO DEFINIDO (2026-12-02) — sin implementar. El runtime actual usa un
-arena sin GC trazador, así que la debilidad no es observable: las entradas de
-`WeakMap`/`WeakSet` viven hasta `Environment.deinit()`.
+OPCIÓN A IMPLEMENTADA (2026-12-10) — los fixtures `weak-collections`,
+`weakref` y `finalization-registry` cubren todo lo no dependiente del
+recolector, y el runner soporta el marcador `@skip-if-no-gc` (fixture
+`weak-gc`, contado `SKIP`; `LOU_GC=1` lo ejecuta cuando haya GC real).
+El runtime sigue usando un arena sin GC trazador, así que la debilidad
+no es observable: las entradas de `WeakMap`/`WeakSet` viven hasta
+`Environment.deinit()`. La debilidad real (Opción B) queda como cambio
+de arquitectura futuro, con contrato propio.
 
 ## Problema
 

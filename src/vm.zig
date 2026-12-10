@@ -1587,6 +1587,39 @@ pub const VM = struct {
         try stub.properties.put("@@builtin", .{ .string = builtin_name });
         try stub.properties.put("@@method", .{ .string = method_name });
         try stub.properties.put("@@static", .{ .boolean = true });
+        // Function-object metadata: `name` always, `length` when the
+        // registration declares it.
+        try stub.properties.put("name", .{ .string = method_name });
+        try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+        if (self.env.getBuiltinObject(builtin_name)) |impl| {
+            if (impl.getMethodEntry(method_name)) |entry| {
+                if (entry.length) |declared| {
+                    try stub.properties.put("length", .{ .integer = declared });
+                    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+                }
+            }
+        }
+        // Namespace constructors (`Intl.NumberFormat`): expose the
+        // explicit prototype as `.prototype` (mirrors evaluator.zig).
+        var proto_found: ?*ast.ObjectValue = null;
+        if (self.env.isExplicitBuiltinPrototype(method_name)) {
+            proto_found = self.env.getBuiltinPrototype(method_name);
+        } else if (self.env.getBuiltinObject(method_name) != null) {
+            proto_found = self.env.getBuiltinPrototype(method_name);
+        }
+        if (proto_found == null) {
+            const dotted = std.fmt.allocPrint(self.env.allocator, "{s}.{s}", .{ builtin_name, method_name }) catch null;
+            if (dotted) |candidate| {
+                defer self.env.allocator.free(candidate);
+                if (self.env.isExplicitBuiltinPrototype(candidate) or self.env.getBuiltinObject(candidate) != null) {
+                    proto_found = self.env.getBuiltinPrototype(candidate);
+                }
+            }
+        }
+        if (proto_found) |proto_obj| {
+            try stub.properties.put("prototype", .{ .js_object = proto_obj });
+            try stub.setDescriptor("prototype", .{ .writable = true, .enumerable = false, .configurable = false });
+        }
         return .{ .js_object = stub };
     }
 
@@ -1887,12 +1920,49 @@ pub const VM = struct {
                         return .{ .string = text };
                     }
                 }
+                if (this_val.js_object.properties.get("@@type")) |tag| {
+                    if (tag == .string) {
+                        if (std.mem.eql(u8, tag.string, "TypedArray")) {
+                            var cur: ?*ast.ObjectValue = this_val.js_object.prototype;
+                            while (cur) |o| {
+                                if (o.properties.get("@@proto_name")) |pn| {
+                                    if (pn == .string) {
+                                        const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{pn.string});
+                                        env.owned_strings.append(env.allocator, text) catch {};
+                                        return .{ .string = text };
+                                    }
+                                }
+                                cur = o.prototype;
+                            }
+                        }
+                        const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{tag.string});
+                        env.owned_strings.append(env.allocator, text) catch {};
+                        return .{ .string = text };
+                    }
+                }
             }
             if (this_val == .array) return .{ .string = "[object Array]" };
             if (this_val == .function or this_val == .closure) return .{ .string = "[object Function]" };
             if (this_val == .regexp) return .{ .string = "[object RegExp]" };
             if (this_val == .null) return .{ .string = "[object Null]" };
             if (this_val == .void) return .{ .string = "[object Undefined]" };
+            if (this_val == .symbol) return .{ .string = "[object Symbol]" };
+            if (this_val == .string) return .{ .string = "[object String]" };
+            if (this_val == .integer or this_val == .float) return .{ .string = "[object Number]" };
+            if (this_val == .boolean) return .{ .string = "[object Boolean]" };
+            if (this_val == .big_int) return .{ .string = "[object BigInt]" };
+            if (this_val == .object) {
+                const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(this_val.object));
+                if (std.mem.eql(u8, impl.name, "Intl") or std.mem.eql(u8, impl.name, "Math") or
+                    std.mem.eql(u8, impl.name, "JSON") or std.mem.eql(u8, impl.name, "Reflect") or
+                    std.mem.eql(u8, impl.name, "Temporal"))
+                {
+                    const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{impl.name});
+                    env.owned_strings.append(env.allocator, text) catch {};
+                    return .{ .string = text };
+                }
+                return .{ .string = "[object Function]" };
+            }
             return .{ .string = "[object Object]" };
         }
         if (std.mem.eql(u8, stub_name, "valueOf")) {
@@ -2658,6 +2728,8 @@ pub const VM = struct {
                             self.push(self.env.getRegExpLegacyProperty(key).?);
                         } else if (std.mem.eql(u8, key, "name")) {
                             self.push(.{ .string = bObjPtr.name });
+                        } else if (std.mem.eql(u8, key, "length") and builtinsTypes.builtinConstructorLength(bObjPtr.name) != null) {
+                            self.push(.{ .integer = builtinsTypes.builtinConstructorLength(bObjPtr.name).? });
                         } else if (std.mem.eql(u8, key, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) {
                             self.push(arr);
                         } else if (std.mem.eql(u8, key, "prototype") and self.env.isExplicitBuiltinPrototype(bObjPtr.name)) {
@@ -2942,6 +3014,8 @@ pub const VM = struct {
                             self.push(self.env.getRegExpLegacyProperty(p).?);
                         } else if (std.mem.eql(u8, p, "name")) {
                             self.push(.{ .string = bObjPtr.name });
+                        } else if (std.mem.eql(u8, p, "length") and builtinsTypes.builtinConstructorLength(bObjPtr.name) != null) {
+                            self.push(.{ .integer = builtinsTypes.builtinConstructorLength(bObjPtr.name).? });
                         } else if (std.mem.eql(u8, p, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) {
                             self.push(obj);
                         } else if (std.mem.eql(u8, p, "prototype") and self.env.isExplicitBuiltinPrototype(bObjPtr.name)) {
@@ -3306,6 +3380,27 @@ pub const VM = struct {
                                         try self.throwTypeError(m);
                                         continue;
                                     };
+                                    self.push(r);
+                                    continue;
+                                }
+                            }
+                            if (self.findAccessorValue(obj.js_object, m)) |acc| {
+                                // Accessor property (e.g. Intl bound-format
+                                // getters): invoke the getter with the
+                                // receiver, then call the resulting value.
+                                if (self.accessorPart(acc, "get")) |getter| {
+                                    const gv = callFunctionValue(getter, &[_]Value{}, self.env, obj) catch {
+                                        if (try self.deliverBuiltinThrow()) continue;
+                                        try self.throwTypeError(m);
+                                        continue;
+                                    };
+                                    if (try self.deliverBuiltinThrow()) continue;
+                                    const r = callFunctionValue(gv, args.items, self.env, obj) catch {
+                                        if (try self.deliverBuiltinThrow()) continue;
+                                        try self.throwTypeError(m);
+                                        continue;
+                                    };
+                                    if (try self.deliverBuiltinThrow()) continue;
                                     self.push(r);
                                     continue;
                                 }
