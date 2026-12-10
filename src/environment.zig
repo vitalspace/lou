@@ -252,6 +252,9 @@ pub const Environment = struct {
     throw_hit: bool = false,
     throw_value: ast.Value = .{ .void = {} },
     yield_hit: bool = false,
+    /// True while evaluating a class field initializer (instance or static):
+    /// `eval` inside must early-error on super/new.target (PerformEval rules).
+    in_field_initializer: bool = false,
     yield_value: ast.Value = .{ .void = {} },
     yield_caught_by_loop: bool = false,
     /// Suspended destructuring state for generators. Kept inline so the

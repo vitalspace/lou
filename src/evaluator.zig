@@ -7253,10 +7253,29 @@ fn initClassFields(env: *Environment, class_val: ast.Value, instance: ast.Value)
     const scope = classScopeOf(class_val) orelse env;
     var field_env = try Environment.initBlock(env.allocator, scope);
     defer field_env.deinit();
+    field_env.in_field_initializer = true;
     try field_env.set("this", instance);
     for (fields) |field| {
         if (field.is_static) continue;
-        const value: ast.Value = if (field.value) |expr| try evaluate(expr, &field_env) else .{ .void = {} };
+        const value: ast.Value = if (field.value) |expr| blk: {
+            const v = evaluate(expr, &field_env) catch |err| {
+                if (field_env.throw_hit) {
+                    env.throw_hit = true;
+                    env.throw_value = field_env.throw_value;
+                    field_env.throw_hit = false;
+                    field_env.throw_value = .{ .void = {} };
+                }
+                return err;
+            };
+            if (field_env.throw_hit) {
+                env.throw_hit = true;
+                env.throw_value = field_env.throw_value;
+                field_env.throw_hit = false;
+                field_env.throw_value = .{ .void = {} };
+                return error.Thrown;
+            }
+            break :blk v;
+        } else .{ .void = {} };
         const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
         if (isPrivateName(fname)) {
             try brandSet(env, instance.js_object, fname, value);
@@ -7467,7 +7486,15 @@ fn createClassValue(
 
         for (fields) |field| {
             if (!field.is_static) continue;
-            const value: ast.Value = if (field.value) |expr| try evaluate(expr, scope) else .{ .void = {} };
+            scope.in_field_initializer = true;
+            const value: ast.Value = if (field.value) |expr| blk: {
+                const v = evaluate(expr, scope) catch |err| {
+                    scope.in_field_initializer = false;
+                    return err;
+                };
+                scope.in_field_initializer = false;
+                break :blk v;
+            } else .{ .void = {} };
             if (!std.mem.startsWith(u8, field.name, "@@static_block")) {
                 const fname: []const u8 = if (field.key_expr) |ke| try ocKeyString(try evaluate(ke, scope), env) else field.name;
                 if (isPrivateName(fname)) {
@@ -10102,6 +10129,51 @@ fn collectEvalVarNames(statements: []const *ast.Node, names: *std.ArrayList([]co
     }
 }
 
+/// True if the subtree contains `super` property access/call or
+/// `new.target`, without crossing function boundaries (PerformEval
+/// early-error rules for eval inside class field initializers).
+fn containsSuperOrNewTarget(node: *const ast.Node) bool {
+    return switch (node.*) {
+        .NewTargetExpression => true,
+        .MemberAccess => |m| (m.object.* == .Identifier and std.mem.eql(u8, m.object.Identifier.name, "super")) or containsSuperOrNewTarget(m.object),
+        .MethodCall => |m| (m.object.* == .Identifier and std.mem.eql(u8, m.object.Identifier.name, "super")) or containsSuperOrNewTarget(m.object),
+        .FunctionCall => |f| std.mem.eql(u8, f.name, "super"),
+        .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration => false,
+        .BinaryExpression => |b| containsSuperOrNewTarget(b.left) or containsSuperOrNewTarget(b.right),
+        .TypeOfExpression => |t| containsSuperOrNewTarget(t.operand),
+        .VoidExpression => |v| containsSuperOrNewTarget(v.operand),
+        .DeleteExpression => |d| containsSuperOrNewTarget(d.operand),
+        .ArrayLiteral => |a| blk: {
+            for (a.elements) |e| {
+                if (containsSuperOrNewTarget(e)) break :blk true;
+            }
+            break :blk false;
+        },
+        .ObjectLiteral => |o| blk: {
+            for (o.properties) |prop| {
+                if (prop.key_expr) |ke| {
+                    if (containsSuperOrNewTarget(ke)) break :blk true;
+                }
+                if (containsSuperOrNewTarget(prop.value)) break :blk true;
+            }
+            break :blk false;
+        },
+        .BlockStatement => |b| blk: {
+            for (b.statements) |s| {
+                if (containsSuperOrNewTarget(s)) break :blk true;
+            }
+            break :blk false;
+        },
+        .ReturnStatement => |r| if (r.value) |v| containsSuperOrNewTarget(v) else false,
+        .ThrowStatement => |t| containsSuperOrNewTarget(t.value),
+        .Assignment => |a| containsSuperOrNewTarget(a.value),
+        .VariableDeclaration => |v| if (v.value) |val| containsSuperOrNewTarget(val) else false,
+        .LetDeclaration => |v| if (v.value) |val| containsSuperOrNewTarget(val) else false,
+        .ConstantDeclaration => |c| if (c.value) |val| containsSuperOrNewTarget(val) else false,
+        else => false,
+    };
+}
+
 pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.BuiltinResult {
     if (args.len == 0 or args[0] != .string) return .{ .value = .{ .void = {} } };
 
@@ -10127,6 +10199,16 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
         _ = throwError(env, "SyntaxError", .{ .string = "eval parse error" });
         return .{ .void = {} };
     };
+
+    if (caller.in_field_initializer) {
+        for (program) |stmt| {
+            if (containsSuperOrNewTarget(stmt)) {
+                parser.deinit();
+                _ = throwError(env, "SyntaxError", .{ .string = "eval in class field initializer may not contain super or new.target" });
+                return .{ .void = {} };
+            }
+        }
+    }
 
     // Functions created by eval outlive the call, so the parser arena (and
     // therefore every AST node) must stay alive until the program ends.
