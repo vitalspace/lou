@@ -59,7 +59,12 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
     var new_array = Ast.ArrayObject.init(source.allocator) catch {
         return .{ .value = .{ .void = {} } };
     };
-    errdefer new_array.deinit();
+    // Register on the root immediately: a throwing comparator returns
+    // early, and BuiltinResult error returns do not run errdefer.
+    env.root().arrays.append(env.allocator, new_array) catch {
+        new_array.deinit();
+        return .{ .value = .{ .void = {} } };
+    };
 
     // copy all elements
     new_array.elements.ensureTotalCapacity(source.allocator, len) catch {
@@ -70,10 +75,6 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
     }
 
     if (len < 2) {
-        env.arrays.append(env.allocator, new_array) catch {
-            new_array.deinit();
-            return .{ .value = .{ .void = {} } };
-        };
         return .{ .value = .{ .array = new_array } };
     }
 
@@ -81,10 +82,6 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
     const compare_node = if (has_compare) getFuncNode(args[1], env) else null;
 
     if (has_compare and compare_node == null) {
-        env.arrays.append(env.allocator, new_array) catch {
-            new_array.deinit();
-            return .{ .value = .{ .void = {} } };
-        };
         return .{ .value = .{ .array = new_array } };
     }
 
@@ -129,10 +126,6 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
         const uj: usize = @intCast(j + 1);
         items[uj] = key;
     }
-
-    env.arrays.append(env.allocator, new_array) catch {
-        return .{ .value = .{ .void = {} } };
-    };
 
     return .{ .value = .{ .array = new_array } };
 }
