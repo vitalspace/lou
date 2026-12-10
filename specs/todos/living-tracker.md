@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-12-09 20:33:51 |
-| Commit | `9148a8c` |
+| Snapshot | 2026-12-09 20:53:09 |
+| Commit | `a93c237` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 187 |
 | PASS | 187 |

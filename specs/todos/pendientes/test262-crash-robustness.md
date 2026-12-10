@@ -4,10 +4,12 @@
 🔴 ABIERTO — progreso: `Array/from` 6→0 (`09e2331`); conversión
 saturante de índices; búsqueda sparse sin densificar y `valEq` por
 identidad (`caca3e4`, timeouts 34→21 en Array); `Array(NaN)` RangeError
-y reduce inmune a mutación de length. Crashes en `built-ins/Array`
-medidos: 38 (baseline) → 32 → **4** → 0 tras este lote (verificar en
-re-medición). Restan los crashes `tco-*` de expressions (proper tail
-calls, subsistema trampolín pendiente).
+y reduce inmune a mutación de length; trampolín TCO del evaluador
+(`f(100000)` en espacio constante; el VM no compila chunks
+autorre cursivos en tail position). Crashes en `built-ins/Array`
+medidos: 38 → 32 → 4 → 0. Residuales TCO: `tco-call-args` timeout por
+coste de `captureEnv` por iteración (callee vía getter),
+`tagged-template/tco-*` y `comma/tco-final` pendientes de verificar.
 Baseline 2026-12-09: 69 crashes (señal 6) y 72 timeouts de
 15 s sobre 24.373 tests. Un crash del motor invalida todo el proceso;
 prioridad sobre cualquier FAIL de contenido.
