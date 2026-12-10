@@ -1,7 +1,11 @@
 # Test262: async generators, for-await-of y reanudación de await
 
 ## status
-🟡 PARCIAL — baseline 2026-12-09: `language/expressions/async-generator`
+🟡 PARCIAL — progreso: `await` drena timers hasta asentarse
+(`9ec3af3`) medido: async-generator expr 102→434 PASS, stmt 38→205,
+for-await-of 93→1.086 (+993). Residuales: `Thrown` semántico y
+`$DONE reported failure` (117) de async-generators/suspensión real a
+mitad de statement. Baseline 2026-12-09: `language/expressions/async-generator`
 102 PASS / 529 FAIL de 631; `language/statements/async-generator` 38/267 de
 305; `language/statements/for-await-of` 93 PASS / 1.141 FAIL de 1.234.
 Datos: [`../test262-fail-report.md`](../test262-fail-report.md). Funciones async sin generators: `test262-async-functions.md`. Cobertura: [`../test262-coverage.md`](../test262-coverage.md).

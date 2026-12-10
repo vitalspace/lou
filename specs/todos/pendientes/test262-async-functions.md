@@ -1,7 +1,9 @@
 # Test262: funciones async (no generators)
 
 ## status
-🟡 PARCIAL — ver baseline. Reanudación de `await`: `test262-async-generators.md`.
+🟡 PARCIAL — progreso: drenado de timers en `await` (`9ec3af3`):
+async-function +32/+32, async-arrow +20, `await` −2 (orden de eventos
+en casos extremos). Reanudación: `test262-async-generators.md`.
 
 ## Baseline (2026-12-09)
 
