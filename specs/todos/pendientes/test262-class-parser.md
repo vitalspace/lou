@@ -1,12 +1,12 @@
 # Test262: parser de class (nombres computados y sintaxis de clase)
 
 ## status
-🟡 PARCIAL — progreso medido (re-corrida completa con binario
-`ede1a5a`): expressions/class 1.465→2.722 PASS (+1.257),
-statements/class 1.606→2.878 (+1.272). Residuales: `Thrown` semántico
-2.462, `ExpectedLParen` 144, `$DONE failure` 144, `ExpectedIdentifier`
-134, `InvalidIndex` 56 (llaves computadas no-string). Keywords como
-nombres de miembro corregidos en `9eb8d2b`.
+🟡 PARCIAL — progreso medido: expressions/class 1.465→2.722,
+statements/class 1.606→2.878 (re-corrida completa); en `elements`
+descriptores no-enumerables (`6101014`) 1.106→2.146 PASS y privados por
+brand storage (`b46831f`) →2.337. Estimado class total ≈5.900 PASS.
+Residuales en elements: `Thrown` 528, `$DONE failure` 156. Fuentes:
+campos sin `;` (`bedd81a`), keywords como nombres (`9eb8d2b`).
 Baseline 2026-12-09: `language/statements/class` 1.606 PASS /
 2.845 FAIL+CRASH de 4.451; `language/expressions/class` 1.465 PASS /
 2.676 FAIL de 4.141. Clusters dominantes: `error: ExpectedIdentifier`

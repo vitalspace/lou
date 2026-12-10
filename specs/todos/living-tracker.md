@@ -6,8 +6,8 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 
 | Metrica | Valor |
 |---|---|
-| Snapshot | 2026-12-09 19:03:13 |
-| Commit | `9eb8d2b` |
+| Snapshot | 2026-12-09 20:01:59 |
+| Commit | `b46831f` |
 | Binario | `zig-out/bin/lou` |
 | Fixtures | 187 |
 | PASS | 187 |
@@ -42,7 +42,7 @@ Generado por `scripts/compat_tracker.py`; no editar a mano.
 | `test262-array-builtins.md` | 🟡 PARCIAL — progreso: callbacks vía `callFunctionValue` (`09e2331`) y | — | sin test |
 | `test262-async-functions.md` | 🟡 PARCIAL — progreso: drenado de timers en `await` (`9ec3af3`): | — | sin test |
 | `test262-async-generators.md` | 🟡 PARCIAL — progreso: `await` drena timers hasta asentarse | — | sin test |
-| `test262-class-parser.md` | 🟡 PARCIAL — progreso medido (re-corrida completa con binario | — | sin test |
+| `test262-class-parser.md` | 🟡 PARCIAL — progreso medido: expressions/class 1.465→2.722, | — | sin test |
 | `test262-computed-property-names.md` | 🟡 PARCIAL — progreso: accessors computados (`ea76021`) + métodos | — | sin test |
 | `test262-crash-robustness.md` | 🔴 ABIERTO — progreso: crashes de `Array/from` 6→0 (`09e2331`, registro | — | sin test |
 | `test262-dynamic-import.md` | 🟡 PARCIAL — progreso: fixtures copiados (`03263df`) 421→434 PASS; | — | sin test |
