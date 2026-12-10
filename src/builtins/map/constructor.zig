@@ -21,7 +21,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
 
     obj.prototype = env.getBuiltinPrototype("Map");
     obj.properties.put("@@type", .{ .string = "Map" }) catch {};
-    obj.properties.put("@@mapEntries", .{ .array = entries_arr }) catch {};
+    obj.slotSet("@@mapEntries", .{ .array = entries_arr }) catch {};
     obj.hideInternalKeys();
 
     if (args.len >= 1) {

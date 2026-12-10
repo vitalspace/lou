@@ -42,6 +42,14 @@ const CloneCtx = struct {
             const cloned = try self.clone(entry.value_ptr.*);
             try target.properties.put(key, cloned);
         }
+        // Internal slots (Set/Map/Date/Intl data) are not properties,
+        // but structured clone must deep-copy them or the clone would
+        // lose its [[SetData]]/[[DateValue]]/… state.
+        var slot_it = source.slots.iterator();
+        while (slot_it.next()) |entry| {
+            const cloned = try self.clone(entry.value_ptr.*);
+            try target.slotSet(entry.key_ptr.*, cloned);
+        }
     }
 
     fn cloneArrayBuffer(self: *CloneCtx, value: Types.Value) !Types.Value {

@@ -4,7 +4,8 @@ const DateUtils = @import("date_utils.zig");
 
 /// `Date(...)` and `new Date(...)` constructor.
 ///
-/// Creates a `.js_object` with `@@type="Date"` and `@@timestampMs` as `.float`.
+/// Creates a `.js_object` with `@@type="Date"` (property) and the
+/// `@@timestampMs` internal slot (`.float`) in the slots map.
 ///
 /// Signature (matches ECMAScript):
 ///   - `new Date()` — current time
@@ -23,12 +24,11 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
     };
     obj.prototype = env.getBuiltinPrototype("Date");
     obj.properties.put("@@type", .{ .string = "Date" }) catch {};
-    obj.setDescriptor("@@timestampMs", .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
 
     // Empty arg list — current time.
     if (args.len == 0) {
         const ts = currentTimeMs();
-        obj.properties.put("@@timestampMs", .{ .float = @as(f64, @floatFromInt(ts)) }) catch {};
+        obj.slotSet("@@timestampMs", .{ .float = @as(f64, @floatFromInt(ts)) }) catch {};
         return .{ .value = .{ .js_object = obj } };
     }
 
@@ -38,11 +38,11 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         switch (arg) {
             .string => |s| {
                 if (DateUtils.parseDateString(s)) |parsed| {
-                    obj.properties.put("@@timestampMs", .{ .float = @as(f64, @floatFromInt(parsed)) }) catch {};
+                    obj.slotSet("@@timestampMs", .{ .float = @as(f64, @floatFromInt(parsed)) }) catch {};
                     return .{ .value = .{ .js_object = obj } };
                 }
                 // Unrecognized string: return Invalid Date (NaN timestamp).
-                obj.properties.put("@@timestampMs", .{ .float = std.math.nan(f64) }) catch {};
+                obj.slotSet("@@timestampMs", .{ .float = std.math.nan(f64) }) catch {};
                 return .{ .value = .{ .js_object = obj } };
             },
             .integer, .float => {
@@ -51,14 +51,14 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
                     .float => |f| f,
                     else => unreachable,
                 };
-                obj.properties.put("@@timestampMs", .{ .float = ms }) catch {};
+                obj.slotSet("@@timestampMs", .{ .float = ms }) catch {};
                 return .{ .value = .{ .js_object = obj } };
             },
             else => {
                 // Coerce to number (e.g. Date object → its timestamp).
                 const ms: f64 = switch (arg) {
                     .js_object => |o| blk: {
-                        if (o.properties.get("@@timestampMs")) |ts| {
+                        if (o.slotGet("@@timestampMs")) |ts| {
                             break :blk switch (ts) {
                                 .float => |f| f,
                                 .integer => |i| @floatFromInt(i),
@@ -71,7 +71,7 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
                     .float => |f| f,
                     else => std.math.nan(f64),
                 };
-                obj.properties.put("@@timestampMs", .{ .float = ms }) catch {};
+                obj.slotSet("@@timestampMs", .{ .float = ms }) catch {};
                 return .{ .value = .{ .js_object = obj } };
             },
         }
@@ -87,7 +87,7 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
     const millisecond: u16 = if (args.len >= 7) @intCast(toInt(args[6])) else 0;
 
     const ts2 = DateUtils.timestampFromLocalParts(year, month, day, hour, minute, second, millisecond);
-    obj.properties.put("@@timestampMs", .{ .float = @as(f64, @floatFromInt(ts2)) }) catch {};
+    obj.slotSet("@@timestampMs", .{ .float = @as(f64, @floatFromInt(ts2)) }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -124,7 +124,7 @@ test "DateConstructor - no args returns current time" {
     const tag = result.value.js_object.properties.get("@@type");
     try testing.expect(tag != null);
     try testing.expectEqualStrings("Date", tag.?.string);
-    const ts_val = result.value.js_object.properties.get("@@timestampMs");
+    const ts_val = result.value.js_object.slotGet("@@timestampMs");
     try testing.expect(ts_val != null);
     const ts = ts_val.?.float;
     try testing.expect(ts >= @as(f64, @floatFromInt(before)) and ts <= @as(f64, @floatFromInt(after)));
@@ -139,7 +139,7 @@ test "DateConstructor - from timestamp" {
     const result = DateConstructor(&args, &env);
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
-    const ts_val = result.value.js_object.properties.get("@@timestampMs");
+    const ts_val = result.value.js_object.slotGet("@@timestampMs");
     try testing.expect(ts_val != null);
     try testing.expectEqual(@as(i64, 1705314600000), @as(i64, @intFromFloat(ts_val.?.float)));
 }
@@ -159,7 +159,7 @@ test "DateConstructor - from components" {
     const result = DateConstructor(&args, &env);
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
-    const ts_val = result.value.js_object.properties.get("@@timestampMs");
+    const ts_val = result.value.js_object.slotGet("@@timestampMs");
     try testing.expect(ts_val != null);
     const d_ts: i64 = @intFromFloat(ts_val.?.float);
     const p = DateUtils.partsFromTimestamp(d_ts);
@@ -177,7 +177,7 @@ test "DateConstructor - from ISO string" {
     const result = DateConstructor(&args, &env);
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
-    const ts_val = result.value.js_object.properties.get("@@timestampMs");
+    const ts_val = result.value.js_object.slotGet("@@timestampMs");
     try testing.expect(ts_val != null);
     try testing.expectEqual(@as(i64, 1705314600000), @as(i64, @intFromFloat(ts_val.?.float)));
 }

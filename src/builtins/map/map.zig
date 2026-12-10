@@ -13,7 +13,7 @@ fn getMap(args: []Types.Value) ?Types.Value {
 }
 
 fn getEntries(obj: Types.Value) ?*Ast.ArrayObject {
-    if (obj.js_object.properties.get("@@mapEntries")) |v| {
+    if (obj.js_object.slotGet("@@mapEntries")) |v| {
         if (v == .array) return v.array;
     }
     return null;
@@ -77,7 +77,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
 
     obj.prototype = env.getBuiltinPrototype("Map");
     obj.properties.put("@@type", .{ .string = "Map" }) catch {};
-    obj.properties.put("@@mapEntries", .{ .array = entries_arr }) catch {};
+    obj.slotSet("@@mapEntries", .{ .array = entries_arr }) catch {};
     obj.hideInternalKeys();
 
     if (args.len >= 1) {
@@ -396,7 +396,7 @@ pub fn MapGroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     };
     result_obj.prototype = env.getBuiltinPrototype("Map");
     result_obj.properties.put("@@type", Ast.Value{ .string = "Map" }) catch {};
-    result_obj.properties.put("@@mapEntries", Ast.Value{ .array = entries }) catch {};
+    result_obj.slotSet("@@mapEntries", Ast.Value{ .array = entries }) catch {};
     result_obj.hideInternalKeys();
 
     if (items != .array) return .{ .value = .{ .js_object = result_obj } };

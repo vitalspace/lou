@@ -165,7 +165,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         for (cur, 0..) |c, i| up_buf[i] = std.ascii.toUpper(c);
         const owned = env.allocator.dupe(u8, up_buf[0..3]) catch return .{ .value = .{ .void = {} } };
         env.owned_strings.append(env.allocator, owned) catch {};
-        obj.properties.put("@@currency", .{ .string = owned }) catch {};
+        obj.slotSet("@@currency", .{ .string = owned }) catch {};
         currency_digits = icu.currencyFractionDigits(env.allocator, owned);
         const cdisplay = enumOpt(opts, "currencyDisplay", &.{ "symbol", "narrowSymbol", "code", "name" }, "symbol") orelse return failWith(env, "RangeError", "Invalid currencyDisplay option");
         putOwnedString(env, obj, "currencyDisplay", cdisplay);
@@ -193,7 +193,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         }
     }
     if (propString(obj, "@@numberingSystem") == null) {
-        obj.properties.put("@@numberingSystem", .{ .string = "latn" }) catch {};
+        obj.slotSet("@@numberingSystem", .{ .string = "latn" }) catch {};
     }
 
     // Fraction/integer digits with ECMA defaults per style.
@@ -222,27 +222,27 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         mxfd = @max(mnfd, 3);
     }
     if (mxfd < mnfd) mxfd = mnfd;
-    obj.properties.put("@@minimumIntegerDigits", .{ .integer = opt_min_int orelse 1 }) catch {};
-    obj.properties.put("@@minimumFractionDigits", .{ .integer = mnfd }) catch {};
-    obj.properties.put("@@maximumFractionDigits", .{ .integer = mxfd }) catch {};
+    obj.slotSet("@@minimumIntegerDigits", .{ .integer = opt_min_int orelse 1 }) catch {};
+    obj.slotSet("@@minimumFractionDigits", .{ .integer = mnfd }) catch {};
+    obj.slotSet("@@maximumFractionDigits", .{ .integer = mxfd }) catch {};
     if (compact_default_frac) {
-        obj.properties.put("@@compactDefaultFrac", .{ .boolean = true }) catch {};
-        obj.properties.put("@@minimumSignificantDigits", .{ .integer = 1 }) catch {};
-        obj.properties.put("@@maximumSignificantDigits", .{ .integer = 2 }) catch {};
+        obj.slotSet("@@compactDefaultFrac", .{ .boolean = true }) catch {};
+        obj.slotSet("@@minimumSignificantDigits", .{ .integer = 1 }) catch {};
+        obj.slotSet("@@maximumSignificantDigits", .{ .integer = 2 }) catch {};
     }
     if (has_opts) {
         if (checkedIntOption(env, opts, "minimumSignificantDigits", 1, 21)) |v| {
             if (env.throw_hit) return .{ .value = .{ .void = {} } };
-            obj.properties.put("@@minimumSignificantDigits", .{ .integer = v }) catch {};
+            obj.slotSet("@@minimumSignificantDigits", .{ .integer = v }) catch {};
         }
         if (checkedIntOption(env, opts, "maximumSignificantDigits", 1, 21)) |v| {
             if (env.throw_hit) return .{ .value = .{ .void = {} } };
-            obj.properties.put("@@maximumSignificantDigits", .{ .integer = v }) catch {};
+            obj.slotSet("@@maximumSignificantDigits", .{ .integer = v }) catch {};
         }
         const mn_sig = numberPropInt(obj, "@@minimumSignificantDigits", 0);
         const mx_sig = numberPropInt(obj, "@@maximumSignificantDigits", 0);
         if (mn_sig > 0 and mx_sig > 0 and mx_sig < mn_sig) {
-            obj.properties.put("@@maximumSignificantDigits", .{ .integer = mn_sig }) catch {};
+            obj.slotSet("@@maximumSignificantDigits", .{ .integer = mn_sig }) catch {};
         }
     }
 
@@ -271,7 +271,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
     }
     if (!grouping_present and std.mem.eql(u8, notation, "compact")) grouping = "min2";
     if (grouping_bool_false) {
-        obj.properties.put("@@useGrouping", .{ .boolean = false }) catch {};
+        obj.slotSet("@@useGrouping", .{ .boolean = false }) catch {};
     } else {
         putOwnedString(env, obj, "useGrouping", grouping);
     }
@@ -306,7 +306,7 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
         if (env.throw_hit) return .{ .value = .{ .void = {} } };
     }
     putOwnedString(env, obj, "signDisplay", sign_display);
-    obj.properties.put("@@roundingIncrement", .{ .integer = rounding_increment }) catch {};
+    obj.slotSet("@@roundingIncrement", .{ .integer = rounding_increment }) catch {};
     putOwnedString(env, obj, "roundingMode", rounding_mode);
     if (std.mem.eql(u8, notation, "compact") and !(has_opts and optionsString(opts, "roundingPriority") != null)) {
         rounding_priority = "morePrecision";
@@ -318,7 +318,8 @@ pub fn IntlNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
 }
 
 fn numberPropInt(this: *Types.ObjectValue, key: []const u8, default: i64) i64 {
-    const v = this.properties.get(key) orelse return default;
+    // Callers pass @@-slot keys; slots first, properties as fallback.
+    const v = this.slotGet(key) orelse this.properties.get(key) orelse return default;
     return switch (v) {
         .integer => |i| i,
         else => default,
@@ -375,7 +376,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
     const mnfd = numberPropInt(this, "@@minimumFractionDigits", 0);
     const mxfd = numberPropInt(this, "@@maximumFractionDigits", 3);
     const compact_default = blk: {
-        const v = this.properties.get("@@compactDefaultFrac") orelse break :blk false;
+        const v = this.slotGet("@@compactDefaultFrac") orelse break :blk false;
         break :blk v == .boolean and v.boolean;
     };
     if (compact_default) {
@@ -389,7 +390,7 @@ fn buildNumberSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 
         for (0..@intCast(mxfd - mnfd)) |_| try sk.append(env.allocator, '#');
     }
     // Grouping.
-    if (this.properties.get("@@useGrouping")) |ug| {
+    if (this.slotGet("@@useGrouping")) |ug| {
         if (ug == .boolean and !ug.boolean) {
             try appendTok(&sk, env.allocator, "group-off");
         } else if (ug == .string) {
@@ -868,9 +869,9 @@ pub fn NumberFormatResolvedOptions(args: []Types.Value, env: *Types.Environment)
     obj.properties.put("minimumIntegerDigits", .{ .integer = numberPropInt(this, "@@minimumIntegerDigits", 1) }) catch {};
     obj.properties.put("minimumFractionDigits", .{ .integer = numberPropInt(this, "@@minimumFractionDigits", 0) }) catch {};
     obj.properties.put("maximumFractionDigits", .{ .integer = numberPropInt(this, "@@maximumFractionDigits", 3) }) catch {};
-    if (this.properties.get("@@minimumSignificantDigits")) |v| obj.properties.put("minimumSignificantDigits", v) catch {};
-    if (this.properties.get("@@maximumSignificantDigits")) |v| obj.properties.put("maximumSignificantDigits", v) catch {};
-    if (this.properties.get("@@useGrouping")) |ug| obj.properties.put("useGrouping", ug) catch {};
+    if (this.slotGet("@@minimumSignificantDigits")) |v| obj.properties.put("minimumSignificantDigits", v) catch {};
+    if (this.slotGet("@@maximumSignificantDigits")) |v| obj.properties.put("maximumSignificantDigits", v) catch {};
+    if (this.slotGet("@@useGrouping")) |ug| obj.properties.put("useGrouping", ug) catch {};
     const notation = propString(this, "@@notation") orelse "standard";
     obj.properties.put("notation", .{ .string = notation }) catch {};
     if (std.mem.eql(u8, notation, "compact")) {
@@ -892,7 +893,7 @@ fn fallbackNumberFormat(args: []Types.Value, env: *Types.Environment) Types.Buil
     if (std.math.isNan(num)) return .{ .value = .{ .string = "NaN" } };
 
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("@@locale")) |lv| {
+    if (args[0].js_object.slotGet("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
 
@@ -1006,7 +1007,7 @@ pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
             if (opts.js_object.properties.get("fractionalSecondDigits")) |fd| {
                 const n = toF64(fd);
                 if (std.math.isNan(n) or @trunc(n) != n or n < 1 or n > 3) return failWith(env, "RangeError", "Invalid fractionalSecondDigits");
-                obj.properties.put("@@fractionalSecondDigits", .{ .integer = @intFromFloat(n) }) catch {};
+                obj.slotSet("@@fractionalSecondDigits", .{ .integer = @intFromFloat(n) }) catch {};
                 has_components = true;
             }
             if (opts.js_object.properties.get("hour12")) |h12| {
@@ -1018,7 +1019,7 @@ pub fn IntlDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
                     .string => |s| s.len > 0,
                     else => true,
                 };
-                obj.properties.put("@@hour12", .{ .boolean = truthy }) catch {};
+                obj.slotSet("@@hour12", .{ .boolean = truthy }) catch {};
             }
         }
         if (optionsString(opts, "hourCycle")) |hc| {
@@ -1048,7 +1049,7 @@ fn styleCode(style: []const u8) i32 {
 
 fn resolvedHourCycle(env: *Types.Environment, this: *Types.ObjectValue) []const u8 {
     if (propString(this, "@@hourCycle")) |hc| return hc;
-    if (this.properties.get("@@hour12")) |h12| {
+    if (this.slotGet("@@hour12")) |h12| {
         if (h12 == .boolean) return if (h12.boolean) "h12" else "h23";
     }
     const locale = propString(this, "@@locale") orelse "en-US";
@@ -1086,7 +1087,7 @@ fn buildDateSkeleton(env: *Types.Environment, this: *Types.ObjectValue) ![]u8 {
     }
     if (propString(this, "@@minute")) |v| try appendRep(&sk, env.allocator, 'm', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
     if (propString(this, "@@second")) |v| try appendRep(&sk, env.allocator, 's', if (std.mem.eql(u8, v, "2-digit")) 2 else 1);
-    if (this.properties.get("@@fractionalSecondDigits")) |fd| {
+    if (this.slotGet("@@fractionalSecondDigits")) |fd| {
         if (fd == .integer) try appendRep(&sk, env.allocator, 'S', @intCast(fd.integer));
     }
     if (propString(this, "@@dayPeriod")) |v| {
@@ -1115,7 +1116,7 @@ fn epochMsAt(args: []Types.Value, idx: usize, env: *Types.Environment) f64 {
         .integer => |i| @floatFromInt(i),
         .float => |f| f,
         .js_object => |o| blk: {
-            if (o.properties.get("@@timestampMs")) |tsv| {
+            if (o.slotGet("@@timestampMs")) |tsv| {
                 break :blk switch (tsv) {
                     .float => |f| f,
                     .integer => |i| @floatFromInt(i),
@@ -1593,7 +1594,7 @@ pub fn DateTimeFormatResolvedOptions(args: []Types.Value, env: *Types.Environmen
             } else |_| {}
         } else |_| {}
     }
-    if (this.properties.get("@@fractionalSecondDigits")) |fd| obj.properties.put("fractionalSecondDigits", fd) catch {};
+    if (this.slotGet("@@fractionalSecondDigits")) |fd| obj.properties.put("fractionalSecondDigits", fd) catch {};
     if (propString(this, "@@timeZoneName")) |v| obj.properties.put("timeZoneName", .{ .string = v }) catch {};
     if (propString(this, "@@dayPeriod")) |v| obj.properties.put("dayPeriod", .{ .string = v }) catch {};
     return .{ .value = .{ .js_object = obj } };
@@ -1607,7 +1608,7 @@ fn fallbackDateTimeFormat(args: []Types.Value, env: *Types.Environment) Types.Bu
     const date_val: Types.Value = if (args.len >= 2) args[1] else .{ .void = {} };
     const ts: f64 = switch (date_val) {
         .js_object => |o| blk: {
-            if (o.properties.get("@@timestampMs")) |tsv| {
+            if (o.slotGet("@@timestampMs")) |tsv| {
                 break :blk switch (tsv) {
                     .float => |f| f,
                     .integer => |i| @as(f64, @floatFromInt(i)),
@@ -1728,7 +1729,7 @@ fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*
     } else |_| {}
     const owned_locale = env.allocator.dupe(u8, locale) catch locale;
     env.owned_strings.append(env.allocator, owned_locale) catch {};
-    obj.properties.put("@@locale", .{ .string = owned_locale }) catch {};
+    obj.slotSet("@@locale", .{ .string = owned_locale }) catch {};
     return obj;
 }
 
@@ -1745,7 +1746,7 @@ pub fn IntlPluralRules(args: []Types.Value, env: *Types.Environment) Types.Built
     const rule_type = if (opts_idx < args.len) optionsString(args[opts_idx], "type") orelse "cardinal" else "cardinal";
     const type_owned = env.allocator.dupe(u8, rule_type) catch "cardinal";
     env.owned_strings.append(env.allocator, type_owned) catch {};
-    obj.properties.put("@@optType", .{ .string = type_owned }) catch {};
+    obj.slotSet("@@optType", .{ .string = type_owned }) catch {};
     hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
@@ -1755,7 +1756,7 @@ pub fn PluralRulesSelect(args: []Types.Value, _: *Types.Environment) Types.Built
     const n = toF64(args[1]);
     if (std.math.isNan(n)) return .{ .value = .{ .string = "other" } };
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("@@locale")) |lv| {
+    if (args[0].js_object.slotGet("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
     return .{ .value = .{ .string = pluralCategory(locale, n) } };
@@ -1816,7 +1817,7 @@ pub fn PluralRulesSelectRange(args: []Types.Value, env: *Types.Environment) Type
     const end = if (args.len >= 3) toF64(args[2]) else std.math.nan(f64);
     if (std.math.isNan(end)) return failWith(env, "RangeError", "Invalid endRange : NaN");
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("@@locale")) |lv| {
+    if (args[0].js_object.slotGet("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
     const lang = localeLanguage(locale);
@@ -1843,7 +1844,7 @@ pub fn PluralRulesResolvedOptions(args: []Types.Value, env: *Types.Environment) 
         return .{ .value = .{ .void = {} } };
     };
     var locale: []const u8 = "en-US";
-    if (args[0].js_object.properties.get("@@locale")) |lv| {
+    if (args[0].js_object.slotGet("@@locale")) |lv| {
         if (lv == .string) locale = lv.string;
     }
     obj.properties.put("locale", .{ .string = locale }) catch {};
@@ -1865,7 +1866,7 @@ pub fn IntlSegmenter(args: []Types.Value, env: *Types.Environment) Types.Builtin
     const granularity = if (opts_idx < args.len) optionsString(args[opts_idx], "granularity") orelse "grapheme" else "grapheme";
     const gran_owned = env.allocator.dupe(u8, granularity) catch "grapheme";
     env.owned_strings.append(env.allocator, gran_owned) catch {};
-    obj.properties.put("@@granularity", .{ .string = gran_owned }) catch {};
+    obj.slotSet("@@granularity", .{ .string = gran_owned }) catch {};
     hideInternals(obj);
     return .{ .value = .{ .js_object = obj } };
 }
@@ -1938,7 +1939,7 @@ pub fn SegmenterSegment(args: []Types.Value, env: *Types.Environment) Types.Buil
         return .{ .value = .{ .void = {} } };
     };
     var granularity: []const u8 = "grapheme";
-    if (args[0].js_object.properties.get("@@granularity")) |gv| {
+    if (args[0].js_object.slotGet("@@granularity")) |gv| {
         if (gv == .string) granularity = gv.string;
     }
     if (std.mem.eql(u8, granularity, "word")) {
@@ -1958,8 +1959,8 @@ pub fn SegmenterResolvedOptions(args: []Types.Value, env: *Types.Environment) Ty
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    if (args[0].js_object.properties.get("@@locale")) |lv| obj.properties.put("locale", lv) catch {};
-    if (args[0].js_object.properties.get("@@granularity")) |gv| obj.properties.put("granularity", gv) catch {};
+    if (args[0].js_object.slotGet("@@locale")) |lv| obj.properties.put("locale", lv) catch {};
+    if (args[0].js_object.slotGet("@@granularity")) |gv| obj.properties.put("granularity", gv) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 
@@ -2009,7 +2010,7 @@ fn resolveLocale(env: *Types.Environment, value: Types.Value) ?[]const u8 {
             break :blk first.string;
         },
         .js_object => |o| blk: {
-            if (o.properties.get("@@baseName")) |bn| {
+            if (o.slotGet("@@baseName")) |bn| {
                 if (bn == .string) break :blk bn.string;
             }
             if (o.properties.get("baseName")) |bn| {
@@ -2032,7 +2033,11 @@ fn resolveLocale(env: *Types.Environment, value: Types.Value) ?[]const u8 {
 }
 
 fn propString(obj: *Types.ObjectValue, key: []const u8) ?[]const u8 {
-    const v = obj.properties.get(key) orelse return null;
+    // Resolved-option slots live in the slots map; brand tags (`@@type`,
+    // `@@toStringTag`) still live in properties during the B2 phase, so
+    // fall back to properties when no slot matches. User assignment of
+    // the same string key never reaches here ahead of the slot.
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return null;
     return if (v == .string) v.string else null;
 }
 
@@ -2044,9 +2049,10 @@ fn slotString(obj: *Types.ObjectValue, key: []const u8) ?[]const u8 {
 }
 
 /// Store a resolved option in an Intl instance's internal slot.
-/// Slots live under `@@`-prefixed keys (like `@@type`), so they never
-/// shadow prototype methods, appear in own-property lists, or leak as
-/// user data. Only used for instance storage, never for result objects.
+/// Slots live in the object's separate slots map (never consulted by
+/// property lookup), so they never shadow prototype methods, appear in
+/// own-property lists, or leak as user data. Only used for instance
+/// storage, never for result objects.
 fn putOwnedString(env: *Types.Environment, obj: *Types.ObjectValue, key: []const u8, value: []const u8) void {
     const owned = env.allocator.dupe(u8, value) catch return;
     env.owned_strings.append(env.allocator, owned) catch {};
@@ -2056,7 +2062,7 @@ fn putOwnedString(env: *Types.Environment, obj: *Types.ObjectValue, key: []const
     else
         std.fmt.allocPrint(env.allocator, "@@{s}", .{key}) catch return;
     env.owned_strings.append(env.allocator, slot_key) catch {};
-    obj.properties.put(slot_key, .{ .string = owned }) catch {};
+    obj.slotSet(slot_key, .{ .string = owned }) catch {};
 }
 
 /// Read an enum option: default when absent/non-string, the value when
@@ -2845,7 +2851,7 @@ fn makeLocaleGetter(comptime prop: []const u8, comptime slot: []const u8) Types.
             if (args.len == 0 or args[0] != .js_object or !isLocaleInstance(args[0].js_object)) {
                 return failWith(env, "TypeError", "Method Intl.Locale.prototype." ++ prop ++ " called on incompatible receiver");
             }
-            const v = args[0].js_object.properties.get(slot) orelse return .{ .value = .{ .void = {} } };
+            const v = args[0].js_object.slotGet(slot) orelse return .{ .value = .{ .void = {} } };
             return .{ .value = v };
         }
     }.getter;
@@ -2863,7 +2869,7 @@ fn makeIntlBoundGetter(comptime tag: []const u8, comptime builtin: []const u8, c
                 return failWith(env, "TypeError", err_msg);
             }
             const receiver = args[0].js_object;
-            if (receiver.properties.get(slot)) |cached| return .{ .value = cached };
+            if (receiver.slotGet(slot)) |cached| return .{ .value = cached };
             const stub = Types.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
             env.objects.append(env.allocator, stub) catch {
                 stub.deinit();
@@ -2880,7 +2886,7 @@ fn makeIntlBoundGetter(comptime tag: []const u8, comptime builtin: []const u8, c
             bound.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true }) catch {};
             bound.properties.put("length", .{ .integer = bound_len }) catch {};
             bound.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true }) catch {};
-            receiver.properties.put(slot, .{ .js_object = bound }) catch {};
+            receiver.slotSet(slot, .{ .js_object = bound }) catch {};
             return .{ .value = .{ .js_object = bound } };
         }
     }.getter;
@@ -3289,7 +3295,7 @@ pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
 
     const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";
     env.owned_strings.append(env.allocator, locale_owned) catch {};
-    obj.properties.put("@@locale", .{ .string = locale_owned }) catch {};
+    obj.slotSet("@@locale", .{ .string = locale_owned }) catch {};
 
     // Parse options object if present (ECMA-402 defaults: usage "sort",
     // sensitivity "variant", collation "default", numeric false,
@@ -3338,8 +3344,8 @@ pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
     putOwnedString(env, obj, "usage", usage);
     putOwnedString(env, obj, "collation", collation);
     putOwnedString(env, obj, "caseFirst", case_first);
-    obj.properties.put("@@numeric", .{ .boolean = numeric }) catch {};
-    obj.properties.put("@@ignorePunctuation", .{ .boolean = ignore_punct }) catch {};
+    obj.slotSet("@@numeric", .{ .boolean = numeric }) catch {};
+    obj.slotSet("@@ignorePunctuation", .{ .boolean = ignore_punct }) catch {};
     hideInternals(obj);
 
     return .{ .value = .{ .js_object = obj } };
@@ -3358,10 +3364,10 @@ pub fn CollatorResolvedOptions(args: []Types.Value, env: *Types.Environment) Typ
     obj.properties.put("locale", .{ .string = propString(this, "@@locale") orelse "en-US" }) catch {};
     obj.properties.put("usage", .{ .string = propString(this, "@@usage") orelse "sort" }) catch {};
     obj.properties.put("sensitivity", .{ .string = propString(this, "@@sensitivity") orelse "variant" }) catch {};
-    const ip: Types.Value = this.properties.get("@@ignorePunctuation") orelse .{ .boolean = false };
+    const ip: Types.Value = this.slotGet("@@ignorePunctuation") orelse .{ .boolean = false };
     obj.properties.put("ignorePunctuation", if (ip == .boolean) ip else .{ .boolean = false }) catch {};
     obj.properties.put("collation", .{ .string = propString(this, "@@collation") orelse "default" }) catch {};
-    const num: Types.Value = this.properties.get("@@numeric") orelse .{ .boolean = false };
+    const num: Types.Value = this.slotGet("@@numeric") orelse .{ .boolean = false };
     obj.properties.put("numeric", if (num == .boolean) num else .{ .boolean = false }) catch {};
     obj.properties.put("caseFirst", .{ .string = propString(this, "@@caseFirst") orelse "false" }) catch {};
     return .{ .value = .{ .js_object = obj } };
@@ -3382,7 +3388,7 @@ pub fn CollatorCompare(args: []Types.Value, env: *Types.Environment) Types.Built
         else => return .{ .value = .{ .integer = 0 } },
     } else "";
 
-    const sensitivity = args[0].js_object.properties.get("@@sensitivity");
+    const sensitivity = args[0].js_object.slotGet("@@sensitivity");
     const sens = if (sensitivity) |s| (if (s == .string) s.string else "variant") else "variant";
 
     var cmp: i64 = 0;

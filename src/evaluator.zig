@@ -82,7 +82,7 @@ fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayLi
                         if (type_tag != null and type_tag.? == .string) {
                             if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                 handled = true;
-                                if (obj.properties.get("@@setValues")) |vals| {
+                                if (obj.slotGet("@@setValues")) |vals| {
                                     if (vals == .array) {
                                         for (vals.array.elements.items) |item| {
                                             try result.append(env.allocator, item);
@@ -91,7 +91,7 @@ fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayLi
                                 }
                             } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                                 handled = true;
-                                if (obj.properties.get("@@mapEntries")) |ents| {
+                                if (obj.slotGet("@@mapEntries")) |ents| {
                                     if (ents == .array) {
                                         for (ents.array.elements.items) |item| {
                                             try result.append(env.allocator, item);
@@ -1711,7 +1711,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             if (type_tag != null and type_tag.? == .string) {
                                 if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                     handled = true;
-                                    if (obj.properties.get("@@setValues")) |vals| {
+                                    if (obj.slotGet("@@setValues")) |vals| {
                                         if (vals == .array) {
                                             for (vals.array.elements.items) |item| {
                                                 try array_obj.elements.append(env.allocator, item);
@@ -1720,7 +1720,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     }
                                 } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                                     handled = true;
-                                    if (obj.properties.get("@@mapEntries")) |ents| {
+                                    if (obj.slotGet("@@mapEntries")) |ents| {
                                         if (ents == .array) {
                                             for (ents.array.elements.items) |item| {
                                                 try array_obj.elements.append(env.allocator, item);
@@ -4413,7 +4413,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (type_tag != null and type_tag.? == .string) {
                         if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                             handled = true;
-                            if (obj.properties.get("@@setValues")) |vals| {
+                            if (obj.slotGet("@@setValues")) |vals| {
                                 if (vals == .array) {
                                     for (vals.array.elements.items) |val| {
                                         try setLoopVar(loop_env, f.kind, f.variable, val);
@@ -4442,7 +4442,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             }
                         } else if (std.mem.eql(u8, type_tag.?.string, "Map")) {
                             handled = true;
-                            if (obj.properties.get("@@mapEntries")) |ents| {
+                            if (obj.slotGet("@@mapEntries")) |ents| {
                                 if (ents == .array) {
                                     for (ents.array.elements.items) |entry| {
                                         try setLoopVar(loop_env, f.kind, f.variable, entry);

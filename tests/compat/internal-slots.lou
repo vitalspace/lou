@@ -47,3 +47,33 @@ console.log("weakmap entries: " + new WeakMap().entries);
 const wk = {};
 const wm = new WeakMap([[wk, 7]]);
 console.log("weakmap get: " + wm.get(wk));
+
+// B1: internal slots live in a separate map, so a user string key with
+// the same spelling cannot read or overwrite the real slot.
+console.log("slot collisions: " + new Set()["@@setValues"] + "/" + new Map()["@@mapEntries"] + "/" + new Date(0)["@@timestampMs"] + "/" + new Intl.NumberFormat("en")["@@locale"] + "/" + new Headers()["@@headerEntries"] + "/" + new WeakMap()["@@weakMapEntries"] + "/" + new WeakSet()["@@weakSetValues"]);
+console.log("slot descriptor fresh: " + Object.getOwnPropertyDescriptor(new Set(), "@@setValues"));
+console.log("slot in fresh: " + ("@@setValues" in new Set()));
+const slotSet = new Set([1, 2]);
+slotSet["@@setValues"] = 9;
+console.log("set user @@setValues: " + slotSet["@@setValues"] + "/" + slotSet.has(1) + "/" + slotSet.size);
+const slotMap = new Map([["a", 1]]);
+slotMap["@@mapEntries"] = 9;
+console.log("map user @@mapEntries: " + slotMap["@@mapEntries"] + "/" + slotMap.get("a"));
+const slotDate = new Date(123);
+slotDate["@@timestampMs"] = 9;
+console.log("date user @@timestampMs: " + slotDate["@@timestampMs"] + "/" + slotDate.getTime());
+const slotNf = new Intl.NumberFormat("en");
+slotNf["@@locale"] = "fr";
+console.log("nf user @@locale: " + slotNf["@@locale"] + "/" + slotNf.format(1234.5) + "/" + slotNf.resolvedOptions().locale);
+console.log("nf @@minimumFractionDigits: " + new Intl.NumberFormat("en")["@@minimumFractionDigits"] + "/" + new Intl.NumberFormat("en").resolvedOptions().minimumFractionDigits);
+const slotLocale = new Intl.Locale("en-US");
+slotLocale["@@baseName"] = "xx";
+console.log("locale user @@baseName: " + slotLocale["@@baseName"] + "/" + slotLocale.baseName);
+const slotHeaders = new Headers([["x-a", "1"]]);
+slotHeaders["@@headerEntries"] = 9;
+console.log("headers user: " + slotHeaders["@@headerEntries"] + "/" + slotHeaders.get("x-a"));
+console.log("reflect ownKeys set: " + JSON.stringify(Reflect.ownKeys(new Set())));
+console.log("reflect ownKeys nf: " + JSON.stringify(Reflect.ownKeys(new Intl.NumberFormat("en"))));
+console.log("clone set: " + [...structuredClone(new Set([1, 2]))].join(","));
+console.log("clone date: " + structuredClone(new Date(123)).getTime());
+console.log("clone map: " + [...structuredClone(new Map([["a", 1]]))].map(e => e.join("=")).join(","));

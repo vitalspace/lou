@@ -74,6 +74,16 @@ pub const ObjectValue = struct {
     /// Never enumerable/own-property visible.
     private_brands: std.StringArrayHashMapUnmanaged(Value) = .{},
 
+    /// Internal slots (ECMA-262 [[SetData]], [[MapData]], [[DateValue]],
+    /// [[NumberFormatData]], …): implementation state of builtin
+    /// instances. Lives in a map separate from `properties`, so it is
+    /// never consulted by property lookup, enumeration, descriptors or
+    /// `in`, and a user string key like `"@@setValues"` cannot collide
+    /// with or overwrite the real slot. Slot keys keep the historical
+    /// `@@name` spelling so existing greps still find every site — what
+    /// changed is the map, not the naming. Access via slotGet/slotSet.
+    slots: std.StringArrayHashMapUnmanaged(Value) = .{},
+
     pub const PropertyDescriptor = struct {
         writable: bool = true,
         enumerable: bool = true,
@@ -133,6 +143,7 @@ pub const ObjectValue = struct {
         this.properties.deinit();
         this.descriptors.deinit(this.allocator);
         this.private_brands.deinit(this.allocator);
+        this.slots.deinit(this.allocator);
         this.allocator.destroy(this);
     }
 
@@ -146,6 +157,24 @@ pub const ObjectValue = struct {
 
     pub fn brandHas(this: *ObjectValue, name: []const u8) bool {
         return this.private_brands.contains(name);
+    }
+
+    /// Read an internal slot. Slots are implementation-only state:
+    /// property lookup never falls through to them.
+    pub fn slotGet(this: *ObjectValue, key: []const u8) ?Value {
+        return this.slots.get(key);
+    }
+
+    pub fn slotSet(this: *ObjectValue, key: []const u8, value: Value) !void {
+        try this.slots.put(this.allocator, key, value);
+    }
+
+    pub fn slotHas(this: *ObjectValue, key: []const u8) bool {
+        return this.slots.contains(key);
+    }
+
+    pub fn slotRemove(this: *ObjectValue, key: []const u8) void {
+        _ = this.slots.swapRemove(key);
     }
 
     /// Attributes for an own property. A missing entry means the
@@ -709,6 +738,38 @@ pub fn isCallable(v: Value) bool {
         .js_object => |obj| obj.properties.get("@@callable") != null or obj.properties.get("@@class") != null,
         else => false,
     };
+}
+
+// === Unit tests for internal slots ===
+
+test "slots: invisible to properties, own keys and same-name user keys" {
+    const allocator = std.testing.allocator;
+
+    var obj = try ObjectValue.init(allocator);
+    defer obj.deinit();
+
+    try obj.slotSet("@@setValues", .{ .integer = 42 });
+    try std.testing.expectEqual(@as(i64, 42), obj.slotGet("@@setValues").?.integer);
+    try std.testing.expect(obj.slotHas("@@setValues"));
+
+    // Not a user property: same-name string key is independent storage.
+    try std.testing.expect(obj.properties.get("@@setValues") == null);
+    try obj.properties.put("@@setValues", .{ .integer = 7 });
+    try std.testing.expectEqual(@as(i64, 7), obj.properties.get("@@setValues").?.integer);
+    try std.testing.expectEqual(@as(i64, 42), obj.slotGet("@@setValues").?.integer);
+
+    // Own-key enumeration does not surface slots (even unprefixed ones).
+    try obj.slotSet("setValues", .{ .integer = 1 });
+    var arrays = try std.ArrayList(*ArrayObject).initCapacity(allocator, 0);
+    defer arrays.deinit(allocator);
+    const keys = try obj.getOwnKeys(allocator, &arrays);
+    defer keys.deinit();
+    // The user's @@setValues property is also skipped by collectKeys.
+    try std.testing.expectEqual(@as(usize, 0), keys.elements.items.len);
+
+    obj.slotRemove("@@setValues");
+    try std.testing.expect(!obj.slotHas("@@setValues"));
+    try std.testing.expect(obj.slotGet("@@setValues") == null);
 }
 
 // === Unit tests for getForInKeys ===

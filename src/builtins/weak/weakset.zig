@@ -38,7 +38,7 @@ fn getWeakSet(args: []Types.Value) ?*Ast.ObjectValue {
 }
 
 fn getValues(obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
-    if (obj.properties.get("@@weakSetValues")) |v| {
+    if (obj.slotGet("@@weakSetValues")) |v| {
         if (v == .array) return v.array;
     }
     return null;
@@ -67,7 +67,7 @@ pub fn WeakSetConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
 
     obj.prototype = env.getBuiltinPrototype("WeakSet");
     obj.properties.put("@@type", .{ .string = "WeakSet" }) catch {};
-    obj.properties.put("@@weakSetValues", .{ .array = values }) catch {};
+    obj.slotSet("@@weakSetValues", .{ .array = values }) catch {};
 
     if (args.len >= 1 and args[0] == .array) {
         for (args[0].array.elements.items) |item| {

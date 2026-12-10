@@ -13,9 +13,29 @@ instalados en el bootstrap (`baseName`, `language`, … con receptor
 incompatible que lanza). `Error.name`/`constructor` ya no son propios:
 viven en los prototipos de cada subtipo (errores no estándar como
 `DataCloneError` conservan `name` propio). `hideInternalKeys` queda como
-red de seguridad. Pendiente la fase 5 (Opción B): mapa de slots separado
-y separación real string/símbolo — `new Set()["@@type"]` sigue devolviendo
-`"Set"` y `set["@@setValues"]` es legible como string. Relacionado:
+red de seguridad.
+
+FASE 5/B1 IMPLEMENTADA (2026-12-10) — `ObjectValue.slots` es un mapa
+separado de `properties`, nunca consultado por el lookup de usuario
+(`slotGet`/`slotSet`/`slotHas`/`slotRemove` en `src/types/runtime.zig`).
+Migrados a slots: Set, Map, WeakMap, WeakSet, Headers, Date
+(`@@timestampMs`, sin descriptor ya) y todas las opciones/datos Intl
+(resueltas, `Intl.Locale` y la caché de getters bound `format`/`compare`;
+`propString`/`numberPropInt` leen slots primero). `structuredClone`
+clona los slots junto a las propiedades, o el clon perdería
+`[[SetData]]`/`[[DateValue]]`/…. Verificado contra Node en el fixture
+`internal-slots`: `new Set()["@@setValues"] === undefined`, asignar
+`set["@@setValues"] = 9` crea una propiedad de usuario independiente y
+el conjunto sigue funcionando. Las claves conservan la ortografía
+`@@nombre` dentro del mapa de slots (el cambio es el mapa, no el
+nombre), así que los greps de auditoría siguen encontrando los sitios.
+
+Pendiente (commits siguientes por builtin, y B2 si Test262 lo exige):
+los tags `@@type`/`@@toStringTag` y la maquinaria (`@@native`,
+`@@callable`, `@@method`, …) siguen en `properties`, así que
+`new Set()["@@type"]` aún devuelve `"Set"`; datos de otros builtins
+(`@@primitive` de wrappers, estado de Promise, Temporal, host) también
+siguen en `properties`. Relacionado:
 [`builtin-dispatch-migration.md`](builtin-dispatch-migration.md) (los tags
 `@@type` como internal slots) y
 [`weak-collections-gc.md`](weak-collections-gc.md) (las claves débiles no
@@ -155,6 +175,11 @@ resolverlo.
 5. **Opción B**: mapa `slots` en `ObjectValue`; migrar un builtin por
    commit (empezar por Set) y medir. La distinción string/símbolo real
    (B2) solo si Test262 empieza a fallar por esa superficie.
+   - B1 hecha (2026-12-10): mapa `slots` + `slotGet`/`slotSet`; migrados
+     Set, Map, WeakMap, WeakSet, Headers, Date e Intl (opciones, Locale,
+     getters bound), con `structuredClone` clonando slots. Resto por
+     builtin: tags `@@type`/`@@toStringTag`, maquinaria de stubs,
+     `@@primitive` de wrappers, Promise y datos de host.
 
 ## Matriz de aceptación
 
@@ -169,6 +194,7 @@ resolverlo.
 | `Object.getOwnPropertyNames(new Intl.NumberFormat())` | `[]` |
 | `new Error("x").hasOwnProperty("name")` | `false` |
 | `new Set()["@@type"]` | `undefined` (tras fase 5/B2; en fase 1 vale para las claves migradas) |
+| `new Set([1])["@@setValues"]` | `undefined`; asignarlo como string crea propiedad de usuario sin tocar el conjunto (B1, cubierto en el fixture) |
 | `Object.keys(...)` de todos los anteriores | `[]` (ya pasa) |
 
 Cada fila pasa en `tests/compat/` contra Node y en AST y VM.

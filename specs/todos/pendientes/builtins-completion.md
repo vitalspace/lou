@@ -48,9 +48,14 @@ RelativeTimeFormat; fixtures `intl-date-range`, `intl-format-getters`;
 [`format-range-patterns.md`](../../intl/format-range-patterns.md)). Los
 slots internos migraron a claves `@@`-prefijadas (Set/Map/Weak*/Headers,
 Date, opciones Intl con getters de `Intl.Locale`, `Error.name` por
-prototipo; fixture `internal-slots`); queda solo la fase estructural
-(mapa de slots separado y colisión string/`@@type`,
-[`internal-slots.md`](../../objects/internal-slots.md)). El global
+prototipo; fixture `internal-slots`) y la fase 5/B1 los movió a un mapa
+`slots` separado de `properties` para Set/Map/Weak*/Headers/Date/Intl
+(`structuredClone` clona slots; asignar `set["@@setValues"]` ya es
+propiedad de usuario independiente, verificado contra Node). Queda la
+fase estructural restante por builtin —tags `@@type`/`@@toStringTag`,
+maquinaria de stubs, `@@primitive` de wrappers, Promise/host— y la
+colisión string/`@@type`
+([`internal-slots.md`](../../objects/internal-slots.md)). El global
 `Iterator` como constructor abstracto quedó cerrado (fixture
 `iterator-constructor`): prototipo explícito con `@@toStringTag`,
 rechazo en `new`/llamada con los mensajes de Node, subclases
@@ -169,8 +174,9 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `tests/compat/error-cause.js` / `.lou` cubre `cause`, `Error.isError` y
   `AggregateError`.
 - ✅ `tests/compat/internal-slots.js` / `.lou` cubre slots `@@`-prefijados
-  de Set/Map/Date/Intl/Weak*/Headers, `Error.name` por prototipo y getters
-  de `Intl.Locale`.
+  de Set/Map/Date/Intl/Weak*/Headers, `Error.name` por prototipo, getters
+  de `Intl.Locale` y, desde B1, el mapa `slots` separado (sin colisión
+  string/slot, `structuredClone` con slots).
 - ✅ `tests/compat/iterator-constructor.js` / `.lou` cubre el global
   `Iterator` abstracto (prototipo, rechazos, subclases).
 - ✅ `tests/compat/intl-date-range.js` / `.lou` cubre rangos de fechas

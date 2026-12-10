@@ -38,7 +38,7 @@ fn getWeakMap(args: []Types.Value) ?*Ast.ObjectValue {
 }
 
 fn getEntries(obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
-    if (obj.properties.get("@@weakMapEntries")) |v| {
+    if (obj.slotGet("@@weakMapEntries")) |v| {
         if (v == .array) return v.array;
     }
     return null;
@@ -68,7 +68,7 @@ pub fn WeakMapConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
 
     obj.prototype = env.getBuiltinPrototype("WeakMap");
     obj.properties.put("@@type", .{ .string = "WeakMap" }) catch {};
-    obj.properties.put("@@weakMapEntries", .{ .array = entries }) catch {};
+    obj.slotSet("@@weakMapEntries", .{ .array = entries }) catch {};
 
     if (args.len >= 1 and args[0] == .array) {
         for (args[0].array.elements.items) |elem| {

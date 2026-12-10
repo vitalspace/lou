@@ -58,7 +58,7 @@ fn resolved(env: *Types.Environment, value: Types.Value) Types.BuiltinResult {
 
 fn headerPairs(value: Types.Value) ?*Ast.ArrayObject {
     if (!isTag(value, "Headers")) return null;
-    const entries = value.js_object.properties.get("@@headerEntries") orelse return null;
+    const entries = value.js_object.slotGet("@@headerEntries") orelse return null;
     return if (entries == .array) entries.array else null;
 }
 
@@ -151,7 +151,7 @@ pub fn HeadersConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
     const obj = newObject(env, "Headers") orelse return .{ .value = .{ .void = {} } };
     const pairs = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .js_object = obj } };
     env.arrays.append(env.allocator, pairs) catch {};
-    obj.properties.put("@@headerEntries", .{ .array = pairs }) catch {};
+    obj.slotSet("@@headerEntries", .{ .array = pairs }) catch {};
     if (args.len > 0) headersAddInit(env, pairs, args[0]);
     return .{ .value = .{ .js_object = obj } };
 }
