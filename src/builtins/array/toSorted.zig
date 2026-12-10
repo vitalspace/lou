@@ -4,6 +4,8 @@ const Ast = @import("../../ast.zig");
 const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
+const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const throwError = @import("../error.zig").throwError;
 const callbackThrow = @import("../callbacks.zig");
 
 /// JS ToIntegerOrInfinity truncated to i64 with saturation (NaN -> 0);
@@ -86,13 +88,7 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
         return .{ .value = .{ .array = new_array } };
     }
 
-    var compare_env: ?Environment = null;
-    if (compare_node != null) {
-        compare_env = Environment.initCallable(env.allocator, env, args[1]) catch {
-            return .{ .value = .{ .void = {} } };
-        };
-    }
-    defer if (compare_env) |*ce| ce.deinit();
+    const callback_fn: ?Types.Value = if (compare_node) |cn| (if (args[1] == .string) Types.Value{ .function = @ptrCast(cn) } else args[1]) else null;
 
     const items = new_array.elements.items;
 
@@ -104,34 +100,20 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
 
         while (j >= 0) {
             var cmp: i64 = 0;
-            if (compare_node) |cn| {
-                const params: []const []const u8 = switch (cn.*) {
-                    .FunctionDeclaration => |f| f.parameters,
-                    .ArrowFunction => |f| f.parameters,
-                    else => return .{ .value = .{ .void = {} } },
-                };
-                const body: *Ast.Node = switch (cn.*) {
-                    .FunctionDeclaration => |f| f.body,
-                    .ArrowFunction => |f| f.body,
-                    else => return .{ .value = .{ .void = {} } },
+            if (callback_fn) |cb| {
+                var cb_args = [_]Types.Value{ items[@as(usize, @intCast(j))], key };
+                const cmp_result = callFunctionValue(cb, &cb_args, env, .{ .void = {} }) catch {
+                    if (!env.throw_hit) {
+                        _ = throwError(env, "TypeError", .{ .string = "comparefn is not callable" });
+                    }
+                    return .{ .value = .{ .void = {} } };
                 };
 
-                if (compare_env) |*ce| {
-                    ce.return_hit = false;
-                    if (params.len > 0) ce.setVar(params[0], items[@as(usize, @intCast(j))]) catch {};
-                    if (params.len > 1) ce.setVar(params[1], key) catch {};
-
-                    const cmp_result = evaluate(body, ce) catch {
-                        return .{ .value = .{ .void = {} } };
-                    };
-                    if (callbackThrow.propagateThrow(ce, env)) return .{ .value = .{ .void = {} } };
-
-                    cmp = switch (cmp_result) {
-                        .integer => |iv| iv,
-                        .float => |fv| satI64(fv),
-                        else => 0,
-                    };
-                }
+                cmp = switch (cmp_result) {
+                    .integer => |iv| iv,
+                    .float => |fv| if (std.math.isNan(fv)) @as(i64, 0) else satI64(fv),
+                    else => 0,
+                };
             } else {
                 cmp = compareValues(items[@as(usize, @intCast(j))], key, env.allocator);
             }
@@ -149,7 +131,6 @@ pub fn ToSorted(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
     }
 
     env.arrays.append(env.allocator, new_array) catch {
-        new_array.deinit();
         return .{ .value = .{ .void = {} } };
     };
 
