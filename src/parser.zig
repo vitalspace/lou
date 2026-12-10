@@ -3622,7 +3622,7 @@ pub const Parser = struct {
                 if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
                 method_name = try std.fmt.allocPrint(this.allocator, "#{s}", .{this.current_token.literal});
                 this.nextToken();
-            } else if (this.current_token.type == .Identifier or this.current_token.type == .String) {
+            } else if (this.current_token.type == .Identifier or this.current_token.type == .String or isPropertyName(this.current_token.type)) {
                 method_name = this.current_token.literal;
                 this.nextToken();
             } else if (this.current_token.type == .Integer or this.current_token.type == .Float) {
