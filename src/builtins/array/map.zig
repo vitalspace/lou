@@ -6,6 +6,7 @@ const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const ocIndex = @import("../../evaluator.zig").ocIndex;
 const throwError = @import("../error.zig").throwError;
 
 fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
@@ -15,6 +16,16 @@ fn getFuncNode(arg: Types.Value, env: *Types.Environment) ?*Ast.Node {
         .closure => |cl| @as(*Ast.Node, @ptrCast(@alignCast(cl.func_node))),
         else => null,
     };
+}
+
+/// Resolve a callback argument (string name -> function value, else as-is)
+/// for the IsCallable gate that runs before getFuncNode resolution.
+fn resolveNodesCb(arg: Types.Value, env: *Types.Environment) Types.Value {
+    if (arg == .string) {
+        if (getFuncNode(arg, env)) |node| return .{ .function = @ptrCast(node) };
+        return arg;
+    }
+    return arg;
 }
 
 pub fn Map(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -34,6 +45,7 @@ pub fn Map(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         return .{ .value = .{ .array = result } };
     }
 
+    if (args[1] != .string and !callbackThrow.requireCallable(env, resolveNodesCb(args[1], env))) return .{ .value = .{ .void = {} } };
     const func_node = getFuncNode(args[1], env) orelse {
         return .{ .value = .{ .void = {} } };
     };
@@ -54,7 +66,15 @@ pub fn Map(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
     const this_arg: Types.Value = if (args.len >= 3) args[2] else .{ .void = {} };
 
-    for (source.elements.items, 0..) |element, i| {
+    const captured_len = source.elements.items.len;
+    var idx_counter: usize = 0;
+    while (idx_counter < captured_len) : (idx_counter += 1) {
+        const i = idx_counter;
+        if (!callbackThrow.hasIndexPresent(args[0], i)) {
+            result.elements.appendAssumeCapacity(.{ .hole = {} });
+            continue;
+        }
+        const element = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
         if (element == .hole) {
             result.elements.appendAssumeCapacity(.{ .hole = {} });
             continue;

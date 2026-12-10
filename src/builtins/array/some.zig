@@ -5,6 +5,7 @@ const callbackThrow = @import("../callbacks.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const evaluate = @import("../../evaluator.zig").evaluate;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const ocIndex = @import("../../evaluator.zig").ocIndex;
 const throwError = @import("../error.zig").throwError;
 const arrayLike = @import("array_like.zig");
 
@@ -26,6 +27,16 @@ fn truthy(v: Types.Value) bool {
         .void, .null => false,
         else => true,
     };
+}
+
+/// Resolve a callback argument (string name -> function value, else as-is)
+/// for the IsCallable gate that runs before getFuncNode resolution.
+fn resolveNodesCb(arg: Types.Value, env: *Types.Environment) Types.Value {
+    if (arg == .string) {
+        if (getFuncNode(arg, env)) |node| return .{ .function = @ptrCast(node) };
+        return arg;
+    }
+    return arg;
 }
 
 pub fn Some(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -56,6 +67,7 @@ pub fn Some(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
     if (source.elements.items.len == 0) return .{ .value = .{ .boolean = false } };
 
+    if (args[1] != .string and !callbackThrow.requireCallable(env, resolveNodesCb(args[1], env))) return .{ .value = .{ .void = {} } };
     const func_node = getFuncNode(args[1], env) orelse {
         return .{ .value = .{ .void = {} } };
     };
@@ -65,7 +77,12 @@ pub fn Some(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 
     const this_arg: Types.Value = if (args.len >= 3) args[2] else .{ .void = {} };
 
-    for (source.elements.items, 0..) |element, i| {
+    const captured_len = source.elements.items.len;
+    var idx_counter: usize = 0;
+    while (idx_counter < captured_len) : (idx_counter += 1) {
+        const i = idx_counter;
+        const element = ocIndex(args[0], .{ .integer = @intCast(i) }, env) catch return .{ .value = .{ .void = {} } };
+        if (!callbackThrow.hasIndexPresent(args[0], i)) continue;
         if (element == .hole) continue;
         var cb_args = [_]Types.Value{ element, .{ .integer = @intCast(i) }, args[0] };
         const result = callFunctionValue(callback_fn, &cb_args, env, this_arg) catch {

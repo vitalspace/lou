@@ -352,6 +352,34 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
         }
         return .{ .value = .{ .void = {} } };
     }
+    if (args[0] == .array) {
+        const arr = args[0].array;
+        if (std.mem.eql(u8, key, "length")) {
+            const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+            desc.properties.put("value", .{ .integer = @intCast(arr.elements.items.len) }) catch {};
+            desc.properties.put("writable", .{ .boolean = true }) catch {};
+            desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+            desc.properties.put("configurable", .{ .boolean = false }) catch {};
+            return .{ .value = .{ .js_object = desc } };
+        }
+        if (arr.extras) |extras| {
+            if (extras.properties.get(key)) |value| {
+                const desc = descriptorFor(env, extras, key, value) orelse return .{ .value = .{ .void = {} } };
+                return .{ .value = .{ .js_object = desc } };
+            }
+        }
+        if (std.fmt.parseInt(usize, key, 10) catch null) |index| {
+            if (index < arr.elements.items.len and arr.elements.items[index] != .hole) {
+                const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+                desc.properties.put("value", arr.elements.items[index]) catch {};
+                desc.properties.put("writable", .{ .boolean = true }) catch {};
+                desc.properties.put("enumerable", .{ .boolean = true }) catch {};
+                desc.properties.put("configurable", .{ .boolean = true }) catch {};
+                return .{ .value = .{ .js_object = desc } };
+            }
+        }
+        return .{ .value = .{ .void = {} } };
+    }
     if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
     if (args[0].js_object.properties.get("@@type")) |tag| {
         if (tag == .string and std.mem.eql(u8, tag.string, "TypedArray")) {
@@ -438,6 +466,20 @@ pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.Builti
             const extras = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
             // Owned by the array (freed in ArrayObject.deinit), not the env.
             arr.extras = extras;
+        }
+        // Grow the dense length with holes so the defined index is inside
+        // the array's length (spec Array length semantics).
+        if (std.fmt.parseInt(usize, key, 10) catch null) |idx| {
+            const is_index = blk: {
+                var canonical_buf: [32]u8 = undefined;
+                const canon = std.fmt.bufPrint(&canonical_buf, "{d}", .{idx}) catch break :blk false;
+                break :blk std.mem.eql(u8, canon, key) and idx < 4294967295;
+            };
+            if (is_index) {
+                while (arr.elements.items.len <= idx) {
+                    arr.elements.append(env.allocator, .{ .hole = {} }) catch break;
+                }
+            }
         }
         // Materialize the shadowing element so its current value is the
         // defineProperty baseline for `value` descriptors.

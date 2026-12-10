@@ -3009,6 +3009,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     .array => |arr| blk: {
                         if (std.mem.eql(u8, key, "length")) break :blk .{ .boolean = true };
+                        if (arr.extras) |extras| {
+                            if (extras.properties.contains(key)) break :blk .{ .boolean = true };
+                        }
                         const index = arrayKeyIndex(key) orelse break :blk ast.Value{ .boolean = false };
                         if (index >= arr.elements.items.len) break :blk .{ .boolean = false };
                         break :blk .{ .boolean = arr.elements.items[index] != .hole };
@@ -9083,6 +9086,9 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
         }
         if (this_val == .array) {
             if (std.mem.eql(u8, key, "length")) return .{ .boolean = true };
+            if (this_val.array.extras) |extras| {
+                if (extras.properties.contains(key)) return .{ .boolean = true };
+            }
             if (std.fmt.parseInt(usize, key, 10) catch null) |index| {
                 if (index < this_val.array.elements.items.len) {
                     return .{ .boolean = this_val.array.elements.items[index] != .hole };
@@ -9425,6 +9431,7 @@ pub fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerr
                 if (v == .hole) return .{ .void = {} };
                 return v;
             }
+            return .{ .void = {} };
         }
         if (index_val == .string) {
             if (value.array.extras) |extras| {

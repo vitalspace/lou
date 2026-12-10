@@ -36,6 +36,16 @@ fn hasIndexPresent(env: *Types.Environment, arr: Types.Value, i: usize) bool {
     return false;
 }
 
+/// Resolve a callback argument (string name -> function value, else as-is)
+/// for the IsCallable gate that runs before getFuncNode resolution.
+fn resolveNodesCb(arg: Types.Value, env: *Types.Environment) Types.Value {
+    if (arg == .string) {
+        if (getFuncNode(arg, env)) |node| return .{ .function = @ptrCast(node) };
+        return arg;
+    }
+    return arg;
+}
+
 pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2) return .{ .value = .{ .void = {} } };
     if (args[0] != .array) return .{ .value = .{ .void = {} } };
@@ -50,6 +60,7 @@ pub fn ReduceRight(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
         return .{ .value = .{ .void = {} } };
     }
 
+    if (args[1] != .string and !callbackThrow.requireCallable(env, resolveNodesCb(args[1], env))) return .{ .value = .{ .void = {} } };
     const func_node = getFuncNode(args[1], env) orelse {
         return .{ .value = .{ .void = {} } };
     };
