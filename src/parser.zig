@@ -1332,6 +1332,15 @@ pub const Parser = struct {
         this.last_primary_parenthesized = false;
         var base: *ast.Node = undefined;
         switch (this.current_token.type) {
+            .Hash => {
+                this.nextToken(); // consume '#'
+                if (this.current_token.type != .Identifier) return error.ExpectedIdentifier;
+                const pname = try std.fmt.allocPrint(this.allocator, "#{s}", .{this.current_token.literal});
+                this.nextToken(); // consume name
+                const node = try this.allocator.create(ast.Node);
+                node.* = .{ .PrivateNameRef = .{ .name = pname } };
+                base = node;
+            },
             .Integer => base = try this.parseIntegerLiteral(),
             .Float => base = try this.parseFloatLiteral(),
             .BigInt => base = try this.parseBigIntLiteral(),

@@ -2848,6 +2848,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
             }
 
+            if (b.operator == .In and b.left.* == .PrivateNameRef) {
+                const pname = b.left.PrivateNameRef.name;
+                const r = try evaluate(b.right, env);
+                if (r != .js_object) {
+                    _ = throwError(env, "TypeError", .{ .string = "Cannot use 'in' operator to search for private field on non-object" });
+                    return error.Thrown;
+                }
+                return .{ .boolean = brandHas(env, r.js_object, pname) };
+            }
             var left = try evaluate(b.left, env);
             var right = try evaluate(b.right, env);
 
@@ -2965,7 +2974,8 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         var cur: ?*ast.ObjectValue = obj;
                         while (cur) |o| {
                             if (o.properties.contains(key)) break :blk .{ .boolean = true };
-                            if (isPrivateName(key) and o.private_brands.contains(key)) break :blk .{ .boolean = true };
+                            // String "#x" in obj is a plain property check,
+                            // never a PrivateIn brand test.
                             cur = o.prototype;
                         }
                         break :blk .{ .boolean = false };
@@ -5254,6 +5264,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
         },
         .NewTargetExpression => return env.get("@@new_target") orelse ast.Value{ .void = {} },
+        .PrivateNameRef => {
+            _ = throwError(env, "SyntaxError", .{ .string = "Private name is only valid as the left operand of 'in'" });
+            return error.Thrown;
+        },
         .NewExpression => |ne| {
             env.setTraceLine(@intCast(ne.line));
             if (ne.callee.* == .MemberAccess) {
@@ -6370,6 +6384,17 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             }
                             break :blk null;
                         };
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "toString")) {
+                            if (findPropertyInChain(value.js_object, m.method) == null and brand_method_val == null) {
+                                var op_args = if (expanded_method_args) |ema| blk: {
+                                    var list = try std.ArrayList(ast.Value).initCapacity(env.allocator, ema.items.len);
+                                    try list.appendSlice(env.allocator, ema.items);
+                                    break :blk list;
+                                } else try evaluateArgs(m.arguments, env);
+                                defer op_args.deinit(env.allocator);
+                                return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
+                            }
+                        }
                         if (findPropertyInChain(value.js_object, m.method) orelse brand_method_val) |method_val| {
                             var actual_method = method_val;
                             if (accessorPart(method_val, "get")) |getter| {

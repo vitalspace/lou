@@ -68,6 +68,7 @@ pub const NodeType = enum {
     FunctionCall,
     ArrowFunction,
     MemberAccess, // Nuevo: Para console.log (sin llamada)
+    PrivateNameRef,
     MethodCall, // Nuevo: Para console.log() (con llamada)
     OptionalChain, // a?.b, a?.[x], a?.(...), a?.b.c
     ImportStatement,
@@ -302,6 +303,9 @@ pub const Node = union(NodeType) {
     MemberAccess: struct {
         object: *Node, // Nodo del objeto (ej: Identifier "console")
         property: []const u8, // Nombre de la propiedad (ej: "log")
+    },
+    PrivateNameRef: struct {
+        name: []const u8,
     },
     MethodCall: struct {
         object: *Node, // Nodo del objeto
@@ -801,6 +805,7 @@ pub fn printAst(node: *Node, depth: usize, writer: anytype) !void {
             try writer.print("Body:\n", .{});
             try printAst(f.body, depth + 2, writer);
         },
+        .PrivateNameRef => |pn| try writer.print("PrivateNameRef: {s}\n", .{pn.name}),
         .MemberAccess => |m| {
             try writer.print("MemberAccess:\n", .{});
             try printIdent(writer, depth + 1);
@@ -1120,6 +1125,7 @@ pub fn containsClosure(node: *const Node) bool {
         .FunctionCall => |f| nodesContainClosure(f.arguments),
         .MethodCall => |m| containsClosure(m.object) or nodesContainClosure(m.arguments),
         .MemberAccess => |m| containsClosure(m.object),
+        .PrivateNameRef => false,
         .ExportStatement => |e| containsClosure(e.declaration),
         .YieldExpression => |y| if (y.value) |v| containsClosure(v) else false,
         .AwaitExpression => |a| containsClosure(a.value),
@@ -1290,6 +1296,7 @@ pub fn freeAst(allocator: std.mem.Allocator, node: *Node) void {
         .MemberAccess => |m| {
             freeAst(allocator, m.object);
         },
+        .PrivateNameRef => {},
         .MethodCall => |m| {
             freeAst(allocator, m.object);
             for (m.arguments) |arg| {
