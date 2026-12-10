@@ -1582,11 +1582,11 @@ pub const VM = struct {
         const stub = try ast.ObjectValue.init(self.env.allocator);
         errdefer stub.deinit();
         try self.env.objects.append(self.env.allocator, stub);
-        try stub.properties.put("@@native", .{ .string = "BuiltinMethod" });
-        try stub.properties.put("@@callable", .{ .boolean = true });
-        try stub.properties.put("@@builtin", .{ .string = builtin_name });
-        try stub.properties.put("@@method", .{ .string = method_name });
-        try stub.properties.put("@@static", .{ .boolean = true });
+        try stub.slotSet("@@native", .{ .string = "BuiltinMethod" });
+        try stub.slotSet("@@callable", .{ .boolean = true });
+        try stub.slotSet("@@builtin", .{ .string = builtin_name });
+        try stub.slotSet("@@method", .{ .string = method_name });
+        try stub.slotSet("@@static", .{ .boolean = true });
         // Function-object metadata: `name` always, `length` when the
         // registration declares it.
         try stub.properties.put("name", .{ .string = method_name });
@@ -1703,7 +1703,7 @@ pub const VM = struct {
     /// the object nor any prototype in its chain defines it.
     fn accessorPart(_: *VM, val: Value, part: []const u8) ?Value {
         if (val != .js_object) return null;
-        const tag = val.js_object.properties.get("@@native") orelse return null;
+        const tag = val.js_object.slotGet("@@native") orelse return null;
         if (tag != .string or !std.mem.eql(u8, tag.string, "Accessor")) return null;
         return val.js_object.properties.get(part);
     }
@@ -1713,7 +1713,7 @@ pub const VM = struct {
         while (cur) |o| {
             if (o.properties.get(key)) |v| {
                 if (v != .js_object) return null;
-                const tag = v.js_object.properties.get("@@native") orelse return null;
+                const tag = v.js_object.slotGet("@@native") orelse return null;
                 if (tag != .string or !std.mem.eql(u8, tag.string, "Accessor")) return null;
                 return v;
             }
@@ -1751,9 +1751,9 @@ pub const VM = struct {
             return error.Thrown;
         }
         if (std.mem.eql(u8, p, "name")) {
-            if (obj.js_object.properties.get("@@native")) |native| {
+            if (obj.js_object.slotGet("@@native")) |native| {
                 if (native == .string and std.mem.eql(u8, native.string, "BuiltinFunction")) {
-                    if (obj.js_object.properties.get("@@builtin")) |b| {
+                    if (obj.js_object.slotGet("@@builtin")) |b| {
                         if (b == .string) {
                             self.push(.{ .string = b.string });
                             return;
@@ -1920,12 +1920,12 @@ pub const VM = struct {
                         return .{ .string = text };
                     }
                 }
-                if (this_val.js_object.properties.get("@@type")) |tag| {
+                if (this_val.js_object.slotGet("@@type")) |tag| {
                     if (tag == .string) {
                         if (std.mem.eql(u8, tag.string, "TypedArray")) {
                             var cur: ?*ast.ObjectValue = this_val.js_object.prototype;
                             while (cur) |o| {
-                                if (o.properties.get("@@proto_name")) |pn| {
+                                if (o.slotGet("@@proto_name")) |pn| {
                                     if (pn == .string) {
                                         const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{pn.string});
                                         env.owned_strings.append(env.allocator, text) catch {};
@@ -1985,7 +1985,7 @@ pub const VM = struct {
             };
             if (this_val == .js_object) {
                 if (!this_val.js_object.properties.contains(pi_key)) return .{ .boolean = false };
-                if (this_val.js_object.properties.get("@@class") != null and
+                if (this_val.js_object.slotGet("@@class") != null and
                     (std.mem.eql(u8, pi_key, "name") or std.mem.eql(u8, pi_key, "length")))
                 {
                     return .{ .boolean = false };
@@ -2666,7 +2666,7 @@ pub const VM = struct {
                     } else if (typedArrayMod.isTypedArray(arr)) {
                         self.push(typedArrayMod.getIndex(arr, idx, self.env));
                     } else if (arr == .js_object) {
-                        if (arr.js_object.properties.get("@@type")) |tag| {
+                        if (arr.js_object.slotGet("@@type")) |tag| {
                             if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
                                 const n: ?usize = switch (idx) {
                                     .integer => |i| if (i >= 0) @intCast(i) else null,
@@ -2674,7 +2674,7 @@ pub const VM = struct {
                                     .string => |s| std.fmt.parseInt(usize, s, 10) catch null,
                                     else => null,
                                 };
-                                const bytes = arr.js_object.properties.get("@@bytes") orelse Value{ .void = {} };
+                                const bytes = arr.js_object.slotGet("@@bytes") orelse Value{ .void = {} };
                                 if (n != null and bytes == .array and n.? < bytes.array.elements.items.len) {
                                     self.push(bytes.array.elements.items[n.?]);
                                 } else {
@@ -3179,7 +3179,7 @@ pub const VM = struct {
                             if (try self.deliverBuiltinThrow()) continue;
                             self.push(r);
                         } else if (val == .js_object and blk: {
-                            const native = val.js_object.properties.get("@@native") orelse break :blk false;
+                            const native = val.js_object.slotGet("@@native") orelse break :blk false;
                             break :blk native == .string and std.mem.eql(u8, native.string, "BuiltinFunction");
                         }) {
                             const r = callFunctionValue(val, args.items, self.env, null) catch {
@@ -3330,7 +3330,7 @@ pub const VM = struct {
                         } else if (obj == .js_object) {
                             if (objectPrototypeMod.isBuiltinMethod(obj)) |stub| {
                                 if (std.mem.eql(u8, m, "toString")) {
-                                    const method_val: Value = stub.properties.get("@@method") orelse Value{ .void = {} };
+                                    const method_val: Value = stub.slotGet("@@method") orelse Value{ .void = {} };
                                     const method_name: []const u8 = switch (method_val) {
                                         .string => |s| s,
                                         else => "",
@@ -3940,7 +3940,7 @@ pub const VM = struct {
                             // For strings, create a simple index-based iterator using a js_object with state
                             const obj = ast.ObjectValue.init(self.env.allocator) catch unreachable;
                             self.env.objects.append(self.env.allocator, obj) catch {};
-                            obj.properties.put("@@type", .{ .string = "StringIterator" }) catch {};
+                            obj.slotSet("@@type", .{ .string = "StringIterator" }) catch {};
                             obj.properties.put("str", val) catch {};
                             obj.properties.put("index", .{ .integer = 0 }) catch {};
                             obj.properties.put("length", .{ .integer = @intCast(s.len) }) catch {};
@@ -4003,7 +4003,7 @@ pub const VM = struct {
                         },
                         .js_object => |obj| {
                             // StringIterator: custom iterator for strings
-                            const type_tag = obj.properties.get("@@type");
+                            const type_tag = obj.slotGet("@@type");
                             if (obj.properties.get("next")) |next_fn| {
                                 const res = callFunctionValue(next_fn, &[_]Value{}, self.env, .{ .js_object = obj }) catch Value{ .void = {} };
                                 if (res == .js_object) {
@@ -4144,7 +4144,7 @@ pub const VM = struct {
                     // Create ForInIterator js_object with keys + index
                     const for_in_obj = ast.ObjectValue.init(self.env.allocator) catch unreachable;
                     self.env.objects.append(self.env.allocator, for_in_obj) catch {};
-                    for_in_obj.properties.put("@@type", .{ .string = "ForInIterator" }) catch {};
+                    for_in_obj.slotSet("@@type", .{ .string = "ForInIterator" }) catch {};
                     for_in_obj.properties.put("keys", .{ .array = keys_arr }) catch {};
                     for_in_obj.properties.put("index", .{ .integer = 0 }) catch {};
                     self.push(.{ .js_object = for_in_obj });

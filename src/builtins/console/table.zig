@@ -24,7 +24,7 @@ fn isInternalKey(key: []const u8) bool {
 
 fn isPlainObject(v: Types.Value) bool {
     return switch (v) {
-        .js_object => |o| o.properties.get("@@type") == null,
+        .js_object => |o| o.slotGet("@@type") == null,
         else => false,
     };
 }
@@ -42,7 +42,7 @@ fn classify(data: Types.Value) ?DataKind {
             return null;
         },
         .js_object => |o| {
-            if (o.properties.get("@@type") != null) return null;
+            if (o.slotGet("@@type") != null) return null;
             var objects: usize = 0;
             var primitives: usize = 0;
             var it = o.properties.iterator();

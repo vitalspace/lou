@@ -77,3 +77,28 @@ console.log("reflect ownKeys nf: " + JSON.stringify(Reflect.ownKeys(new Intl.Num
 console.log("clone set: " + [...structuredClone(new Set([1, 2]))].join(","));
 console.log("clone date: " + structuredClone(new Date(123)).getTime());
 console.log("clone map: " + [...structuredClone(new Map([["a", 1]]))].map(e => e.join("=")).join(","));
+
+// B2 (tags/maquinaria/datos): @@type, subtipos, @@primitive de wrappers,
+// estado de Promise y datos de typed arrays viven en slots, no en
+// properties; las claves-símbolo well-known (@@iterator, @@toStringTag,
+// @@species) siguen siendo propiedades-símbolo reales.
+console.log("type tags: " + new Set()["@@type"] + "/" + new Map()["@@type"] + "/" + new Date()["@@type"] + "/" + new Error()["@@type"] + "/" + new TypeError()["@@subtype"] + "/" + Promise.resolve()["@@type"] + "/" + Promise.resolve()["@@promise_state"]);
+console.log("ta tags: " + new Uint8Array()["@@type"] + "/" + new ArrayBuffer(8)["@@type"] + "/" + new DataView(new ArrayBuffer(8))["@@type"]);
+console.log("primitive wrappers: " + new String("x")["@@primitive"] + "/" + new Number(1)["@@primitive"] + "/" + new Boolean(true)["@@primitive"] + "/" + Object(1n)["@@primitive"]);
+console.log("nf type: " + new Intl.NumberFormat("en")["@@type"]);
+console.log("iter type: " + [1].values()["@@type"]);
+const typeSet = new Set([1]);
+typeSet["@@type"] = 9;
+console.log("set user @@type: " + typeSet["@@type"] + "/" + typeSet.has(1) + "/" + (typeSet instanceof Set));
+console.log("tag sym still: " + new Intl.NumberFormat("en")[Symbol.toStringTag] + "/" + typeof Array.prototype[Symbol.iterator]);
+console.log("species still: " + (() => { class X extends Array {} return X[Symbol.species] === X; })());
+const cloneU8 = structuredClone(new Uint8Array([1, 2]));
+console.log("clone typed: " + cloneU8[0] + "/" + cloneU8.length);
+const cloneErr = structuredClone(new TypeError("x"));
+console.log("clone error: " + cloneErr.name + "/" + cloneErr.message);
+console.log("ownKeys error: " + JSON.stringify(Object.getOwnPropertyNames(new TypeError("x")).sort()));
+console.log("promise then: " + typeof Promise.resolve(1).then);
+const primWrapper = new Number(5);
+primWrapper["@@primitive"] = 9;
+console.log("wrapper user @@primitive: " + primWrapper["@@primitive"] + "/" + primWrapper.valueOf());
+console.log("getter tag: " + Object.prototype.toString.call(new Intl.NumberFormat("en")));

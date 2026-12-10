@@ -61,7 +61,7 @@ fn makeObject(env: *Environment, tag: []const u8) !*Ast.ObjectValue {
     errdefer obj.deinit();
     obj.prototype = env.getBuiltinPrototype(tag);
     try env.objects.append(env.allocator, obj);
-    try obj.properties.put("@@type", .{ .string = tag });
+    try obj.slotSet("@@type", .{ .string = tag });
     return obj;
 }
 
@@ -97,12 +97,12 @@ fn argInt(args: []const Value, index: usize, default: i64) i64 {
 }
 
 fn propInt(obj: *const Ast.ObjectValue, name: []const u8, default: i64) i64 {
-    const value = obj.properties.get(name) orelse return default;
+    const value = obj.slotGet(name) orelse obj.properties.get(name) orelse return default;
     return asInt(value, default);
 }
 
 fn propString(obj: *const Ast.ObjectValue, name: []const u8, default: []const u8) []const u8 {
-    const value = obj.properties.get(name) orelse return default;
+    const value = obj.slotGet(name) orelse obj.properties.get(name) orelse return default;
     return switch (value) {
         .string => |s| s,
         else => default,

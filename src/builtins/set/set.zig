@@ -8,7 +8,7 @@ fn getSet(args: []Types.Value) ?Types.Value {
     if (args.len == 0) return null;
     const obj = args[0];
     if (obj != .js_object) return null;
-    const t = obj.js_object.properties.get("@@type") orelse return null;
+    const t = obj.js_object.slotGet("@@type") orelse return null;
     if (t != .string or !std.mem.eql(u8, t.string, "Set")) return null;
     return obj;
 }
@@ -44,7 +44,7 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
     };
 
     obj.prototype = env.getBuiltinPrototype("Set");
-    obj.properties.put("@@type", .{ .string = "Set" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Set" }) catch {};
     obj.slotSet("@@setValues", .{ .array = values_arr }) catch {};
     obj.hideInternalKeys();
 
@@ -64,7 +64,7 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
                 }
             }
         } else if (source == .js_object) {
-            const source_type = source.js_object.properties.get("@@type");
+            const source_type = source.js_object.slotGet("@@type");
             if (source_type != null and source_type.? == .string and std.mem.eql(u8, source_type.?.string, "Set")) {
                 if (source.js_object.slotGet("@@setValues")) |vals| {
                     if (vals == .array) {
@@ -359,8 +359,8 @@ test "Set constructor creates empty set" {
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
     const obj = result.value.js_object;
-    try testing.expect(obj.properties.get("@@type") != null);
-    try testing.expectEqualSlices(u8, "Set", obj.properties.get("@@type").?.string);
+    try testing.expect(obj.slotGet("@@type") != null);
+    try testing.expectEqualSlices(u8, "Set", obj.slotGet("@@type").?.string);
 }
 
 test "Set add and has" {

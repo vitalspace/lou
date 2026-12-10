@@ -16,7 +16,7 @@ pub fn FinalizationRegistryConstructor(args: []Types.Value, env: *Types.Environm
     };
 
     obj.prototype = env.getBuiltinPrototype("FinalizationRegistry");
-    obj.properties.put("@@type", .{ .string = "FinalizationRegistry" }) catch {};
+    obj.slotSet("@@type", .{ .string = "FinalizationRegistry" }) catch {};
 
     // Store the callback (first argument) if provided
     if (args.len > 0 and (args[0] == .function or args[0] == .closure)) {
@@ -37,7 +37,7 @@ pub fn Register(args: []Types.Value, env: *Types.Environment) Types.BuiltinResul
     const this_obj = this_val.js_object;
 
     // Verify @@type
-    const type_tag = this_obj.properties.get("@@type");
+    const type_tag = this_obj.slotGet("@@type");
     if (type_tag == null or type_tag.? != .string or !std.mem.eql(u8, type_tag.?.string, "FinalizationRegistry")) {
         return .{ .value = .{ .void = {} } };
     }
@@ -100,7 +100,7 @@ pub fn Unregister(args: []Types.Value, _env: *Types.Environment) Types.BuiltinRe
     const this_obj = this_val.js_object;
 
     // Verify @@type
-    const type_tag = this_obj.properties.get("@@type");
+    const type_tag = this_obj.slotGet("@@type");
     if (type_tag == null or type_tag.? != .string or !std.mem.eql(u8, type_tag.?.string, "FinalizationRegistry")) {
         return .{ .value = .{ .boolean = false } };
     }

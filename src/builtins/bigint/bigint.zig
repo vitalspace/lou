@@ -7,9 +7,9 @@ fn unwrapBigInt(v: Types.Value) ?*Ast.BigIntValue {
     return switch (v) {
         .big_int => |b| b,
         .js_object => |obj| blk: {
-            const tag = obj.properties.get("@@type") orelse break :blk null;
+            const tag = obj.slotGet("@@type") orelse break :blk null;
             if (tag != .string or !std.mem.eql(u8, tag.string, "BigInt")) break :blk null;
-            const prim = obj.properties.get("@@primitive") orelse break :blk null;
+            const prim = obj.slotGet("@@primitive") orelse break :blk null;
             break :blk if (prim == .big_int) prim.big_int else null;
         },
         else => null,
@@ -514,8 +514,8 @@ test "BigInt.prototype.valueOf unwraps a BigInt object" {
     try env.bigints.append(allocator, big);
     const wrapper = try Ast.ObjectValue.init(allocator);
     try env.objects.append(allocator, wrapper);
-    try wrapper.properties.put("@@type", .{ .string = "BigInt" });
-    try wrapper.properties.put("@@primitive", .{ .big_int = big });
+    try wrapper.slotSet("@@type", .{ .string = "BigInt" });
+    try wrapper.slotSet("@@primitive", .{ .big_int = big });
 
     var args = [_]Types.Value{.{ .js_object = wrapper }};
     const value = BigIntValueOf(&args, &env);

@@ -121,7 +121,7 @@ fn tryDisposeValue(env: *Types.Environment, val: Types.Value) void {
 pub fn disposeValue(env: *Types.Environment, val: Types.Value) void {
     if (val != .js_object) return;
     const obj = val.js_object;
-    const tag = obj.properties.get("@@type");
+    const tag = obj.slotGet("@@type");
     if (tag != null and tag.? == .string and std.mem.eql(u8, tag.?.string, "DisposableStack")) {
         executeDispose(obj, env);
         return;

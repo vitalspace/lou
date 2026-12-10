@@ -7,7 +7,7 @@ fn getMap(args: []Types.Value) ?Types.Value {
     if (args.len == 0) return null;
     const obj = args[0];
     if (obj != .js_object) return null;
-    const t = obj.js_object.properties.get("@@type") orelse return null;
+    const t = obj.js_object.slotGet("@@type") orelse return null;
     if (t != .string or !std.mem.eql(u8, t.string, "Map")) return null;
     return obj;
 }
@@ -76,7 +76,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
     };
 
     obj.prototype = env.getBuiltinPrototype("Map");
-    obj.properties.put("@@type", .{ .string = "Map" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Map" }) catch {};
     obj.slotSet("@@mapEntries", .{ .array = entries_arr }) catch {};
     obj.hideInternalKeys();
 
@@ -395,7 +395,7 @@ pub fn MapGroupBy(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
         return .{ .value = .{ .void = {} } };
     };
     result_obj.prototype = env.getBuiltinPrototype("Map");
-    result_obj.properties.put("@@type", Ast.Value{ .string = "Map" }) catch {};
+    result_obj.slotSet("@@type", Ast.Value{ .string = "Map" }) catch {};
     result_obj.slotSet("@@mapEntries", Ast.Value{ .array = entries }) catch {};
     result_obj.hideInternalKeys();
 
@@ -544,8 +544,8 @@ test "Map constructor creates empty map" {
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
     const obj = result.value.js_object;
-    try testing.expect(obj.properties.get("@@type") != null);
-    try testing.expectEqualSlices(u8, "Map", obj.properties.get("@@type").?.string);
+    try testing.expect(obj.slotGet("@@type") != null);
+    try testing.expectEqualSlices(u8, "Map", obj.slotGet("@@type").?.string);
 }
 
 test "Map set and get" {

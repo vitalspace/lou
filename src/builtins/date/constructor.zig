@@ -23,7 +23,7 @@ pub fn DateConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         return .{ .value = .{ .void = {} } };
     };
     obj.prototype = env.getBuiltinPrototype("Date");
-    obj.properties.put("@@type", .{ .string = "Date" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Date" }) catch {};
 
     // Empty arg list — current time.
     if (args.len == 0) {
@@ -121,7 +121,7 @@ test "DateConstructor - no args returns current time" {
 
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
-    const tag = result.value.js_object.properties.get("@@type");
+    const tag = result.value.js_object.slotGet("@@type");
     try testing.expect(tag != null);
     try testing.expectEqualStrings("Date", tag.?.string);
     const ts_val = result.value.js_object.slotGet("@@timestampMs");

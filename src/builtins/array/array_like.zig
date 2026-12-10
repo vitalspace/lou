@@ -44,7 +44,7 @@ fn dataProperty(obj: *const Ast.ObjectValue, key: []const u8) ?Types.Value {
     while (cur) |o| {
         if (o.properties.get(key)) |v| {
             if (v == .js_object) {
-                if (v.js_object.properties.get("@@native")) |native| {
+                if (v.js_object.slotGet("@@native")) |native| {
                     if (native == .string and std.mem.eql(u8, native.string, "Accessor")) return null;
                 }
             }
@@ -86,9 +86,9 @@ pub fn toArray(env: *Types.Environment, value: Types.Value) ?*Ast.ArrayObject {
             return arr;
         },
         .js_object => |obj| {
-            if (obj.properties.get("@@type")) |tag| {
+            if (obj.slotGet("@@type")) |tag| {
                 if (tag == .string and std.mem.eql(u8, tag.string, "String")) {
-                    if (obj.properties.get("@@primitive")) |prim| {
+                    if (obj.slotGet("@@primitive")) |prim| {
                         if (prim == .string) return toArray(env, prim);
                     }
                 }
@@ -135,9 +135,9 @@ pub fn toArray(env: *Types.Environment, value: Types.Value) ?*Ast.ArrayObject {
 pub fn getAtPresent(env: *Types.Environment, source: Types.Value, index: usize) Types.Value {
     return switch (source) {
         .js_object => |obj| blk: {
-            if (obj.properties.get("@@type")) |tag| {
+            if (obj.slotGet("@@type")) |tag| {
                 if (tag == .string and std.mem.eql(u8, tag.string, "String")) {
-                    if (obj.properties.get("@@primitive")) |prim| {
+                    if (obj.slotGet("@@primitive")) |prim| {
                         if (prim == .string) break :blk getAtPresent(env, prim, index);
                     }
                 }

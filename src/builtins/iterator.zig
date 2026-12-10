@@ -36,11 +36,11 @@ fn truthy(value: Types.Value) bool {
 }
 
 fn prop(obj: *Ast.ObjectValue, key: []const u8) ?Types.Value {
-    return obj.properties.get(key);
+    return obj.slotGet(key) orelse obj.properties.get(key);
 }
 
 fn setProp(obj: *Ast.ObjectValue, key: []const u8, value: Types.Value) void {
-    obj.properties.put(key, value) catch {};
+    obj.slotSet(key, value) catch {};
 }
 
 fn intProp(obj: *Ast.ObjectValue, key: []const u8) i64 {
@@ -95,13 +95,13 @@ fn createWrapper(
     const obj = try Ast.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
     try env.objects.append(env.allocator, obj);
-    try obj.properties.put("@@type", .{ .string = "Iterator" });
-    try obj.properties.put(HELPER_KEY, .{ .string = helper });
-    try obj.properties.put(SOURCE_KEY, source);
-    if (fn_value) |f| try obj.properties.put(FN_KEY, f);
-    try obj.properties.put(COUNT_KEY, .{ .integer = count });
-    try obj.properties.put(INDEX_KEY, .{ .integer = 0 });
-    try obj.properties.put(INNER_KEY, .{ .void = {} });
+    try obj.slotSet("@@type", .{ .string = "Iterator" });
+    try obj.slotSet(HELPER_KEY, .{ .string = helper });
+    try obj.slotSet(SOURCE_KEY, source);
+    if (fn_value) |f| try obj.slotSet(FN_KEY, f);
+    try obj.slotSet(COUNT_KEY, .{ .integer = count });
+    try obj.slotSet(INDEX_KEY, .{ .integer = 0 });
+    try obj.slotSet(INNER_KEY, .{ .void = {} });
     var lengths: [HELPER_METHODS.len]?u8 = undefined;
     @memset(&lengths, null);
     for (HELPER_METHODS, 0..) |m_name, i| {

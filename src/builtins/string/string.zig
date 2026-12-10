@@ -48,8 +48,8 @@ pub fn makeStringWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value 
     const proto = env.getBuiltinPrototype("String") orelse env.objectPrototype();
     const obj = try Types.ObjectValue.initWithProto(env.allocator, proto);
     errdefer obj.deinit();
-    try obj.properties.put("@@type", .{ .string = "String" });
-    try obj.properties.put("@@primitive", v);
+    try obj.slotSet("@@type", .{ .string = "String" });
+    try obj.slotSet("@@primitive", v);
     try obj.properties.put("length", .{ .integer = @intCast(v.string.len) });
     try env.objects.append(env.allocator, obj);
     return Types.Value{ .js_object = obj };

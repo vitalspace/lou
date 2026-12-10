@@ -430,9 +430,9 @@ fn makeServerObject(env: *Environment, handler: Value) ?*Ast.ObjectValue {
     if (base != .value or base.value != .js_object) return null;
     const obj = base.value.js_object;
     if (env.getBuiltinPrototype("Server")) |proto| obj.prototype = proto;
-    obj.properties.put("@@type", .{ .string = "NodeHttpServer" }) catch {};
-    obj.properties.put("@@httpState", .{ .integer = -1 }) catch {};
-    obj.properties.put("@@listening", .{ .boolean = false }) catch {};
+    obj.slotSet("@@type", .{ .string = "NodeHttpServer" }) catch {};
+    obj.slotSet("@@httpState", .{ .integer = -1 }) catch {};
+    obj.slotSet("@@listening", .{ .boolean = false }) catch {};
     for ([_][]const u8{ "listen", "close", "address" }) |name| {
         const stub = evaluator.createBuiltinInstanceMethodStub(env, "Server", name) catch continue;
         obj.properties.put(name, stub) catch {};
@@ -446,7 +446,7 @@ fn makeServerObject(env: *Environment, handler: Value) ?*Ast.ObjectValue {
 }
 
 fn serverStateOf(env: *Environment, obj: *Ast.ObjectValue) ?*ServerState {
-    const raw = obj.properties.get("@@httpState") orelse return null;
+    const raw = obj.slotGet("@@httpState") orelse return null;
     if (raw != .integer or raw.integer < 0) return null;
     const idx: usize = @intCast(raw.integer);
     const root = env.root();
@@ -471,7 +471,7 @@ pub fn HttpServerConstructor(args: []Value, env: *Environment) Types.BuiltinResu
 fn bindHttpHandler(env: *Environment, impl: []const u8, method: []const u8, bound_this: Value, bound_args: []const Value) Value {
     const stub = evaluator.createBuiltinInstanceMethodStub(env, impl, method) catch return .{ .void = {} };
     const bound = functionMod.makeBoundFunction(env, stub, bound_this, bound_args);
-    bound.properties.put("@@callable", .{ .boolean = true }) catch {};
+    bound.slotSet("@@callable", .{ .boolean = true }) catch {};
     return .{ .js_object = bound };
 }
 
@@ -510,7 +510,7 @@ pub fn ServerEmitClose(args: []Value, env: *Environment) Types.BuiltinResult {
 pub fn ServerListen(args: []Value, env: *Environment) Types.BuiltinResult {
     if (args.len < 1 or args[0] != .js_object) return failHttp(env, "TypeError", "Server.listen called on incompatible receiver");
     const obj = args[0].js_object;
-    if (obj.properties.get("@@httpState")) |existing| {
+    if (obj.slotGet("@@httpState")) |existing| {
         if (existing == .integer and existing.integer >= 0) {
             return failHttp(env, "Error", "listen EADDRINUSE: address already in use (server is already listening)");
         }
@@ -567,9 +567,9 @@ pub fn ServerListen(args: []Value, env: *Environment) Types.BuiltinResult {
         return failHttp(env, "Error", "out of memory");
     };
     const idx: i64 = @intCast(root.poll_handles.items.len - 1);
-    obj.properties.put("@@httpState", .{ .integer = idx }) catch {};
+    obj.slotSet("@@httpState", .{ .integer = idx }) catch {};
     state.thread = std.Thread.spawn(.{}, threadMain, .{state}) catch {
-        obj.properties.put("@@httpState", .{ .integer = -1 }) catch {};
+        obj.slotSet("@@httpState", .{ .integer = -1 }) catch {};
         return failHttp(env, "Error", "failed to start server thread");
     };
     if (state.thread) |t| t.detach();
@@ -582,7 +582,7 @@ pub fn ServerListen(args: []Value, env: *Environment) Types.BuiltinResult {
         _ = evEmitHttp(&.{ args[0], .{ .string = "error" }, err_val }, env);
         return .{ .value = args[0] };
     }
-    obj.properties.put("@@listening", .{ .boolean = true }) catch {};
+    obj.slotSet("@@listening", .{ .boolean = true }) catch {};
     const cb_call: []const Value = if (evaluator.isCallableValue(callback)) &.{args[0]} else &.{args[0]};
     _ = cb_call;
     const bound_cb: Value = if (evaluator.isCallableValue(callback))
@@ -608,7 +608,7 @@ pub fn ServerClose(args: []Value, env: *Environment) Types.BuiltinResult {
         }
         return .{ .value = rest[0] };
     };
-    obj.properties.put("@@listening", .{ .boolean = false }) catch {};
+    obj.slotSet("@@listening", .{ .boolean = false }) catch {};
     closeServerState(state);
     const bound_cb: Value = if (evaluator.isCallableValue(callback))
         bindHttpHandler(env, "Server", "emitClose", rest[0], &.{ rest[0], callback })
@@ -620,7 +620,7 @@ pub fn ServerClose(args: []Value, env: *Environment) Types.BuiltinResult {
 
 fn isHttpServer(v: Value) bool {
     if (v != .js_object) return false;
-    const tag = v.js_object.properties.get("@@type") orelse return false;
+    const tag = v.js_object.slotGet("@@type") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "NodeHttpServer");
 }
 
@@ -645,7 +645,7 @@ pub fn ServerAddress(args: []Value, env: *Environment) Types.BuiltinResult {
 // --- ServerResponse ---
 
 fn headerListGet(obj: *Ast.ObjectValue, key: []const u8) ?[]const u8 {
-    const list = obj.properties.get("@@hdrList") orelse return null;
+    const list = obj.slotGet("@@hdrList") orelse return null;
     if (list != .array) return null;
     for (list.array.elements.items) |entry| {
         if (entry != .js_object) continue;
@@ -659,13 +659,13 @@ fn headerListGet(obj: *Ast.ObjectValue, key: []const u8) ?[]const u8 {
 }
 
 fn headerListSet(env: *Environment, obj: *Ast.ObjectValue, name: []const u8, value: []const u8) void {
-    var list = obj.properties.get("@@hdrList") orelse blk: {
+    var list = obj.slotGet("@@hdrList") orelse blk: {
         const arr = Ast.ArrayObject.init(env.allocator) catch return;
         env.root().arrays.append(env.root().allocator, arr) catch {
             arr.deinit();
             return;
         };
-        obj.properties.put("@@hdrList", .{ .array = arr }) catch {};
+        obj.slotSet("@@hdrList", .{ .array = arr }) catch {};
         break :blk Value{ .array = arr };
     };
     if (list != .array) return;
@@ -694,7 +694,7 @@ fn headerListSet(env: *Environment, obj: *Ast.ObjectValue, name: []const u8, val
 }
 
 fn headerListRemove(obj: *Ast.ObjectValue, key: []const u8) void {
-    const list = obj.properties.get("@@hdrList") orelse return;
+    const list = obj.slotGet("@@hdrList") orelse return;
     if (list != .array) return;
     var i: usize = list.array.elements.items.len;
     while (i > 0) {
@@ -732,7 +732,7 @@ fn makeServerResponse(env: *Environment, state: *ServerState) ?*Ast.ObjectValue 
     if (base != .value or base.value != .js_object) return null;
     const obj = base.value.js_object;
     if (env.getBuiltinPrototype("ServerResponse")) |proto| obj.prototype = proto;
-    obj.properties.put("@@type", .{ .string = "NodeServerResponse" }) catch {};
+    obj.slotSet("@@type", .{ .string = "NodeServerResponse" }) catch {};
     // Index of the server state in root.poll_handles.
     const root = env.root();
     var idx: i64 = -1;
@@ -743,7 +743,7 @@ fn makeServerResponse(env: *Environment, state: *ServerState) ?*Ast.ObjectValue 
             break;
         }
     }
-    obj.properties.put("@@httpState", .{ .integer = idx }) catch {};
+    obj.slotSet("@@httpState", .{ .integer = idx }) catch {};
     obj.properties.put("statusCode", .{ .integer = 200 }) catch {};
     obj.properties.put("statusMessage", .{ .string = "" }) catch {};
     obj.properties.put("headersSent", .{ .boolean = false }) catch {};
@@ -758,7 +758,7 @@ fn makeServerResponse(env: *Environment, state: *ServerState) ?*Ast.ObjectValue 
 }
 
 fn headerListArray(env: *Environment, obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
-    if (obj.properties.get("@@hdrList")) |raw| {
+    if (obj.slotGet("@@hdrList")) |raw| {
         if (raw == .array) return raw.array;
     }
     const arr = Ast.ArrayObject.init(env.allocator) catch return null;
@@ -766,12 +766,12 @@ fn headerListArray(env: *Environment, obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
         arr.deinit();
         return null;
     };
-    obj.properties.put("@@hdrList", .{ .array = arr }) catch {};
+    obj.slotSet("@@hdrList", .{ .array = arr }) catch {};
     return arr;
 }
 
 fn chunkList(env: *Environment, obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
-    if (obj.properties.get("@@resChunks")) |raw| {
+    if (obj.slotGet("@@resChunks")) |raw| {
         if (raw == .array) return raw.array;
     }
     const arr = Ast.ArrayObject.init(env.allocator) catch return null;
@@ -779,7 +779,7 @@ fn chunkList(env: *Environment, obj: *Ast.ObjectValue) ?*Ast.ArrayObject {
         arr.deinit();
         return null;
     };
-    obj.properties.put("@@resChunks", .{ .array = arr }) catch {};
+    obj.slotSet("@@resChunks", .{ .array = arr }) catch {};
     return arr;
 }
 
@@ -788,7 +788,7 @@ fn resReceiver(args: []Value, env: *Environment) ?*Ast.ObjectValue {
         _ = throwError(env, "TypeError", .{ .string = "Method called on incompatible receiver" });
         return null;
     }
-    const tag = args[0].js_object.properties.get("@@type") orelse {
+    const tag = args[0].js_object.slotGet("@@type") orelse {
         _ = throwError(env, "TypeError", .{ .string = "Method called on incompatible receiver" });
         return null;
     };
@@ -800,7 +800,7 @@ fn resReceiver(args: []Value, env: *Environment) ?*Ast.ObjectValue {
 }
 
 fn boolProp(obj: *Ast.ObjectValue, key: []const u8) bool {
-    const v = obj.properties.get(key) orelse return false;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return false;
     return v == .boolean and v.boolean;
 }
 
@@ -938,7 +938,7 @@ fn finalizeResponse(env: *Environment, obj: *Ast.ObjectValue) void {
     } else dupC(statusPhrase(status));
 
     var resp_headers = std.ArrayList(Header).empty;
-    if (obj.properties.get("@@hdrList")) |raw| {
+    if (obj.slotGet("@@hdrList")) |raw| {
         if (raw == .array) {
             for (raw.array.elements.items) |entry| {
                 if (entry != .js_object) continue;
@@ -951,7 +951,7 @@ fn finalizeResponse(env: *Environment, obj: *Ast.ObjectValue) void {
         }
     }
     var body = std.ArrayList(u8).empty;
-    if (obj.properties.get("@@resChunks")) |raw| {
+    if (obj.slotGet("@@resChunks")) |raw| {
         if (raw == .array) {
             for (raw.array.elements.items) |el| {
                 if (el == .string) body.appendSlice(c_allocator, el.string) catch {};
@@ -1248,18 +1248,18 @@ fn makeClientRequestObject(env: *Environment, target: ClientTarget, is_https_fla
     // receiver checks (isStreamObject/writableSide) keep working.
     if (env.getBuiltinPrototype("ClientRequest")) |proto| obj.prototype = proto;
     // Store the parsed target for end().
-    obj.properties.put("@@targetProtocol", .{ .string = target.protocol }) catch {};
+    obj.slotSet("@@targetProtocol", .{ .string = target.protocol }) catch {};
     const hn = env.allocator.dupe(u8, target.hostname) catch return obj;
     env.root().owned_strings.append(env.root().allocator, hn) catch {};
-    obj.properties.put("@@targetHost", .{ .string = hn }) catch {};
-    obj.properties.put("@@targetPort", .{ .integer = target.port }) catch {};
+    obj.slotSet("@@targetHost", .{ .string = hn }) catch {};
+    obj.slotSet("@@targetPort", .{ .integer = target.port }) catch {};
     const hp = env.allocator.dupe(u8, target.path) catch return obj;
     env.root().owned_strings.append(env.root().allocator, hp) catch {};
-    obj.properties.put("@@targetPath", .{ .string = hp }) catch {};
+    obj.slotSet("@@targetPath", .{ .string = hp }) catch {};
     const hm = env.allocator.dupe(u8, target.method) catch return obj;
     env.root().owned_strings.append(env.root().allocator, hm) catch {};
-    obj.properties.put("@@targetMethod", .{ .string = hm }) catch {};
-    obj.properties.put("@@targetHttps", .{ .boolean = target.is_https }) catch {};
+    obj.slotSet("@@targetMethod", .{ .string = hm }) catch {};
+    obj.slotSet("@@targetHttps", .{ .boolean = target.is_https }) catch {};
     _ = headerListArray(env, obj);
     for (target.headers.items) |h| headerListSet(env, obj, h.name, h.value);
     _ = chunkList(env, obj);
@@ -1409,7 +1409,7 @@ pub fn ClientEnd(args: []Value, env: *Environment) Types.BuiltinResult {
     // Gather body.
     var body = std.ArrayList(u8).empty;
     defer body.deinit(c_allocator);
-    if (obj.properties.get("@@resChunks")) |raw| {
+    if (obj.slotGet("@@resChunks")) |raw| {
         if (raw == .array) {
             for (raw.array.elements.items) |el| {
                 if (el == .string) body.appendSlice(c_allocator, el.string) catch {};
@@ -1426,7 +1426,7 @@ pub fn ClientEnd(args: []Value, env: *Environment) Types.BuiltinResult {
         .headers = .empty,
         .is_https = boolPropOf(obj, "@@targetHttps"),
     };
-    if (obj.properties.get("@@hdrList")) |raw| {
+    if (obj.slotGet("@@hdrList")) |raw| {
         if (raw == .array) {
             for (raw.array.elements.items) |entry| {
                 if (entry != .js_object) continue;
@@ -1466,12 +1466,12 @@ pub fn ClientEnd(args: []Value, env: *Environment) Types.BuiltinResult {
 }
 
 fn propStringOf(obj: *Ast.ObjectValue, key: []const u8) ?[]const u8 {
-    const v = obj.properties.get(key) orelse return null;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return null;
     return if (v == .string) v.string else null;
 }
 
 fn intPropOf(obj: *Ast.ObjectValue, key: []const u8, default: i64) i64 {
-    const v = obj.properties.get(key) orelse return default;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return default;
     return switch (v) {
         .integer => |i| i,
         else => default,
@@ -1479,7 +1479,7 @@ fn intPropOf(obj: *Ast.ObjectValue, key: []const u8, default: i64) i64 {
 }
 
 fn boolPropOf(obj: *Ast.ObjectValue, key: []const u8) bool {
-    const v = obj.properties.get(key) orelse return false;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return false;
     return v == .boolean and v.boolean;
 }
 
@@ -1696,15 +1696,15 @@ fn makeModule(env: *Environment, is_https: bool) !Value {
     const cs_val: Value = .{ .js_object = cs.js_object };
     _ = cs_val;
     const create_bound = functionMod.makeBoundFunction(env, cs, .{ .void = {} }, &.{flag});
-    create_bound.properties.put("@@callable", .{ .boolean = true }) catch {};
+    create_bound.slotSet("@@callable", .{ .boolean = true }) catch {};
     obj.properties.put("createServer", .{ .js_object = create_bound }) catch {};
     const req_stub = evaluator.createBuiltinMethodStub(env, "Server", "request") catch return error.OutOfMemory;
     const req_bound = functionMod.makeBoundFunction(env, req_stub, .{ .void = {} }, &.{flag});
-    req_bound.properties.put("@@callable", .{ .boolean = true }) catch {};
+    req_bound.slotSet("@@callable", .{ .boolean = true }) catch {};
     obj.properties.put("request", .{ .js_object = req_bound }) catch {};
     const get_stub = evaluator.createBuiltinMethodStub(env, "Server", "get") catch return error.OutOfMemory;
     const get_bound = functionMod.makeBoundFunction(env, get_stub, .{ .void = {} }, &.{flag});
-    get_bound.properties.put("@@callable", .{ .boolean = true }) catch {};
+    get_bound.slotSet("@@callable", .{ .boolean = true }) catch {};
     obj.properties.put("get", .{ .js_object = get_bound }) catch {};
     obj.properties.put("Server", .{ .object = @ptrCast(@alignCast(&SERVER_OBJECT)) }) catch {};
     obj.properties.put("ClientRequest", .{ .object = @ptrCast(@alignCast(&CLIENTREQUEST_OBJECT)) }) catch {};

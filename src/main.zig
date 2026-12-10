@@ -90,13 +90,13 @@ fn installSizeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: *Ast.
     const getter = try Ast.ObjectValue.init(allocator);
     try env_.objects.append(allocator, getter);
     getter.prototype = env_.functionPrototype();
-    try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
-    try getter.properties.put("@@callable", .{ .boolean = true });
-    try getter.properties.put("@@builtin", .{ .string = builtin_name });
-    try getter.properties.put("@@method", .{ .string = "get" });
+    try getter.slotSet("@@native", .{ .string = "BuiltinMethod" });
+    try getter.slotSet("@@callable", .{ .boolean = true });
+    try getter.slotSet("@@builtin", .{ .string = builtin_name });
+    try getter.slotSet("@@method", .{ .string = "get" });
     const accessor = try Ast.ObjectValue.init(allocator);
     try env_.objects.append(allocator, accessor);
-    try accessor.properties.put("@@native", .{ .string = "Accessor" });
+    try accessor.slotSet("@@native", .{ .string = "Accessor" });
     try accessor.properties.put("get", .{ .js_object = getter });
     try accessor.properties.put("set", .{ .void = {} });
     try proto.properties.put("size", .{ .js_object = accessor });
@@ -108,10 +108,10 @@ fn installPrototypeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: 
     const getter = try Ast.ObjectValue.init(allocator);
     try env_.objects.append(allocator, getter);
     getter.prototype = env_.functionPrototype();
-    try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
-    try getter.properties.put("@@callable", .{ .boolean = true });
-    try getter.properties.put("@@builtin", .{ .string = builtin_name });
-    try getter.properties.put("@@method", .{ .string = method_name });
+    try getter.slotSet("@@native", .{ .string = "BuiltinMethod" });
+    try getter.slotSet("@@callable", .{ .boolean = true });
+    try getter.slotSet("@@builtin", .{ .string = builtin_name });
+    try getter.slotSet("@@method", .{ .string = method_name });
     const getter_name = try std.fmt.allocPrint(allocator, "get {s}", .{prop});
     try env_.owned_strings.append(allocator, getter_name);
     try getter.properties.put("name", .{ .string = getter_name });
@@ -120,7 +120,7 @@ fn installPrototypeAccessor(allocator: std.mem.Allocator, env_: anytype, proto: 
     try getter.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
     const accessor = try Ast.ObjectValue.init(allocator);
     try env_.objects.append(allocator, accessor);
-    try accessor.properties.put("@@native", .{ .string = "Accessor" });
+    try accessor.slotSet("@@native", .{ .string = "Accessor" });
     try accessor.properties.put("get", .{ .js_object = getter });
     try accessor.properties.put("set", .{ .void = {} });
     try proto.properties.put(prop, .{ .js_object = accessor });
@@ -301,9 +301,9 @@ pub fn main(init: std.process.Init) !void {
         // Function.prototype is callable (returns undefined), so
         // `typeof Function.prototype` is "function".
         const fn_proto = env_.function_prototype.?;
-        try fn_proto.properties.put("@@native", .{ .string = "BuiltinFunction" });
-        try fn_proto.properties.put("@@callable", .{ .boolean = true });
-        try fn_proto.properties.put("@@builtin", .{ .string = "EmptyFunction" });
+        try fn_proto.slotSet("@@native", .{ .string = "BuiltinFunction" });
+        try fn_proto.slotSet("@@callable", .{ .boolean = true });
+        try fn_proto.slotSet("@@builtin", .{ .string = "EmptyFunction" });
         try env_.builtins.put("EmptyFunction", emptyFunction);
     }
     const function_proto_methods = [_][]const u8{ "toString", "call", "apply", "bind" };
@@ -410,13 +410,13 @@ pub fn main(init: std.process.Init) !void {
     {
         const getter = try Ast.ObjectValue.init(allocator);
         try env_.objects.append(allocator, getter);
-        try getter.properties.put("@@native", .{ .string = "BuiltinMethod" });
-        try getter.properties.put("@@callable", .{ .boolean = true });
-        try getter.properties.put("@@builtin", .{ .string = "TypedArray" });
-        try getter.properties.put("@@method", .{ .string = "byteLength" });
+        try getter.slotSet("@@native", .{ .string = "BuiltinMethod" });
+        try getter.slotSet("@@callable", .{ .boolean = true });
+        try getter.slotSet("@@builtin", .{ .string = "TypedArray" });
+        try getter.slotSet("@@method", .{ .string = "byteLength" });
         const accessor = try Ast.ObjectValue.init(allocator);
         try env_.objects.append(allocator, accessor);
-        try accessor.properties.put("@@native", .{ .string = "Accessor" });
+        try accessor.slotSet("@@native", .{ .string = "Accessor" });
         try accessor.properties.put("get", .{ .js_object = getter });
         try accessor.properties.put("set", .{ .void = {} });
         try typed_array_proto.properties.put("byteLength", .{ .js_object = accessor });

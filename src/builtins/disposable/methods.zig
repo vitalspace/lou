@@ -8,7 +8,7 @@ pub fn requireStack(args: []Types.Value) ?*Types.ObjectValue {
     if (args.len < 1) return null;
     if (args[0] != .js_object) return null;
     const obj = args[0].js_object;
-    const tag = obj.properties.get("@@type");
+    const tag = obj.slotGet("@@type");
     if (tag == null or tag.? != .string or !std.mem.eql(u8, tag.?.string, "DisposableStack")) return null;
     return obj;
 }
@@ -94,7 +94,7 @@ pub fn Move(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         return .{ .value = .{ .void = {} } };
     };
     new_obj.prototype = env.getBuiltinPrototype("DisposableStack");
-    new_obj.properties.put("@@type", .{ .string = "DisposableStack" }) catch {};
+    new_obj.slotSet("@@type", .{ .string = "DisposableStack" }) catch {};
 
     // Move callbacks array from old to new.
     var moved_callbacks = false;

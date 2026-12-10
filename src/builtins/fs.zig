@@ -36,7 +36,7 @@ const PathArg = struct {
 
 fn bufferPathBytes(env: *Environment, value: Value) ?[]u8 {
     if (!platform.isBuffer(value)) return null;
-    const raw = value.js_object.properties.get("@@bytes") orelse return null;
+    const raw = value.js_object.slotGet("@@bytes") orelse return null;
     if (raw != .array) return null;
     const bytes = env.allocator.alloc(u8, raw.array.elements.items.len) catch return null;
     for (raw.array.elements.items, 0..) |item, i| {
@@ -169,7 +169,7 @@ const DataBytes = struct {
 };
 
 fn bufferDataBytes(env: *Environment, value: Value) ?[]u8 {
-    const raw = value.js_object.properties.get("@@bytes") orelse return null;
+    const raw = value.js_object.slotGet("@@bytes") orelse return null;
     if (raw != .array) return null;
     const bytes = env.allocator.alloc(u8, raw.array.elements.items.len) catch return null;
     for (raw.array.elements.items, 0..) |item, i| {
@@ -350,8 +350,8 @@ fn makeStat(env: *Environment, st: std.Io.File.Stat) Value {
     const obj = Ast.ObjectValue.init(env.allocator) catch return .{ .void = {} };
     env.objects.append(env.allocator, obj) catch {};
     obj.prototype = env.objectPrototype();
-    obj.properties.put("@@type", .{ .string = "Stats" }) catch {};
-    obj.properties.put("@@stat_kind", .{ .string = @tagName(st.kind) }) catch {};
+    obj.slotSet("@@type", .{ .string = "Stats" }) catch {};
+    obj.slotSet("@@stat_kind", .{ .string = @tagName(st.kind) }) catch {};
     obj.properties.put("size", .{ .integer = @intCast(st.size) }) catch {};
     obj.properties.put("mode", .{ .integer = @intCast(@backingInt(st.permissions)) }) catch {};
     obj.properties.put("mtimeMs", .{ .float = @floatFromInt(st.mtime.toMilliseconds()) }) catch {};
@@ -391,13 +391,13 @@ fn statReceiver(args: []Value, env: *Environment) ?*Ast.ObjectValue {
 
 pub fn StatsIsFile(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = statReceiver(args, env) orelse return .{ .value = .{ .boolean = false } };
-    const kind = obj.properties.get("@@stat_kind") orelse return .{ .value = .{ .boolean = false } };
+    const kind = obj.slotGet("@@stat_kind") orelse return .{ .value = .{ .boolean = false } };
     return .{ .value = .{ .boolean = kind == .string and std.mem.eql(u8, kind.string, "file") } };
 }
 
 pub fn StatsIsDirectory(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = statReceiver(args, env) orelse return .{ .value = .{ .boolean = false } };
-    const kind = obj.properties.get("@@stat_kind") orelse return .{ .value = .{ .boolean = false } };
+    const kind = obj.slotGet("@@stat_kind") orelse return .{ .value = .{ .boolean = false } };
     return .{ .value = .{ .boolean = kind == .string and std.mem.eql(u8, kind.string, "directory") } };
 }
 

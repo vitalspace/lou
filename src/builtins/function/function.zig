@@ -122,10 +122,10 @@ pub fn makeBoundFunction(
     env.owned_strings.append(env.allocator, tag) catch {};
 
     obj.prototype = env.getBuiltinPrototype("Function");
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
-    obj.properties.put("@@callable", .{ .boolean = true }) catch {};
-    obj.properties.put("@@target", target) catch {};
-    obj.properties.put("@@bound_this", bound_this) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@callable", .{ .boolean = true }) catch {};
+    obj.slotSet("@@target", target) catch {};
+    obj.slotSet("@@bound_this", bound_this) catch {};
 
     const target_name = functionName(env, target);
     const bound_name: []const u8 = blk: {
@@ -149,7 +149,7 @@ pub fn makeBoundFunction(
     for (bound_args) |a| {
         arr.elements.append(env.allocator, a) catch {};
     }
-    obj.properties.put("@@bound_args", .{ .array = arr }) catch {};
+    obj.slotSet("@@bound_args", .{ .array = arr }) catch {};
 
     env.objects.append(env.allocator, obj) catch {};
     return obj;
@@ -157,7 +157,7 @@ pub fn makeBoundFunction(
 
 /// True si el objeto es un wrapper de función ligada.
 pub fn isBoundFunction(obj: *const Types.ObjectValue) bool {
-    const tag = obj.properties.get("@@type") orelse return false;
+    const tag = obj.slotGet("@@type") orelse return false;
     if (tag != .string) return false;
     return std.mem.eql(u8, tag.string, "Function");
 }
@@ -166,10 +166,10 @@ pub fn isBoundFunction(obj: *const Types.ObjectValue) bool {
 /// si el objeto no es un wrapper válido.
 pub fn extractBoundFunction(obj: *const Types.ObjectValue) ?BoundFunctionInfo {
     if (!isBoundFunction(obj)) return null;
-    const target = obj.properties.get("@@target") orelse return null;
-    const maybe_this = obj.properties.get("@@bound_this");
+    const target = obj.slotGet("@@target") orelse return null;
+    const maybe_this = obj.slotGet("@@bound_this");
     const bound_this: Types.Value = if (maybe_this) |v| v else .{ .void = {} };
-    const bound_args_val = obj.properties.get("@@bound_args") orelse return null;
+    const bound_args_val = obj.slotGet("@@bound_args") orelse return null;
     if (bound_args_val != .array) return null;
     return .{
         .target = target,
@@ -227,7 +227,7 @@ test "extractBoundFunction rejects other @@type" {
 
     const tag = try testing.allocator.dupe(u8, "Set");
     env.owned_strings.append(testing.allocator, tag) catch {};
-    try obj.properties.put("@@type", .{ .string = tag });
+    try obj.slotSet("@@type", .{ .string = tag });
 
     try testing.expect(extractBoundFunction(obj) == null);
     try testing.expect(!isBoundFunction(obj));

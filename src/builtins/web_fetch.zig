@@ -17,7 +17,7 @@ fn owned(env: *Types.Environment, text: []const u8) []const u8 {
 fn newObject(env: *Types.Environment, tag: []const u8) ?*Ast.ObjectValue {
     const obj = Ast.ObjectValue.init(env.allocator) catch return null;
     obj.prototype = env.getBuiltinPrototype(tag);
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     env.objects.append(env.allocator, obj) catch {
         obj.deinit();
         return null;
@@ -27,7 +27,7 @@ fn newObject(env: *Types.Environment, tag: []const u8) ?*Ast.ObjectValue {
 
 fn tagOf(value: Types.Value) ?[]const u8 {
     if (value != .js_object) return null;
-    const tag = value.js_object.properties.get("@@type") orelse return null;
+    const tag = value.js_object.slotGet("@@type") orelse return null;
     return if (tag == .string) tag.string else null;
 }
 
@@ -269,8 +269,8 @@ pub fn HeadersForEach(args: []Types.Value, env: *Types.Environment) Types.Builti
 fn isCallableValue(value: Types.Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null or
-            obj.properties.get("@@class") != null or
+        .js_object => |obj| obj.slotGet("@@callable") != null or
+            obj.slotGet("@@class") != null or
             @import("object/prototype.zig").isObjectPrototypeMethodStub(value) != null,
         else => false,
     };
@@ -287,7 +287,7 @@ fn bodyBytes(env: *Types.Environment, value: Types.Value) ?[]const u8 {
             if (typed.isArrayBuffer(value)) return typed.bufferBytes(value);
             if (typed.isManaged(value)) return typed.rawBytes(value);
             if (isTag(value, "Blob") or isTag(value, "File")) {
-                const arr = value.js_object.properties.get("@@bytes") orelse return null;
+                const arr = value.js_object.slotGet("@@bytes") orelse return null;
                 if (arr != .array) return null;
                 var out = std.ArrayList(u8).initCapacity(env.allocator, arr.array.elements.items.len) catch return null;
                 for (arr.array.elements.items) |item| {

@@ -78,7 +78,7 @@ fn evaluateArgs(args_nodes: []*ast.Node, env: *Environment) anyerror!std.ArrayLi
                         while (i < len) : (i += 1) try result.append(env.allocator, typedArrayMod.getElement(spread_val, i, env));
                         handled = true;
                     } else {
-                        const type_tag = obj.properties.get("@@type");
+                        const type_tag = obj.slotGet("@@type");
                         if (type_tag != null and type_tag.? == .string) {
                             if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                 handled = true;
@@ -526,9 +526,9 @@ fn readIndexed(env: *Environment, obj_val: ast.Value, key_val: ast.Value) !ast.V
     if (obj_val == .js_object) {
         const key = try ocKeyString(key_val, env);
         if (std.mem.eql(u8, key, "name")) {
-            if (obj_val.js_object.properties.get("@@native")) |native| {
+            if (obj_val.js_object.slotGet("@@native")) |native| {
                 if (native == .string and std.mem.eql(u8, native.string, "BuiltinFunction")) {
-                    if (obj_val.js_object.properties.get("@@builtin")) |b| {
+                    if (obj_val.js_object.slotGet("@@builtin")) |b| {
                         if (b == .string) return .{ .string = b.string };
                     }
                 }
@@ -564,7 +564,7 @@ fn writeIndexed(env: *Environment, obj_val: ast.Value, key_val: ast.Value, val: 
             return error.Thrown;
         }
         if (try assignAccessorProperty(env, obj_val.js_object, key, val)) return;
-        if (obj_val.js_object.properties.get("@@class") != null and
+        if (obj_val.js_object.slotGet("@@class") != null and
             (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "length")))
         {
             if (env.isStrict()) {
@@ -729,7 +729,7 @@ fn assignDestructureElement(env: *Environment, target: *ast.Node, value: ast.Val
 /// functions keep their syntactic name.
 fn inferFunctionName(env: *Environment, value: ast.Value, name: []const u8) anyerror!void {
     if (name.len == 0) return;
-    if (value == .js_object and value.js_object.properties.get("@@class") != null) {
+    if (value == .js_object and value.js_object.slotGet("@@class") != null) {
         if (value.js_object.properties.get("name")) |current| {
             // A non-empty string name, or an explicit static `name`
             // method, wins over the inferred binding name.
@@ -1707,7 +1707,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                 continue;
                             }
                             var handled = false;
-                            const type_tag = obj.properties.get("@@type");
+                            const type_tag = obj.slotGet("@@type");
                             if (type_tag != null and type_tag.? == .string) {
                                 if (std.mem.eql(u8, type_tag.?.string, "Set")) {
                                     handled = true;
@@ -1839,12 +1839,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             } else {
                                 accessor = try ast.ObjectValue.init(env.allocator);
                                 try env.objects.append(env.allocator, accessor);
-                                try accessor.properties.put("@@native", .{ .string = "Accessor" });
+                                try accessor.slotSet("@@native", .{ .string = "Accessor" });
                             }
                         } else {
                             accessor = try ast.ObjectValue.init(env.allocator);
                             try env.objects.append(env.allocator, accessor);
-                            try accessor.properties.put("@@native", .{ .string = "Accessor" });
+                            try accessor.slotSet("@@native", .{ .string = "Accessor" });
                         }
                         try accessor.properties.put(if (prop.kind == .get) "get" else "set", val);
                         try obj.properties.put(key, .{ .js_object = accessor });
@@ -1922,7 +1922,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     else => return error.InvalidIndex,
                 };
-                if (array_val.js_object.properties.get("@@type")) |tag| {
+                if (array_val.js_object.slotGet("@@type")) |tag| {
                     if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
                         const n: ?usize = switch (index_val) {
                             .integer => |i| if (i >= 0) @intCast(i) else null,
@@ -1930,7 +1930,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             .string => |s| std.fmt.parseInt(usize, s, 10) catch null,
                             else => null,
                         };
-                        const bytes = array_val.js_object.properties.get("@@bytes") orelse ast.Value{ .void = {} };
+                        const bytes = array_val.js_object.slotGet("@@bytes") orelse ast.Value{ .void = {} };
                         if (n != null and bytes == .array and n.? < bytes.array.elements.items.len) {
                             return bytes.array.elements.items[n.?];
                         }
@@ -2120,7 +2120,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             if (object_val != .js_object) {
                 return error.InvalidAssignmentTarget;
             }
-            if (object_val.js_object.properties.get("@@class") != null and
+            if (object_val.js_object.slotGet("@@class") != null and
                 (std.mem.eql(u8, p.key, "name") or std.mem.eql(u8, p.key, "length")))
             {
                 if (env.isStrict()) {
@@ -2430,10 +2430,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         return val;
                     }
                     if (obj_val == .js_object) {
-                        if (obj_val.js_object.properties.get("@@type")) |tag| {
+                        if (obj_val.js_object.slotGet("@@type")) |tag| {
                             if (tag == .string and std.mem.eql(u8, tag.string, "Buffer")) {
                                 if (keyToArrayIndex(key_val)) |index| {
-                                    const bytes = obj_val.js_object.properties.get("@@bytes") orelse ast.Value{ .void = {} };
+                                    const bytes = obj_val.js_object.slotGet("@@bytes") orelse ast.Value{ .void = {} };
                                     if (bytes == .array and index < bytes.array.elements.items.len) {
                                         const byte: u8 = switch (val) {
                                             .integer => |i| if (i < 0) 0 else if (i > 255) 255 else @intCast(i),
@@ -3095,11 +3095,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             if (typedArrayMod.getKind(left)) |kind| {
                                 if (std.mem.eql(u8, typedArrayMod.kindName(kind), name)) break :blk true;
                             }
-                            const tag = obj.properties.get("@@type");
+                            const tag = obj.slotGet("@@type");
                             if (tag) |t| {
                                 if (t == .string and std.mem.eql(u8, t.string, name)) break :blk true;
                                 // Error subtypes: check @@subtype (e.g. "SyntaxError")
-                                const subtype = obj.properties.get("@@subtype");
+                                const subtype = obj.slotGet("@@subtype");
                                 if (subtype) |st| {
                                     if (st == .string and std.mem.eql(u8, st.string, name)) break :blk true;
                                 }
@@ -3110,7 +3110,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             // builtin prototype is in their chain.
                             var cur: ?*ast.ObjectValue = obj.prototype;
                             while (cur) |o| {
-                                if (o.properties.get("@@proto_name")) |pn| {
+                                if (o.slotGet("@@proto_name")) |pn| {
                                     if (pn == .string and std.mem.eql(u8, pn.string, name)) break :blk true;
                                 }
                                 cur = o.prototype;
@@ -4408,7 +4408,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         return result;
                     }
-                    const type_tag = obj.properties.get("@@type");
+                    const type_tag = obj.slotGet("@@type");
                     var handled = false;
                     if (type_tag != null and type_tag.? == .string) {
                         if (std.mem.eql(u8, type_tag.?.string, "Set")) {
@@ -5471,7 +5471,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 var ctor_args = try evaluateArgs(ne.arguments, env);
                 defer ctor_args.deinit(env.allocator);
                 if (proxyMod.isProxy(ctor_val)) return try proxyConstruct(env, ctor_val, ctor_args.items);
-                if (ctor_val == .js_object and ctor_val.js_object.properties.get("@@class") != null) {
+                if (ctor_val == .js_object and ctor_val.js_object.slotGet("@@class") != null) {
                     return try constructClass(env, ctor_val, ctor_args.items);
                 }
                 if (ctor_val == .object) {
@@ -5546,7 +5546,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     defer proxy_ctor_args.deinit(env.allocator);
                     return try proxyConstruct(env, callee_val, proxy_ctor_args.items);
                 }
-                if (callee_val == .js_object and callee_val.js_object.properties.get("@@class") != null) {
+                if (callee_val == .js_object and callee_val.js_object.slotGet("@@class") != null) {
                     var class_args = try evaluateArgs(ne.arguments, env);
                     defer class_args.deinit(env.allocator);
                     return try constructClass(env, callee_val, class_args.items);
@@ -7315,7 +7315,7 @@ fn getSuperProperty(env: *Environment, key: []const u8) anyerror!ast.Value {
     const parent = env.get("@@super") orelse return .{ .void = {} };
     const this_val: ast.Value = env.get("this") orelse .{ .void = {} };
     var target = classPrototypeOf(parent) orelse return .{ .void = {} };
-    if (this_val == .js_object and this_val.js_object.properties.get("@@class") != null) {
+    if (this_val == .js_object and this_val.js_object.slotGet("@@class") != null) {
         target = parent.js_object;
     }
     var cur: ?*ast.ObjectValue = target;
@@ -7393,19 +7393,19 @@ fn classPrototypeOfEnv(env: *Environment, class_val: ast.Value) ?*ast.ObjectValu
 
 fn classConstructorOf(class_val: ast.Value) ?ast.Value {
     if (class_val != .js_object) return null;
-    return class_val.js_object.properties.get("@@ctor");
+    return class_val.js_object.slotGet("@@ctor");
 }
 
 fn classNodeOf(class_val: ast.Value) ?*ast.Node {
     if (class_val != .js_object) return null;
-    const node_val = class_val.js_object.properties.get("@@class_node") orelse return null;
+    const node_val = class_val.js_object.slotGet("@@class_node") orelse return null;
     if (node_val != .function) return null;
     return @ptrCast(@alignCast(node_val.function));
 }
 
 fn classScopeOf(class_val: ast.Value) ?*Environment {
     if (class_val != .js_object) return null;
-    const scope_val = class_val.js_object.properties.get("@@scope") orelse return null;
+    const scope_val = class_val.js_object.slotGet("@@scope") orelse return null;
     if (scope_val != .function) return null;
     return @ptrCast(@alignCast(scope_val.function));
 }
@@ -7493,7 +7493,7 @@ fn constructClass(env: *Environment, class_val: ast.Value, args: []ast.Value) an
     try env.objects.append(env.allocator, instance_obj);
     const instance = ast.Value{ .js_object = instance_obj };
 
-    const parent = class_val.js_object.properties.get("@@super");
+    const parent = class_val.js_object.slotGet("@@super");
     if (parent) |parent_val| {
         if (parent_val == .js_object) try initClassFields(env, parent_val, instance);
     }
@@ -7544,13 +7544,13 @@ fn putClassAccessor(env: *Environment, target: *ast.ObjectValue, name: []const u
         } else {
             accessor = try ast.ObjectValue.init(env.allocator);
             try env.objects.append(env.allocator, accessor);
-            try accessor.properties.put("@@native", .{ .string = "Accessor" });
+            try accessor.slotSet("@@native", .{ .string = "Accessor" });
             try target.properties.put(name, .{ .js_object = accessor });
         }
     } else {
         accessor = try ast.ObjectValue.init(env.allocator);
         try env.objects.append(env.allocator, accessor);
-        try accessor.properties.put("@@native", .{ .string = "Accessor" });
+        try accessor.slotSet("@@native", .{ .string = "Accessor" });
         try target.properties.put(name, .{ .js_object = accessor });
     }
     const key = if (kind == .get) "get" else "set";
@@ -7606,16 +7606,16 @@ fn createClassValue(
     try class_obj.properties.put("name", .{ .string = name });
     try class_obj.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
     try class_obj.setDescriptor("prototype", .{ .writable = false, .enumerable = false, .configurable = false });
-    try class_obj.properties.put("@@class", .{ .boolean = true });
-    try class_obj.properties.put("@@class_node", .{ .function = @ptrCast(node) });
-    if (parent_val) |pv| try class_obj.properties.put("@@super", pv);
+    try class_obj.slotSet("@@class", .{ .boolean = true });
+    try class_obj.slotSet("@@class_node", .{ .function = @ptrCast(node) });
+    if (parent_val) |pv| try class_obj.slotSet("@@super", pv);
 
     if (methods.len > 0 or fields.len > 0) {
         const scope = try Environment.initClosureHeap(env.allocator, try env.captureEnv());
         try scope.set("@@class", class_val);
         try scope.set("@@class_node", .{ .function = @ptrCast(node) });
         if (parent_val) |pv| try scope.set("@@super", pv);
-        try class_obj.properties.put("@@scope", .{ .function = @ptrCast(scope) });
+        try class_obj.slotSet("@@scope", .{ .function = @ptrCast(scope) });
         if (name.len > 0) try scope.set(name, class_val);
 
         var ctor_val: ?ast.Value = null;
@@ -7629,7 +7629,7 @@ fn createClassValue(
                 if (isPrivateName(mname)) {
                     const acc_obj = try ast.ObjectValue.init(env.allocator);
                     try env.objects.append(env.allocator, acc_obj);
-                    try acc_obj.properties.put("@@native", .{ .string = "Accessor" });
+                    try acc_obj.slotSet("@@native", .{ .string = "Accessor" });
                     try acc_obj.properties.put(if (method.kind == .get) "get" else "set", closure);
                     if (brandGet(env, target, mname)) |existing| {
                         if (isAccessorValue(existing)) {
@@ -7654,7 +7654,7 @@ fn createClassValue(
                 }
             }
         }
-        if (ctor_val) |cv| try class_obj.properties.put("@@ctor", cv);
+        if (ctor_val) |cv| try class_obj.slotSet("@@ctor", cv);
 
         for (fields) |field| {
             if (!field.is_static) continue;
@@ -7725,7 +7725,7 @@ fn invokeSuperConstructor(env: *Environment, args: []ast.Value) anyerror!ast.Val
 fn callSuperMethod(env: *Environment, method: []const u8, args: []ast.Value) anyerror!ast.Value {
     const parent = env.get("@@super") orelse return error.NotAFunction;
     const this_val: ast.Value = env.get("this") orelse .{ .void = {} };
-    var cur = if (this_val == .js_object and this_val.js_object.properties.get("@@class") != null)
+    var cur = if (this_val == .js_object and this_val.js_object.slotGet("@@class") != null)
         parent.js_object
     else
         classPrototypeOf(parent) orelse return error.NotAFunction;
@@ -7772,8 +7772,8 @@ fn bindRestArguments(dest: *Environment, parameters: []const []const u8, rest_pa
 pub fn isCallableValue(value: ast.Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null or
-            obj.properties.get("@@class") != null or
+        .js_object => |obj| obj.slotGet("@@callable") != null or
+            obj.slotGet("@@class") != null or
             objectPrototypeMod.isObjectPrototypeMethodStub(value) != null,
         else => false,
     };
@@ -7893,13 +7893,13 @@ fn toPrimitiveHint(value: ast.Value, env: *Environment, hint: []const u8) anyerr
 
     // Boxed primitives (`new Boolean`, `new Number`, `new String`) keep
     // their primitive value in `@@primitive`; ToPrimitive unwraps it.
-    if (obj.properties.get("@@primitive")) |prim| {
+    if (obj.slotGet("@@primitive")) |prim| {
         switch (prim) {
             .string, .integer, .float, .boolean, .big_int, .null, .void => return prim,
             else => {},
         }
     }
-    const is_date = if (obj.properties.get("@@type")) |tag|
+    const is_date = if (obj.slotGet("@@type")) |tag|
         tag == .string and std.mem.eql(u8, tag.string, "Date")
     else
         false;
@@ -7930,7 +7930,7 @@ fn toPrimitiveHint(value: ast.Value, env: *Environment, hint: []const u8) anyerr
 
     // Plain objects inherit Object.prototype.toString even when the
     // prototype chain is not materialized; tagged builtins keep throwing.
-    if (!present and obj.properties.get("@@type") == null) return .{ .string = "[object Object]" };
+    if (!present and obj.slotGet("@@type") == null) return .{ .string = "[object Object]" };
     _ = throwError(env, "TypeError", .{ .string = "Cannot convert object to primitive value" });
     return error.Thrown;
 }
@@ -8166,7 +8166,7 @@ fn proxyApply(env: *Environment, proxy: ast.Value, args: []ast.Value, this_val: 
 
 fn constructProxyTarget(env: *Environment, target: ast.Value, args: []ast.Value) anyerror!ast.Value {
     if (proxyMod.isProxy(target)) return proxyConstruct(env, target, args);
-    if (target == .js_object and target.js_object.properties.get("@@class") != null) {
+    if (target == .js_object and target.js_object.slotGet("@@class") != null) {
         return try constructClass(env, target, args);
     }
     if (target == .function or target == .closure or (target == .js_object and isCallableValue(target))) {
@@ -8233,7 +8233,7 @@ fn constructPromise(env: *Environment, args: []ast.Value) anyerror!ast.Value {
 
 fn awaitValue(env: *Environment, value: ast.Value) anyerror!ast.Value {
     if (!promiseMod.isPromise(value)) return value;
-    if (value == .js_object) value.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
+    if (value == .js_object) value.js_object.slotSet("@@handled", .{ .boolean = true }) catch {};
     var state = promiseMod.promiseState(value);
     if (std.mem.eql(u8, state, "pending")) {
         drainPromiseJobs(env);
@@ -8332,20 +8332,20 @@ fn settleReactionChild(env: *Environment, child: ast.Value, state: []const u8, v
 
 fn processAggregateReaction(env: *Environment, reaction: *ast.ObjectValue) bool {
     const parent = reaction.properties.get("parent") orelse return true;
-    const result = reaction.properties.get("@@result") orelse return true;
+    const result = reaction.slotGet("@@result") orelse return true;
     if (!promiseMod.isPromise(parent) or !promiseMod.isPromise(result)) return true;
     if (!promiseMod.isPending(result)) return true;
 
     const state = promiseMod.promiseState(parent);
     if (std.mem.eql(u8, state, "pending")) return false;
     const parent_value = promiseMod.promiseValue(parent);
-    const kind_val = reaction.properties.get("@@kind") orelse return true;
+    const kind_val = reaction.slotGet("@@kind") orelse return true;
     const kind = if (kind_val == .string) kind_val.string else "";
-    const index_val = reaction.properties.get("@@index") orelse return true;
+    const index_val = reaction.slotGet("@@index") orelse return true;
     const index: usize = if (index_val == .integer and index_val.integer >= 0) @intCast(index_val.integer) else 0;
-    const slots_val = reaction.properties.get("@@values") orelse ast.Value{ .void = {} };
-    const remaining_val = result.js_object.properties.get("@@remaining") orelse ast.Value{ .integer = 0 };
-    const rejected_val = result.js_object.properties.get("@@rejected") orelse ast.Value{ .integer = 0 };
+    const slots_val = reaction.slotGet("@@values") orelse ast.Value{ .void = {} };
+    const remaining_val = result.js_object.slotGet("@@remaining") orelse ast.Value{ .integer = 0 };
+    const rejected_val = result.js_object.slotGet("@@rejected") orelse ast.Value{ .integer = 0 };
     var remaining: usize = if (remaining_val == .integer and remaining_val.integer > 0) @intCast(remaining_val.integer) else 0;
     var rejected: usize = if (rejected_val == .integer and rejected_val.integer > 0) @intCast(rejected_val.integer) else 0;
 
@@ -8357,7 +8357,7 @@ fn processAggregateReaction(env: *Environment, reaction: *ast.ObjectValue) bool 
         if (slots_val == .array) slots_val.array.set(index, parent_value) catch {};
         if (remaining > 0) remaining -= 1;
         if (remaining == 0) settleReactionChild(env, result, "fulfilled", slots_val);
-        result.js_object.properties.put("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
+        result.js_object.slotSet("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
         return true;
     }
 
@@ -8374,7 +8374,7 @@ fn processAggregateReaction(env: *Environment, reaction: *ast.ObjectValue) bool 
         if (slots_val == .array) slots_val.array.set(index, .{ .js_object = record }) catch {};
         if (remaining > 0) remaining -= 1;
         if (remaining == 0) settleReactionChild(env, result, "fulfilled", slots_val);
-        result.js_object.properties.put("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
+        result.js_object.slotSet("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
         return true;
     }
 
@@ -8388,7 +8388,7 @@ fn processAggregateReaction(env: *Environment, reaction: *ast.ObjectValue) bool 
             settleReactionChild(env, result, "fulfilled", parent_value);
         } else {
             rejected += 1;
-            result.js_object.properties.put("@@rejected", .{ .integer = @intCast(rejected) }) catch {};
+            result.js_object.slotSet("@@rejected", .{ .integer = @intCast(rejected) }) catch {};
             if (remaining > 0 and rejected >= remaining) {
                 settleReactionChild(env, result, "rejected", .{ .string = "AggregateError: All promises were rejected" });
             }
@@ -8401,7 +8401,7 @@ fn processAggregateReaction(env: *Environment, reaction: *ast.ObjectValue) bool 
 fn processPromiseReaction(env: *Environment, job: ast.Value) bool {
     if (job != .js_object) return true;
     const reaction = job.js_object;
-    if (reaction.properties.get("@@aggregate")) |agg_flag| {
+    if (reaction.slotGet("@@aggregate")) |agg_flag| {
         if (agg_flag == .boolean and agg_flag.boolean) return processAggregateReaction(env, reaction);
     }
     const parent = reaction.properties.get("parent") orelse return true;
@@ -8478,7 +8478,7 @@ pub fn drainPromiseJobs(env: *Environment) void {
             var callback = job;
             var tick_args: []ast.Value = &[_]ast.Value{};
             if (job == .js_object) {
-                if (job.js_object.properties.get("@@native")) |native| {
+                if (job.js_object.slotGet("@@native")) |native| {
                     if (native == .string and std.mem.eql(u8, native.string, "NextTick")) {
                         callback = job.js_object.properties.get("callback") orelse ast.Value{ .void = {} };
                         const args_value = job.js_object.properties.get("args") orelse ast.Value{ .void = {} };
@@ -8499,7 +8499,7 @@ pub fn drainPromiseJobs(env: *Environment) void {
         while (i < root.promise_jobs.items.len) {
             const job = root.promise_jobs.items[i];
             if (job == .js_object) {
-                if (job.js_object.properties.get("@@native")) |native| {
+                if (job.js_object.slotGet("@@native")) |native| {
                     if (native == .string and std.mem.eql(u8, native.string, "Microtask")) {
                         const callback = job.js_object.properties.get("callback") orelse ast.Value{ .void = {} };
                         _ = root.promise_jobs.orderedRemove(i);
@@ -8740,7 +8740,7 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
 
 fn isAccessorValue(val: ast.Value) bool {
     if (val != .js_object) return false;
-    const tag = val.js_object.properties.get("@@native") orelse return false;
+    const tag = val.js_object.slotGet("@@native") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "Accessor");
 }
 
@@ -9074,7 +9074,7 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
                     return .{ .string = text };
                 }
             }
-            if (this_val.js_object.properties.get("@@type")) |tag| {
+            if (this_val.js_object.slotGet("@@type")) |tag| {
                 if (tag == .string) {
                     // Typed arrays report their concrete constructor name
                     // (stored as @@proto_name on the prototype), not the
@@ -9082,7 +9082,7 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
                     if (std.mem.eql(u8, tag.string, "TypedArray")) {
                         var cur: ?*ast.ObjectValue = this_val.js_object.prototype;
                         while (cur) |o| {
-                            if (o.properties.get("@@proto_name")) |pn| {
+                            if (o.slotGet("@@proto_name")) |pn| {
                                 if (pn == .string) {
                                     const text = try std.fmt.allocPrint(env.allocator, "[object {s}]", .{pn.string});
                                     env.owned_strings.append(env.allocator, text) catch {};
@@ -9129,7 +9129,7 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
         const key = if (args.len > 0) try ocKeyString(args[0], env) else return .{ .boolean = false };
         if (this_val == .js_object) {
             if (!this_val.js_object.properties.contains(key)) return .{ .boolean = false };
-            if (this_val.js_object.properties.get("@@class") != null and
+            if (this_val.js_object.slotGet("@@class") != null and
                 (std.mem.eql(u8, key, "name") or std.mem.eql(u8, key, "length")))
             {
                 return .{ .boolean = false };
@@ -9181,9 +9181,9 @@ pub fn createBuiltinFunctionStub(env: *Environment, builtin_name: []const u8) !a
     const stub = try ast.ObjectValue.init(env.allocator);
     errdefer stub.deinit();
     try env.objects.append(env.allocator, stub);
-    try stub.properties.put("@@native", .{ .string = "BuiltinFunction" });
-    try stub.properties.put("@@callable", .{ .boolean = true });
-    try stub.properties.put("@@builtin", .{ .string = builtin_name });
+    try stub.slotSet("@@native", .{ .string = "BuiltinFunction" });
+    try stub.slotSet("@@callable", .{ .boolean = true });
+    try stub.slotSet("@@builtin", .{ .string = builtin_name });
     return .{ .js_object = stub };
 }
 
@@ -9191,11 +9191,11 @@ pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, meth
     const stub = try ast.ObjectValue.init(env.allocator);
     errdefer stub.deinit();
     try env.objects.append(env.allocator, stub);
-    try stub.properties.put("@@native", .{ .string = "BuiltinMethod" });
-    try stub.properties.put("@@callable", .{ .boolean = true });
-    try stub.properties.put("@@builtin", .{ .string = builtin_name });
-    try stub.properties.put("@@method", .{ .string = method_name });
-    try stub.properties.put("@@static", .{ .boolean = true });
+    try stub.slotSet("@@native", .{ .string = "BuiltinMethod" });
+    try stub.slotSet("@@callable", .{ .boolean = true });
+    try stub.slotSet("@@builtin", .{ .string = builtin_name });
+    try stub.slotSet("@@method", .{ .string = method_name });
+    try stub.slotSet("@@static", .{ .boolean = true });
     // Function-object metadata: `name` always, `length` when the
     // registration declares it.
     try stub.properties.put("name", .{ .string = method_name });
@@ -9236,16 +9236,16 @@ pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, meth
 
 pub fn createBuiltinInstanceMethodStub(env: *Environment, builtin_name: []const u8, method_name: []const u8) !ast.Value {
     const stub = try createBuiltinMethodStub(env, builtin_name, method_name);
-    try stub.js_object.properties.put("@@static", .{ .boolean = false });
+    try stub.js_object.slotSet("@@static", .{ .boolean = false });
     return stub;
 }
 
 pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, receiver: ?ast.Value, env: *Environment) anyerror!ast.Value {
-    const builtin_name = switch (stub.properties.get("@@builtin") orelse return error.NotAFunction) {
+    const builtin_name = switch (stub.slotGet("@@builtin") orelse return error.NotAFunction) {
         .string => |s| s,
         else => return error.NotAFunction,
     };
-    const method_name = switch (stub.properties.get("@@method") orelse return error.NotAFunction) {
+    const method_name = switch (stub.slotGet("@@method") orelse return error.NotAFunction) {
         .string => |s| s,
         else => return error.NotAFunction,
     };
@@ -9275,7 +9275,7 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
         }
     }
     const builtin = env.getBuiltinObject(builtin_name) orelse return error.NotAFunction;
-    const is_static = if (stub.properties.get("@@static")) |flag| flag == .boolean and flag.boolean else false;
+    const is_static = if (stub.slotGet("@@static")) |flag| flag == .boolean and flag.boolean else false;
     const method = if (is_static)
         builtin.getStaticMethod(method_name) orelse return error.NotAFunction
     else
@@ -9289,7 +9289,7 @@ pub fn invokeBuiltinMethodStub(stub: *ast.ObjectValue, args: []const ast.Value, 
     if (!is_static) {
         if (receiver) |recv| {
             if (recv == .js_object) {
-                if (recv.js_object.properties.get("@@primitive")) |prim| {
+                if (recv.js_object.slotGet("@@primitive")) |prim| {
                     switch (prim) {
                         .string, .integer, .float, .boolean => effective_receiver = prim,
                         else => {},
@@ -9541,9 +9541,9 @@ fn ocHasIndexInner(value: ast.Value, index: usize, env: ?*Environment) bool {
     if (value == .js_object) {
         // String wrapper objects: indices delegate to the primitive.
         const obj = value.js_object;
-        if (obj.properties.get("@@type")) |tag| {
+        if (obj.slotGet("@@type")) |tag| {
             if (tag == .string and std.mem.eql(u8, tag.string, "String")) {
-                if (obj.properties.get("@@primitive")) |prim| {
+                if (obj.slotGet("@@primitive")) |prim| {
                     if (prim == .string) return ocHasIndex(prim, index);
                 }
             }
@@ -9843,9 +9843,9 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
                     .void => .{ .void = {} },
                 };
             }
-            if (obj.properties.get("@@native")) |native| {
+            if (obj.slotGet("@@native")) |native| {
                 if (native == .string and std.mem.eql(u8, native.string, "BuiltinFunction")) {
-                    const builtin_name = switch (obj.properties.get("@@builtin") orelse return error.NotAFunction) {
+                    const builtin_name = switch (obj.slotGet("@@builtin") orelse return error.NotAFunction) {
                         .string => |s| s,
                         else => return error.NotAFunction,
                     };
@@ -10696,7 +10696,7 @@ test "let binding stays in TDZ until initialized" {
     try std.testing.expect(env_.isUninitialized("x"));
     try std.testing.expectError(error.Thrown, parseAndEvaluate("x", &env_));
     try std.testing.expect(env_.throw_hit);
-    try std.testing.expectEqualStrings("ReferenceError", env_.throw_value.js_object.properties.get("@@subtype").?.string);
+    try std.testing.expectEqualStrings("ReferenceError", env_.throw_value.js_object.slotGet("@@subtype").?.string);
     env_.throw_hit = false;
 
     try env_.setLet("x", .{ .integer = 5 });

@@ -345,7 +345,7 @@ fn failWs(env: *Environment, subtype: []const u8, msg: []const u8) Types.Builtin
 
 fn wsStateIndex(env: *Environment, obj: *Ast.ObjectValue) ?usize {
     _ = env;
-    const raw = obj.properties.get("@@wsState") orelse return null;
+    const raw = obj.slotGet("@@wsState") orelse return null;
     if (raw != .integer or raw.integer < 0) return null;
     return @intCast(raw.integer);
 }
@@ -371,7 +371,7 @@ pub fn WebSocketConstructor(args: []Value, env: *Environment) Types.BuiltinResul
     if (base != .value or base.value != .js_object) return .{ .value = .{ .void = {} } };
     const obj = base.value.js_object;
     if (env.getBuiltinPrototype("WebSocket")) |proto| obj.prototype = proto;
-    obj.properties.put("@@type", .{ .string = "WebSocket" }) catch {};
+    obj.slotSet("@@type", .{ .string = "WebSocket" }) catch {};
     obj.properties.put("readyState", .{ .integer = 0 }) catch {};
     obj.properties.put("binaryType", .{ .string = "blob" }) catch {};
     obj.properties.put("bufferedAmount", .{ .integer = 0 }) catch {};
@@ -386,7 +386,7 @@ pub fn WebSocketConstructor(args: []Value, env: *Environment) Types.BuiltinResul
         listeners.deinit();
         return .{ .value = .{ .js_object = obj } };
     };
-    obj.properties.put("@@wsListeners", .{ .js_object = listeners }) catch {};
+    obj.slotSet("@@wsListeners", .{ .js_object = listeners }) catch {};
     for ([_][]const u8{ "send", "close", "addEventListener", "removeEventListener" }) |name| {
         const stub = evaluator.createBuiltinInstanceMethodStub(env, "WebSocket", name) catch continue;
         obj.properties.put(name, stub) catch {};
@@ -403,7 +403,7 @@ pub fn WebSocketConstructor(args: []Value, env: *Environment) Types.BuiltinResul
         .is_active = WsState.isActive,
         .close = WsState.closeState,
     }) catch {};
-    obj.properties.put("@@wsState", .{ .integer = @intCast(root.poll_handles.items.len - 1) }) catch {};
+    obj.slotSet("@@wsState", .{ .integer = @intCast(root.poll_handles.items.len - 1) }) catch {};
     state.ws_obj = obj;
 
     if (is_wss) {
@@ -447,7 +447,7 @@ fn fireWsEvent(env: *Environment, ws_obj: *Ast.ObjectValue, ev: *Ast.ObjectValue
     if (ws_obj.properties.get(on_name)) |handler| {
         callListener(env, handler, ev_val, .{ .js_object = ws_obj });
     }
-    if (ws_obj.properties.get("@@wsListeners")) |raw| {
+    if (ws_obj.slotGet("@@wsListeners")) |raw| {
         if (raw == .js_object) {
             if (raw.js_object.properties.get(type_name)) |list| {
                 if (list == .array) {
@@ -571,7 +571,7 @@ fn wsReceiver(args: []Value, env: *Environment) ?*Ast.ObjectValue {
         _ = throwError(env, "TypeError", .{ .string = "WebSocket method called on incompatible receiver" });
         return null;
     }
-    const tag = args[0].js_object.properties.get("@@type") orelse {
+    const tag = args[0].js_object.slotGet("@@type") orelse {
         _ = throwError(env, "TypeError", .{ .string = "WebSocket method called on incompatible receiver" });
         return null;
     };
@@ -662,7 +662,7 @@ pub fn WebSocketAddEventListener(args: []Value, env: *Environment) Types.Builtin
     if (args.len < 3 or args[1] != .string or !evaluator.isCallableValue(args[2])) {
         return .{ .value = .{ .void = {} } };
     }
-    const reg = obj.properties.get("@@wsListeners") orelse return .{ .value = .{ .void = {} } };
+    const reg = obj.slotGet("@@wsListeners") orelse return .{ .value = .{ .void = {} } };
     if (reg != .js_object) return .{ .value = .{ .void = {} } };
     const map = reg.js_object;
     var list = map.properties.get(args[1].string) orelse blk: {
@@ -685,7 +685,7 @@ pub fn WebSocketAddEventListener(args: []Value, env: *Environment) Types.Builtin
 pub fn WebSocketRemoveEventListener(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = wsReceiver(args, env) orelse return .{ .value = .{ .void = {} } };
     if (args.len < 3 or args[1] != .string) return .{ .value = .{ .void = {} } };
-    const reg = obj.properties.get("@@wsListeners") orelse return .{ .value = .{ .void = {} } };
+    const reg = obj.slotGet("@@wsListeners") orelse return .{ .value = .{ .void = {} } };
     if (reg != .js_object) return .{ .value = .{ .void = {} } };
     const list = reg.js_object.properties.get(args[1].string) orelse return .{ .value = .{ .void = {} } };
     if (list != .array) return .{ .value = .{ .void = {} } };

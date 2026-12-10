@@ -21,7 +21,7 @@ fn newObject(env: *Environment, tag: []const u8) ?*ObjectValue {
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     return obj;
 }
 
@@ -42,10 +42,10 @@ fn bytesArray(env: *Environment, bytes: []const u8) ?*Types.ArrayObject {
 
 fn blobBytesOf(value: Value) ?*Types.ArrayObject {
     if (value != .js_object) return null;
-    const tag = value.js_object.properties.get("@@type") orelse return null;
+    const tag = value.js_object.slotGet("@@type") orelse return null;
     if (tag != .string) return null;
     if (!std.mem.eql(u8, tag.string, "Blob") and !std.mem.eql(u8, tag.string, "File")) return null;
-    const bytes = value.js_object.properties.get("@@bytes") orelse return null;
+    const bytes = value.js_object.slotGet("@@bytes") orelse return null;
     return if (bytes == .array) bytes.array else null;
 }
 
@@ -72,9 +72,9 @@ fn appendValueBytes(env: *Environment, out: *std.ArrayList(u8), value: Value) !v
         return;
     }
     if (value == .js_object) {
-        const tag = value.js_object.properties.get("@@type");
+        const tag = value.js_object.slotGet("@@type");
         if (tag != null and tag.? == .string and std.mem.eql(u8, tag.?.string, "Buffer")) {
-            if (value.js_object.properties.get("@@bytes")) |bytes| {
+            if (value.js_object.slotGet("@@bytes")) |bytes| {
                 if (bytes == .array) for (bytes.array.elements.items) |item| {
                     const n: i64 = switch (item) { .integer => |v| v, .float => |v| @as(i64, @intFromFloat(v)), else => 0 };
                     try out.append(env.allocator, @intCast(n & 0xff));
@@ -97,7 +97,7 @@ fn mimeType(env: *Environment, options: Value) []const u8 {
 fn makeBlob(env: *Environment, bytes: []const u8, mime: []const u8, tag: []const u8) ?*ObjectValue {
     const obj = newObject(env, tag) orelse return null;
     const arr = bytesArray(env, bytes) orelse return obj;
-    obj.properties.put("@@bytes", .{ .array = arr }) catch {};
+    obj.slotSet("@@bytes", .{ .array = arr }) catch {};
     obj.properties.put("size", .{ .integer = @intCast(bytes.len) }) catch {};
     obj.properties.put("type", .{ .string = mime }) catch {};
     for ([_][]const u8{ "text", "arrayBuffer", "bytes", "slice" }) |name| {
@@ -223,7 +223,7 @@ pub const FILE_OBJECT = Types.BuiltinObjectImpl{ .name = "File", .methods = &BLO
 
 fn entriesOf(value: Value) ?*Types.ArrayObject {
     if (value != .js_object) return null;
-    const entries = value.js_object.properties.get("@@entries") orelse return null;
+    const entries = value.js_object.slotGet("@@entries") orelse return null;
     return if (entries == .array) entries.array else null;
 }
 
@@ -249,7 +249,7 @@ pub fn FormDataConstructor(args: []Value, env: *Environment) Types.BuiltinResult
     _ = args;
     const obj = newObject(env, "FormData") orelse return .{ .value = .{ .void = {} } };
     const entries = newArray(env) orelse return .{ .value = .{ .js_object = obj } };
-    obj.properties.put("@@entries", .{ .array = entries }) catch {};
+    obj.slotSet("@@entries", .{ .array = entries }) catch {};
     for ([_][]const u8{ "append", "set", "delete", "get", "getAll", "has", "entries", "keys", "values", "forEach" }) |name| {
         const stub = @import("../evaluator.zig").createBuiltinInstanceMethodStub(env, "FormData", name) catch continue;
         obj.properties.put(name, stub) catch {};

@@ -29,7 +29,7 @@ fn truthyDone(value: Value) bool {
 
 fn rememberRecord(env: *Environment, rec: *ast.ObjectValue, key: []const u8) Value {
     if (key.len == 0) return .{ .js_object = rec };
-    rec.properties.put("@@key", .{ .string = key }) catch {};
+    rec.slotSet("@@key", .{ .string = key }) catch {};
     const gen_env = env.generatorEnv();
     if (gen_env.pattern_record_count < gen_env.pattern_records.len) {
         const i = gen_env.pattern_record_count;
@@ -55,10 +55,10 @@ fn findRecord(env: *Environment, key: []const u8) ?*ast.ObjectValue {
 fn makeRecord(env: *Environment, iterator: Value, next_fn: Value) !*ast.ObjectValue {
     var rec = try ast.ObjectValue.init(env.allocator);
     errdefer rec.deinit();
-    try rec.properties.put("@@iter", iterator);
-    try rec.properties.put("@@next", next_fn);
-    try rec.properties.put("@@done", .{ .boolean = false });
-    try rec.properties.put("@@kind", .{ .string = "object" });
+    try rec.slotSet("@@iter", iterator);
+    try rec.slotSet("@@next", next_fn);
+    try rec.slotSet("@@done", .{ .boolean = false });
+    try rec.slotSet("@@kind", .{ .string = "object" });
     try env.objects.append(env.allocator, rec);
     return rec;
 }
@@ -66,16 +66,16 @@ fn makeRecord(env: *Environment, iterator: Value, next_fn: Value) !*ast.ObjectVa
 fn makeStringRecord(env: *Environment, source: []const u8) !*ast.ObjectValue {
     var rec = try ast.ObjectValue.init(env.allocator);
     errdefer rec.deinit();
-    try rec.properties.put("@@kind", .{ .string = "string" });
-    try rec.properties.put("@@string", .{ .string = source });
-    try rec.properties.put("@@index", .{ .integer = 0 });
-    try rec.properties.put("@@done", .{ .boolean = false });
+    try rec.slotSet("@@kind", .{ .string = "string" });
+    try rec.slotSet("@@string", .{ .string = source });
+    try rec.slotSet("@@index", .{ .integer = 0 });
+    try rec.slotSet("@@done", .{ .boolean = false });
     try env.objects.append(env.allocator, rec);
     return rec;
 }
 
 fn recordKind(rec: *ast.ObjectValue) []const u8 {
-    const kind = rec.properties.get("@@kind") orelse return "object";
+    const kind = rec.slotGet("@@kind") orelse return "object";
     return switch (kind) {
         .string => |s| s,
         else => "object",
@@ -84,50 +84,50 @@ fn recordKind(rec: *ast.ObjectValue) []const u8 {
 
 fn nextFromString(env: *Environment, rec: *ast.ObjectValue) !Step {
     _ = env;
-    const source = switch (rec.properties.get("@@string") orelse return .{ .done = true, .value = .{ .void = {} } }) {
+    const source = switch (rec.slotGet("@@string") orelse return .{ .done = true, .value = .{ .void = {} } }) {
         .string => |s| s,
         else => "",
     };
-    const index = switch (rec.properties.get("@@index") orelse Value{ .integer = 0 }) {
+    const index = switch (rec.slotGet("@@index") orelse Value{ .integer = 0 }) {
         .integer => |n| if (n >= 0) @as(usize, @intCast(n)) else 0,
         else => 0,
     };
     if (index >= source.len) {
-        try rec.properties.put("@@done", .{ .boolean = true });
+        try rec.slotSet("@@done", .{ .boolean = true });
         return .{ .done = true, .value = .{ .void = {} } };
     }
     const cp_len = std.unicode.utf8ByteSequenceLength(source[index]) catch 1;
     const end = @min(index + cp_len, source.len);
-    try rec.properties.put("@@index", .{ .integer = @intCast(end) });
+    try rec.slotSet("@@index", .{ .integer = @intCast(end) });
     return .{ .done = false, .value = .{ .string = source[index..end] } };
 }
 
 const Step = struct { done: bool, value: Value };
 
 fn nextInternal(env: *Environment, rec: *ast.ObjectValue) anyerror!Step {
-    if (rec.properties.get("@@done")) |done| {
+    if (rec.slotGet("@@done")) |done| {
         if (truthyDone(done)) return .{ .done = true, .value = .{ .void = {} } };
     }
     if (std.mem.eql(u8, recordKind(rec), "string")) return try nextFromString(env, rec);
-    const iterator = rec.properties.get("@@iter") orelse {
+    const iterator = rec.slotGet("@@iter") orelse {
         _ = throwType(env, "Iterator record is invalid");
         return error.Thrown;
     };
     var step: Value = undefined;
     if (iterator == .generator) {
         step = evaluator.evaluateGeneratorNext(iterator.generator, env) catch |err| {
-            rec.properties.put("@@done", .{ .boolean = true }) catch {};
+            rec.slotSet("@@done", .{ .boolean = true }) catch {};
             return err;
         };
     } else if (iterator == .iterator) {
         step = iterator.iterator.next(env.allocator, &env.arrays, &env.objects);
     } else {
-        const next_fn = rec.properties.get("@@next") orelse {
+        const next_fn = rec.slotGet("@@next") orelse {
             _ = throwType(env, "Iterator has no next method");
             return error.Thrown;
         };
         step = evaluator.callFunctionValue(next_fn, &[_]Value{}, env, iterator) catch |err| {
-            rec.properties.put("@@done", .{ .boolean = true }) catch {};
+            rec.slotSet("@@done", .{ .boolean = true }) catch {};
             return err;
         };
     }
@@ -137,7 +137,7 @@ fn nextInternal(env: *Environment, rec: *ast.ObjectValue) anyerror!Step {
     }
     const done_val = (try getProp(env, step.js_object, "done")) orelse Value{ .void = {} };
     if (truthyDone(done_val)) {
-        try rec.properties.put("@@done", .{ .boolean = true });
+        try rec.slotSet("@@done", .{ .boolean = true });
         return .{ .done = true, .value = .{ .void = {} } };
     }
     const value = (try getProp(env, step.js_object, "value")) orelse Value{ .void = {} };
@@ -188,7 +188,7 @@ pub fn DestructureNext(args: []Value, env: *Environment) BuiltinResult {
     const index: usize = if (args.len > 1 and args[1] == .integer and args[1].integer >= 0) @intCast(args[1].integer) else 0;
     const cache_key = std.fmt.allocPrint(env.allocator, "@@step{d}", .{index}) catch return .{ .value = .{ .void = {} } };
     env.root().owned_strings.append(env.allocator, cache_key) catch {};
-    if (rec.properties.get(cache_key)) |cached| return .{ .value = cached };
+    if (rec.slotGet(cache_key)) |cached| return .{ .value = cached };
     const step = nextInternal(env, rec) catch return .{ .value = .{ .void = {} } };
     var arr = ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
     errdefer arr.deinit();
@@ -205,7 +205,7 @@ pub fn DestructureNext(args: []Value, env: *Environment) BuiltinResult {
         return .{ .value = .{ .void = {} } };
     };
     const out = Value{ .array = arr };
-    rec.properties.put(cache_key, out) catch {};
+    rec.slotSet(cache_key, out) catch {};
     return .{ .value = out };
 }
 
@@ -215,7 +215,7 @@ pub fn DestructureRest(args: []Value, env: *Environment) BuiltinResult {
     const index: usize = if (args.len > 1 and args[1] == .integer and args[1].integer >= 0) @intCast(args[1].integer) else 0;
     const cache_key = std.fmt.allocPrint(env.allocator, "@@rest{d}", .{index}) catch return .{ .value = .{ .void = {} } };
     env.root().owned_strings.append(env.allocator, cache_key) catch {};
-    if (rec.properties.get(cache_key)) |cached| return .{ .value = cached };
+    if (rec.slotGet(cache_key)) |cached| return .{ .value = cached };
     var arr = ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
     errdefer arr.deinit();
     while (true) {
@@ -234,7 +234,7 @@ pub fn DestructureRest(args: []Value, env: *Environment) BuiltinResult {
         return .{ .value = .{ .void = {} } };
     };
     const out = Value{ .array = arr };
-    rec.properties.put(cache_key, out) catch {};
+    rec.slotSet(cache_key, out) catch {};
     return .{ .value = out };
 }
 
@@ -244,7 +244,7 @@ fn restoreThrow(env: *Environment, value: Value) void {
 }
 
 fn forgetRecord(env: *Environment, rec: *ast.ObjectValue) void {
-    const key = switch (rec.properties.get("@@key") orelse return) {
+    const key = switch (rec.slotGet("@@key") orelse return) {
         .string => |s| s,
         else => return,
     };
@@ -270,13 +270,13 @@ pub fn DestructureClose(args: []Value, env: *Environment) BuiltinResult {
     if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
     const rec = args[0].js_object;
     forgetRecord(env, rec);
-    if (rec.properties.get("@@done")) |done| {
+    if (rec.slotGet("@@done")) |done| {
         if (truthyDone(done)) return .{ .value = .{ .void = {} } };
     }
-    rec.properties.put("@@done", .{ .boolean = true }) catch return .{ .value = .{ .void = {} } };
+    rec.slotSet("@@done", .{ .boolean = true }) catch return .{ .value = .{ .void = {} } };
     const had_throw = env.throw_hit;
     const original = env.throw_value;
-    const iterator = rec.properties.get("@@iter") orelse return .{ .value = .{ .void = {} } };
+    const iterator = rec.slotGet("@@iter") orelse return .{ .value = .{ .void = {} } };
     if (iterator != .js_object) {
         if (had_throw) restoreThrow(env, original);
         return .{ .value = .{ .void = {} } };

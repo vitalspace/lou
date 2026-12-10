@@ -13,10 +13,10 @@ const intl = @import("../intl/intl.zig");
 
 /// Extract the numeric value from a Number wrapper js_object.
 fn extractNumberFromWrapper(obj: *const Types.ObjectValue) ?Types.Value {
-    if (obj.properties.get("@@type")) |tag| {
+    if (obj.slotGet("@@type")) |tag| {
         if (tag != .string or !std.mem.eql(u8, tag.string, "Number")) return null;
     } else return null;
-    const prim = obj.properties.get("@@primitive") orelse return null;
+    const prim = obj.slotGet("@@primitive") orelse return null;
     if (prim != .integer and prim != .float) return null;
     return prim;
 }
@@ -47,8 +47,8 @@ pub fn makeNumberWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value 
     errdefer env.allocator.free(tag);
     try env.owned_strings.append(env.allocator, tag);
     obj.prototype = env.getBuiltinPrototype("Number");
-    try obj.properties.put("@@type", .{ .string = tag });
-    try obj.properties.put("@@primitive", v);
+    try obj.slotSet("@@type", .{ .string = tag });
+    try obj.slotSet("@@primitive", v);
     try env.objects.append(env.allocator, obj);
     return Types.Value{ .js_object = obj };
 }

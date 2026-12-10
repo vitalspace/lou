@@ -639,8 +639,8 @@ fn expectSyntaxError(env: *Types.Environment) !void {
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
     const err = env.throw_value.js_object;
-    try testing.expectEqualStrings("Error", err.properties.get("@@type").?.string);
-    try testing.expectEqualStrings("SyntaxError", err.properties.get("@@subtype").?.string);
+    try testing.expectEqualStrings("Error", err.slotGet("@@type").?.string);
+    try testing.expectEqualStrings("SyntaxError", err.slotGet("@@subtype").?.string);
     try testing.expectEqualStrings("SyntaxError", errorNameString(err));
     const message = err.properties.get("message").?.string;
     try testing.expect(std.mem.startsWith(u8, message, "JSON.parse:"));
@@ -912,7 +912,7 @@ test "Parse: TypeError when reviver arg is not a function" {
     _ = Parse(&args, &env);
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
-    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("@@subtype").?.string);
+    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.slotGet("@@subtype").?.string);
     try testing.expectEqualStrings("TypeError", errorNameString(env.throw_value.js_object));
 }
 

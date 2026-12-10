@@ -42,7 +42,7 @@ fn keyString(env: *Types.Environment, v: Types.Value) ?[]const u8 {
 
 fn isAccessor(v: Types.Value) bool {
     if (v != .js_object) return false;
-    const native = v.js_object.properties.get("@@native") orelse return false;
+    const native = v.js_object.slotGet("@@native") orelse return false;
     return native == .string and std.mem.eql(u8, native.string, "Accessor");
 }
 

@@ -17,7 +17,7 @@ const STATE_REJECTED = "rejected";
 
 pub fn isPromise(value: Types.Value) bool {
     if (value != .js_object) return false;
-    const tag = value.js_object.properties.get("@@type") orelse return false;
+    const tag = value.js_object.slotGet("@@type") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "Promise");
 }
 
@@ -27,13 +27,13 @@ pub fn isPending(value: Types.Value) bool {
 
 pub fn promiseState(value: Types.Value) []const u8 {
     if (value != .js_object) return STATE_PENDING;
-    const state = value.js_object.properties.get("@@promise_state") orelse return STATE_PENDING;
+    const state = value.js_object.slotGet("@@promise_state") orelse return STATE_PENDING;
     return if (state == .string) state.string else STATE_PENDING;
 }
 
 pub fn promiseValue(value: Types.Value) Types.Value {
     if (value != .js_object) return .{ .void = {} };
-    return value.js_object.properties.get("@@promise_value") orelse .{ .void = {} };
+    return value.js_object.slotGet("@@promise_value") orelse .{ .void = {} };
 }
 
 fn makeObject(env: *Types.Environment) !*ast.ObjectValue {
@@ -46,9 +46,9 @@ fn makeObject(env: *Types.Environment) !*ast.ObjectValue {
 pub fn createPromise(env: *Types.Environment, state: []const u8, value: Types.Value) Types.Value {
     const obj = makeObject(env) catch return .{ .void = {} };
     obj.prototype = env.getBuiltinPrototype("Promise");
-    obj.properties.put("@@type", .{ .string = "Promise" }) catch {};
-    obj.properties.put("@@promise_state", .{ .string = state }) catch {};
-    obj.properties.put("@@promise_value", value) catch {};
+    obj.slotSet("@@type", .{ .string = "Promise" }) catch {};
+    obj.slotSet("@@promise_state", .{ .string = state }) catch {};
+    obj.slotSet("@@promise_value", value) catch {};
     return .{ .js_object = obj };
 }
 
@@ -66,14 +66,14 @@ pub fn createRejected(env: *Types.Environment, reason: Types.Value) Types.Value 
 }
 
 fn setState(promise: *ast.ObjectValue, state: []const u8, value: Types.Value) void {
-    promise.properties.put("@@promise_state", .{ .string = state }) catch {};
-    promise.properties.put("@@promise_value", value) catch {};
+    promise.slotSet("@@promise_state", .{ .string = state }) catch {};
+    promise.slotSet("@@promise_value", value) catch {};
 }
 
 fn enqueuePassThrough(env: *Types.Environment, parent: Types.Value, child: Types.Value) void {
-    if (parent == .js_object) parent.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
+    if (parent == .js_object) parent.js_object.slotSet("@@handled", .{ .boolean = true }) catch {};
     const reaction = makeObject(env) catch return;
-    reaction.properties.put("@@type", .{ .string = "PromiseReaction" }) catch {};
+    reaction.slotSet("@@type", .{ .string = "PromiseReaction" }) catch {};
     reaction.properties.put("parent", parent) catch {};
     reaction.properties.put("child", child) catch {};
     const root = env.root();
@@ -111,23 +111,23 @@ pub fn rejectPromise(promise: *ast.ObjectValue, reason: Types.Value) void {
 
 pub fn makeResolver(env: *Types.Environment, target: Types.Value, reject: bool) Types.Value {
     const obj = makeObject(env) catch return .{ .void = {} };
-    obj.properties.put("@@type", .{ .string = "PromiseResolver" }) catch {};
-    obj.properties.put("@@callable", .{ .boolean = true }) catch {};
-    obj.properties.put("@@promise", target) catch {};
-    obj.properties.put("@@reject", .{ .boolean = reject }) catch {};
+    obj.slotSet("@@type", .{ .string = "PromiseResolver" }) catch {};
+    obj.slotSet("@@callable", .{ .boolean = true }) catch {};
+    obj.slotSet("@@promise", target) catch {};
+    obj.slotSet("@@reject", .{ .boolean = reject }) catch {};
     return .{ .js_object = obj };
 }
 
 pub fn isResolver(value: Types.Value) bool {
     if (value != .js_object) return false;
-    const tag = value.js_object.properties.get("@@type") orelse return false;
+    const tag = value.js_object.slotGet("@@type") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "PromiseResolver");
 }
 
 pub fn callResolver(env: *Types.Environment, obj: *ast.ObjectValue, args: []const Types.Value) void {
-    const target = obj.properties.get("@@promise") orelse return;
+    const target = obj.slotGet("@@promise") orelse return;
     if (!isPromise(target)) return;
-    const reject = obj.properties.get("@@reject") orelse ast.Value{ .boolean = false };
+    const reject = obj.slotGet("@@reject") orelse ast.Value{ .boolean = false };
     const value = if (args.len > 0) args[0] else Types.Value{ .void = {} };
     if (reject == .boolean and reject.boolean) {
         rejectPromise(target.js_object, value);
@@ -139,10 +139,10 @@ pub fn callResolver(env: *Types.Environment, obj: *ast.ObjectValue, args: []cons
 fn queuedReaction(env: *Types.Environment, parent: Types.Value, on_fulfilled: ?Types.Value, on_rejected: ?Types.Value, on_finally: ?Types.Value) Types.Value {
     // Any observation counts as handling for unhandled-rejection detection;
     // the missing onRejected case is still covered by the child rejection.
-    if (parent == .js_object) parent.js_object.properties.put("@@handled", .{ .boolean = true }) catch {};
+    if (parent == .js_object) parent.js_object.slotSet("@@handled", .{ .boolean = true }) catch {};
     const child = createPending(env);
     const reaction = makeObject(env) catch return child;
-    reaction.properties.put("@@type", .{ .string = "PromiseReaction" }) catch {};
+    reaction.slotSet("@@type", .{ .string = "PromiseReaction" }) catch {};
     reaction.properties.put("parent", parent) catch {};
     reaction.properties.put("child", child) catch {};
     if (on_fulfilled) |f| reaction.properties.put("onFulfilled", f) catch {};
@@ -233,15 +233,15 @@ fn enqueueAggregateJob(
     rejected: usize,
 ) void {
     const reaction = makeObject(env) catch return;
-    reaction.properties.put("@@type", .{ .string = "PromiseAggregateReaction" }) catch {};
-    reaction.properties.put("@@aggregate", .{ .boolean = true }) catch {};
+    reaction.slotSet("@@type", .{ .string = "PromiseAggregateReaction" }) catch {};
+    reaction.slotSet("@@aggregate", .{ .boolean = true }) catch {};
     reaction.properties.put("parent", parent) catch {};
-    reaction.properties.put("@@result", result) catch {};
-    reaction.properties.put("@@kind", .{ .string = kind }) catch {};
-    reaction.properties.put("@@index", .{ .integer = @intCast(index) }) catch {};
-    reaction.properties.put("@@values", values) catch {};
-    reaction.properties.put("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
-    reaction.properties.put("@@rejected", .{ .integer = @intCast(rejected) }) catch {};
+    reaction.slotSet("@@result", result) catch {};
+    reaction.slotSet("@@kind", .{ .string = kind }) catch {};
+    reaction.slotSet("@@index", .{ .integer = @intCast(index) }) catch {};
+    reaction.slotSet("@@values", values) catch {};
+    reaction.slotSet("@@remaining", .{ .integer = @intCast(remaining) }) catch {};
+    reaction.slotSet("@@rejected", .{ .integer = @intCast(rejected) }) catch {};
     const root = env.root();
     root.promise_jobs.append(root.allocator, .{ .js_object = reaction }) catch {};
 }
@@ -249,8 +249,8 @@ fn enqueueAggregateJob(
 fn aggregateStart(env: *Types.Environment, values: []const Types.Value, kind: []const u8) Types.Value {
     const result = createPending(env);
     if (result == .js_object) {
-        result.js_object.properties.put("@@remaining", .{ .integer = @intCast(values.len) }) catch {};
-        result.js_object.properties.put("@@rejected", .{ .integer = 0 }) catch {};
+        result.js_object.slotSet("@@remaining", .{ .integer = @intCast(values.len) }) catch {};
+        result.js_object.slotSet("@@rejected", .{ .integer = 0 }) catch {};
     }
     if (values.len == 0) {
         if (std.mem.eql(u8, kind, "any")) return createRejected(env, .{ .string = "AggregateError: All promises were rejected" });
@@ -287,7 +287,7 @@ pub fn PromiseAny(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
 fn isCallableValue(value: Types.Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null,
+        .js_object => |obj| obj.slotGet("@@callable") != null,
         else => false,
     };
 }

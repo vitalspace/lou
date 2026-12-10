@@ -20,7 +20,7 @@ pub fn MapConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
     };
 
     obj.prototype = env.getBuiltinPrototype("Map");
-    obj.properties.put("@@type", .{ .string = "Map" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Map" }) catch {};
     obj.slotSet("@@mapEntries", .{ .array = entries_arr }) catch {};
     obj.hideInternalKeys();
 
@@ -82,6 +82,6 @@ test "Map constructor creates empty map" {
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
     const obj = result.value.js_object;
-    try testing.expect(obj.properties.get("@@type") != null);
-    try testing.expectEqualSlices(u8, "Map", obj.properties.get("@@type").?.string);
+    try testing.expect(obj.slotGet("@@type") != null);
+    try testing.expectEqualSlices(u8, "Map", obj.slotGet("@@type").?.string);
 }

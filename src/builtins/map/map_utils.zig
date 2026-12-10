@@ -8,7 +8,7 @@ pub fn getMap(args: []Types.Value) ?Types.Value {
     if (args.len == 0) return null;
     const obj = args[0];
     if (obj != .js_object) return null;
-    const t = obj.js_object.properties.get("@@type") orelse return null;
+    const t = obj.js_object.slotGet("@@type") orelse return null;
     if (t != .string or !std.mem.eql(u8, t.string, "Map")) return null;
     return obj;
 }

@@ -52,7 +52,7 @@ const TAG_PASSTHROUGH = "NodePassThrough";
 
 fn isStreamObject(value: Value) bool {
     if (value != .js_object) return false;
-    const tag = value.js_object.properties.get("@@type") orelse return false;
+    const tag = value.js_object.slotGet("@@type") orelse return false;
     if (tag != .string) return false;
     const t = tag.string;
     return std.mem.eql(u8, t, TAG_STREAM) or std.mem.eql(u8, t, TAG_READABLE) or
@@ -70,7 +70,7 @@ fn receiverOf(args: []Value, env: *Environment) ?*Ast.ObjectValue {
 }
 
 fn propBool(obj: *Ast.ObjectValue, key: []const u8, default: bool) bool {
-    const v = obj.properties.get(key) orelse return default;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return default;
     return switch (v) {
         .boolean => |b| b,
         else => default,
@@ -78,11 +78,11 @@ fn propBool(obj: *Ast.ObjectValue, key: []const u8, default: bool) bool {
 }
 
 fn setBool(obj: *Ast.ObjectValue, key: []const u8, v: bool) void {
-    obj.properties.put(key, .{ .boolean = v }) catch {};
+    obj.slotSet(key, .{ .boolean = v }) catch {};
 }
 
 fn propInt(obj: *Ast.ObjectValue, key: []const u8, default: i64) i64 {
-    const v = obj.properties.get(key) orelse return default;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return default;
     return switch (v) {
         .integer => |i| i,
         else => default,
@@ -90,12 +90,12 @@ fn propInt(obj: *Ast.ObjectValue, key: []const u8, default: i64) i64 {
 }
 
 fn propString(obj: *Ast.ObjectValue, key: []const u8) ?[]const u8 {
-    const v = obj.properties.get(key) orelse return null;
+    const v = obj.slotGet(key) orelse obj.properties.get(key) orelse return null;
     return if (v == .string) v.string else null;
 }
 
 fn ensureArray(env: *Environment, obj: *Ast.ObjectValue, key: []const u8) ?*Ast.ArrayObject {
-    if (obj.properties.get(key)) |raw| {
+    if (obj.slotGet(key)) |raw| {
         if (raw == .array) return raw.array;
     }
     const arr = Ast.ArrayObject.init(env.allocator) catch return null;
@@ -103,7 +103,7 @@ fn ensureArray(env: *Environment, obj: *Ast.ObjectValue, key: []const u8) ?*Ast.
         arr.deinit();
         return null;
     };
-    obj.properties.put(key, .{ .array = arr }) catch {};
+    obj.slotSet(key, .{ .array = arr }) catch {};
     return arr;
 }
 
@@ -141,7 +141,7 @@ fn findMethod(obj: *Ast.ObjectValue, name: []const u8) ?Value {
     while (cur) |o| {
         if (o.properties.get(name)) |v| {
             if (v == .js_object) {
-                if (v.js_object.properties.get("@@native")) |native| {
+                if (v.js_object.slotGet("@@native")) |native| {
                     if (native == .string and std.mem.eql(u8, native.string, "Accessor")) return null;
                 }
             }
@@ -164,7 +164,7 @@ fn byteLenOf(chunk: Value) usize {
         .array => |a| a.elements.items.len,
         .js_object => |o| blk: {
             if (typedArrayMod.rawBytes(chunk)) |raw| break :blk raw.len;
-            if (o.properties.get("@@bytes")) |bytes| {
+            if (o.slotGet("@@bytes")) |bytes| {
                 if (bytes == .array) break :blk bytes.array.elements.items.len;
             }
             if (o.properties.get("length")) |len| {
@@ -278,7 +278,7 @@ fn destroyStream(env: *Environment, obj: *Ast.ObjectValue, err: ?Value) void {
     const effective_err: Value = err orelse makeErrorWithCode(env, "Stream was prematurely closed", "ERR_STREAM_PREMATURE_CLOSE");
     rejectPending(env, obj, effective_err);
     if (err != null) {
-        obj.properties.put("@@error", err.?) catch {};
+        obj.slotSet("@@error", err.?) catch {};
         emit(env, obj, "error", &.{err.?});
         if (env.throw_hit) return;
     }
@@ -303,7 +303,7 @@ fn dataValueFor(env: *Environment, obj: *Ast.ObjectValue, chunk: Value) Value {
         .js_object => |o| {
             if (typedArrayMod.rawBytes(chunk)) |raw| {
                 bytes.appendSlice(env.allocator, raw) catch {};
-            } else if (o.properties.get("@@bytes")) |raw| {
+            } else if (o.slotGet("@@bytes")) |raw| {
                 if (raw == .array) {
                     for (raw.array.elements.items) |el| {
                         if (el == .integer and el.integer >= 0 and el.integer <= 255) {
@@ -422,7 +422,7 @@ fn bindHandler(env: *Environment, method: []const u8, bound_this: Value, bound_a
     const bound = functionMod.makeBoundFunction(env, stub, bound_this, bound_args);
     // events.On/addListenerImpl gate on isCallableValue, which requires
     // an @@callable marker on js_objects (bound wrappers lack one).
-    bound.properties.put("@@callable", .{ .boolean = true }) catch {};
+    bound.slotSet("@@callable", .{ .boolean = true }) catch {};
     return .{ .js_object = bound };
 }
 
@@ -538,7 +538,7 @@ fn doFinishWritable(env: *Environment, obj: *Ast.ObjectValue) void {
     setBool(obj, "@@finished", true);
     emit(env, obj, "finish", &.{});
     if (env.throw_hit) return;
-    if (obj.properties.get("@@endCallback")) |cb| {
+    if (obj.slotGet("@@endCallback")) |cb| {
         if (evaluator.isCallableValue(cb)) {
             if (callFn(cb, &[_]Value{}, env, .{ .js_object = obj }) ) |_| {} else |_| {}
             if (env.throw_hit) return;
@@ -601,7 +601,7 @@ fn processWritable(env: *Environment, obj: *Ast.ObjectValue) void {
             return;
         }
         if (!invoked) {
-            if (obj.properties.get("@@peer")) |peer| {
+            if (obj.slotGet("@@peer")) |peer| {
                 if (peer == .js_object) _ = pushChunkInternal(env, peer.js_object, chunk);
             }
             completeWrite(env, obj, item, null);
@@ -643,8 +643,8 @@ fn makeStream(env: *Environment, tag: []const u8, impl_name: []const u8, readabl
     if (base != .value or base.value != .js_object) return null;
     const obj = base.value.js_object;
     if (env.getBuiltinPrototype(impl_name)) |proto| obj.prototype = proto;
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
-    obj.properties.put("@@stream", .{ .boolean = true }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@stream", .{ .boolean = true }) catch {};
 
     var object_mode = false;
     var hwm_readable: i64 = default_hwm;
@@ -674,7 +674,7 @@ fn makeStream(env: *Environment, tag: []const u8, impl_name: []const u8, readabl
             if (v == .float) hwm_writable = @intFromFloat(v.float);
         }
         if (o.properties.get("encoding")) |v| {
-            if (v == .string) obj.properties.put("@@encoding", v) catch {};
+            if (v == .string) obj.slotSet("@@encoding", v) catch {};
         }
         const opt_fns = [_]struct { key: []const u8, prop: []const u8 }{
             .{ .key = "read", .prop = "_read" },
@@ -692,9 +692,9 @@ fn makeStream(env: *Environment, tag: []const u8, impl_name: []const u8, readabl
         if (hwm_readable == default_hwm) hwm_readable = 16;
         if (hwm_writable == default_hwm) hwm_writable = 16;
     }
-    obj.properties.put("@@objectMode", .{ .boolean = object_mode }) catch {};
-    obj.properties.put("@@hwmR", .{ .integer = hwm_readable }) catch {};
-    obj.properties.put("@@hwmW", .{ .integer = hwm_writable }) catch {};
+    obj.slotSet("@@objectMode", .{ .boolean = object_mode }) catch {};
+    obj.slotSet("@@hwmR", .{ .integer = hwm_readable }) catch {};
+    obj.slotSet("@@hwmW", .{ .integer = hwm_writable }) catch {};
     obj.properties.put("readableHighWaterMark", .{ .integer = hwm_readable }) catch {};
     obj.properties.put("writableHighWaterMark", .{ .integer = hwm_writable }) catch {};
     if (readable) {
@@ -855,7 +855,7 @@ pub fn ReadableIsPaused(args: []Value, env: *Environment) Types.BuiltinResult {
 pub fn ReadableSetEncoding(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = receiverOf(args, env) orelse return .{ .value = .{ .void = {} } };
     if (args.len > 1 and args[1] == .string) {
-        obj.properties.put("@@encoding", args[1]) catch {};
+        obj.slotSet("@@encoding", args[1]) catch {};
     }
     resumeStream(env, obj);
     return .{ .value = args[0] };
@@ -942,7 +942,7 @@ pub fn AsyncIteratorNext(args: []Value, env: *Environment) Types.BuiltinResult {
             return .{ .value = promise };
         }
     }
-    if (obj.properties.get("@@error")) |err| {
+    if (obj.slotGet("@@error")) |err| {
         promiseMod.rejectPromise(promise.js_object, err);
         return .{ .value = promise };
     }
@@ -1219,10 +1219,10 @@ pub fn WritableEnd(args: []Value, env: *Environment) Types.BuiltinResult {
         const parsed = parseWriteArgs(args, 1);
         enqueueWrite(env, obj, parsed.chunk, parsed.encoding, .{ .void = {} });
         if (evaluator.isCallableValue(parsed.callback)) {
-            obj.properties.put("@@endCallback", parsed.callback) catch {};
+            obj.slotSet("@@endCallback", parsed.callback) catch {};
         }
     } else if (args.len > 1 and evaluator.isCallableValue(args[1])) {
-        obj.properties.put("@@endCallback", args[1]) catch {};
+        obj.slotSet("@@endCallback", args[1]) catch {};
     }
     setBool(obj, "@@writableEnded", true);
     processWritable(env, obj);
@@ -1231,14 +1231,14 @@ pub fn WritableEnd(args: []Value, env: *Environment) Types.BuiltinResult {
 
 pub fn WritableCork(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = receiverOf(args, env) orelse return .{ .value = .{ .void = {} } };
-    obj.properties.put("@@corked", .{ .integer = propInt(obj, "@@corked", 0) + 1 }) catch {};
+    obj.slotSet("@@corked", .{ .integer = propInt(obj, "@@corked", 0) + 1 }) catch {};
     return .{ .value = args[0] };
 }
 
 pub fn WritableUncork(args: []Value, env: *Environment) Types.BuiltinResult {
     const obj = receiverOf(args, env) orelse return .{ .value = .{ .void = {} } };
     const corked = propInt(obj, "@@corked", 0);
-    obj.properties.put("@@corked", .{ .integer = @max(corked - 1, 0) }) catch {};
+    obj.slotSet("@@corked", .{ .integer = @max(corked - 1, 0) }) catch {};
     if (corked <= 1) processWritable(env, obj);
     return .{ .value = args[0] };
 }
@@ -1558,7 +1558,7 @@ pub fn FinishedHandler(args: []Value, env: *Environment) Types.BuiltinResult {
     const finish_ok = !need_finish or propBool(ctx, "finishSeen", false);
     const end_ok = !need_end or propBool(ctx, "endSeen", false);
     if (std.mem.eql(u8, event_name, "close")) {
-        if (stream.properties.get("@@error")) |e| {
+        if (stream.slotGet("@@error")) |e| {
             pipelineFail(env, ctx, e);
         } else {
             pipelineSucceed(env, ctx);
@@ -1589,7 +1589,7 @@ fn finishedImpl(env: *Environment, stream_val: Value, cb: Value, holder: ?*Ast.O
     const already_writable_done = !writableSide(stream) or propBool(stream, "@@finished", false);
     const already_readable_done = !readableSide(stream) or propBool(stream, "@@endEmitted", false);
     if (already_writable_done and already_readable_done) {
-        if (stream.properties.get("@@error")) |e| {
+        if (stream.slotGet("@@error")) |e| {
             pipelineFail(env, ctx, e);
         } else {
             pipelineSucceed(env, ctx);
@@ -1663,8 +1663,8 @@ pub fn ModuleDuplexPair(args: []Value, env: *Environment) Types.BuiltinResult {
     const a = DuplexConstructor(&dup_opts2, env);
     const b = DuplexConstructor(&dup_opts3, env);
     if (a != .value or b != .value or a.value != .js_object or b.value != .js_object) return .{ .value = .{ .array = arr } };
-    a.value.js_object.properties.put("@@peer", b.value) catch {};
-    b.value.js_object.properties.put("@@peer", a.value) catch {};
+    a.value.js_object.slotSet("@@peer", b.value) catch {};
+    b.value.js_object.slotSet("@@peer", a.value) catch {};
     arr.elements.append(env.allocator, a.value) catch {};
     arr.elements.append(env.allocator, b.value) catch {};
     return .{ .value = .{ .array = arr } };
@@ -1684,7 +1684,7 @@ pub fn ModuleAddAbortSignal(args: []Value, env: *Environment) Types.BuiltinResul
         return .{ .value = rest[1] };
     }
     const handler = bindHandler(env, "abortSignalHandler", rest[1], &.{rest[1]});
-    if (signal.properties.get("@@listeners")) |listeners| {
+    if (signal.slotGet("@@listeners")) |listeners| {
         if (listeners == .array) listeners.array.elements.append(env.allocator, handler) catch {};
     }
     return .{ .value = rest[1] };
@@ -1745,7 +1745,7 @@ pub fn ModuleIsErrored(args: []Value, env: *Environment) Types.BuiltinResult {
     const rest = dropModuleReceiver(args);
     if (rest.len == 0 or rest[0] != .js_object or !isStreamObject(rest[0])) return .{ .value = .{ .boolean = false } };
     const obj = rest[0].js_object;
-    if (obj.properties.get("@@error")) |e| return .{ .value = e };
+    if (obj.slotGet("@@error")) |e| return .{ .value = e };
     return .{ .value = .{ .boolean = false } };
 }
 

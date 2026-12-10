@@ -20,7 +20,7 @@ fn newObject(env: *Environment, tag: []const u8) ?*ObjectValue {
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     return obj;
 }
 
@@ -31,7 +31,7 @@ fn newSignal(env: *Environment, aborted: bool, reason: Value) ?*ObjectValue {
     signal.properties.put("onabort", .{ .null = {} }) catch {};
     const listeners = Types.ArrayObject.init(env.allocator) catch return signal;
     env.arrays.append(env.allocator, listeners) catch {};
-    signal.properties.put("@@listeners", .{ .array = listeners }) catch {};
+    signal.slotSet("@@listeners", .{ .array = listeners }) catch {};
     for ([_][]const u8{ "throwIfAborted", "addEventListener", "removeEventListener" }) |name| {
         const stub = @import("../evaluator.zig").createBuiltinInstanceMethodStub(env, "AbortSignal", name) catch continue;
         signal.properties.put(name, stub) catch {};
@@ -52,7 +52,7 @@ fn signalOf(value: Value) ?*ObjectValue {
     if (value.js_object.properties.get("signal")) |signal| {
         if (signal == .js_object) return signal.js_object;
     }
-    const tag = value.js_object.properties.get("@@type") orelse return null;
+    const tag = value.js_object.slotGet("@@type") orelse return null;
     if (tag == .string and std.mem.eql(u8, tag.string, "AbortSignal")) return value.js_object;
     return null;
 }
@@ -71,7 +71,7 @@ fn abortSignal(env: *Environment, signal: *ObjectValue, reason: Value) void {
             _ = callFunctionValue(handler, &cb_args, env, .{ .js_object = signal }) catch {};
         }
     }
-    if (signal.properties.get("@@listeners")) |listeners| {
+    if (signal.slotGet("@@listeners")) |listeners| {
         if (listeners == .array) for (listeners.array.elements.items) |handler| {
             if (handler == .function or handler == .closure or handler == .js_object) {
                 var cb_args = [_]Value{.{ .js_object = event }};
@@ -123,7 +123,7 @@ pub fn AbortSignalThrowIfAborted(args: []Value, env: *Environment) Types.Builtin
 
 pub fn AbortSignalAddEventListener(args: []Value, env: *Environment) Types.BuiltinResult {
     if (args.len < 2 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
-    const listeners_val = args[0].js_object.properties.get("@@listeners") orelse return .{ .value = .{ .void = {} } };
+    const listeners_val = args[0].js_object.slotGet("@@listeners") orelse return .{ .value = .{ .void = {} } };
     if (listeners_val != .array) return .{ .value = .{ .void = {} } };
     listeners_val.array.elements.append(env.allocator, args[1]) catch {};
     return .{ .value = .{ .void = {} } };
@@ -131,7 +131,7 @@ pub fn AbortSignalAddEventListener(args: []Value, env: *Environment) Types.Built
 
 pub fn AbortSignalRemoveEventListener(args: []Value, _: *Environment) Types.BuiltinResult {
     if (args.len < 2 or args[0] != .js_object) return .{ .value = .{ .void = {} } };
-    const listeners_val = args[0].js_object.properties.get("@@listeners") orelse return .{ .value = .{ .void = {} } };
+    const listeners_val = args[0].js_object.slotGet("@@listeners") orelse return .{ .value = .{ .void = {} } };
     if (listeners_val != .array) return .{ .value = .{ .void = {} } };
     var i: usize = 0;
     while (i < listeners_val.array.elements.items.len) {

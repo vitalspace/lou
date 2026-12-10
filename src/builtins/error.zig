@@ -85,8 +85,8 @@ fn makeErrorObject(env: *Types.Environment, subtype: []const u8, message_arg: ?T
     // (TypeError.prototype, ...), falling back to Error.prototype.
     obj.prototype = env.getBuiltinPrototype(subtype) orelse env.getBuiltinPrototype("Error");
     // Static-literal `@@type` — matches Date pattern, no allocation needed.
-    obj.properties.put("@@type", .{ .string = "Error" }) catch {};
-    obj.properties.put("@@subtype", .{ .string = name_owned }) catch {};
+    obj.slotSet("@@type", .{ .string = "Error" }) catch {};
+    obj.slotSet("@@subtype", .{ .string = name_owned }) catch {};
     // No own `name`/`constructor` for the standard error types: both
     // resolve through the prototype chain (`TypeError.prototype.name`,
     // `.constructor`), as in Node. `@@subtype` keeps the concrete type
@@ -329,7 +329,7 @@ pub fn AggregateErrorConstructor(args: []Types.Value, env: *Types.Environment) T
 pub fn ErrorIsError(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     _ = env;
     if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .boolean = false } };
-    const tag = args[0].js_object.properties.get("@@type") orelse return .{ .value = .{ .boolean = false } };
+    const tag = args[0].js_object.slotGet("@@type") orelse return .{ .value = .{ .boolean = false } };
     return .{ .value = .{ .boolean = tag == .string and std.mem.eql(u8, tag.string, "Error") } };
 }
 
@@ -423,7 +423,7 @@ const testing = std.testing;
 fn expectPropString(obj: *const Types.ObjectValue, key: []const u8, expected: []const u8) !void {
     var cur: ?*const Types.ObjectValue = obj;
     while (cur) |o| {
-        if (o.properties.get(key)) |v| {
+        if (o.slotGet(key) orelse o.properties.get(key)) |v| {
             if (v != .string) return error.TestExpectedStringProperty;
             try testing.expectEqualStrings(expected, v.string);
             return;
@@ -607,12 +607,12 @@ test "Error() produces an object with the Error class identity markers" {
     defer env.deinit();
 
     const obj = ErrorConstructor(&[_]Types.Value{}, &env).value.js_object;
-    const tag = obj.properties.get("@@type") orelse return error.TestExpectedProperty;
+    const tag = obj.slotGet("@@type") orelse return error.TestExpectedProperty;
     try testing.expect(tag == .string);
     try testing.expectEqualStrings("Error", tag.string);
     try testing.expectEqualStrings(
         "Error",
-        obj.properties.get("@@subtype").?.string,
+        obj.slotGet("@@subtype").?.string,
     );
 }
 
@@ -648,8 +648,8 @@ test "throwError sets env.throw_hit + env.throw_value (.js_object) and returns .
     // throw_value is the js_object built by makeErrorObject.
     try testing.expect(env.throw_value == .js_object);
     const obj = env.throw_value.js_object;
-    try testing.expectEqualStrings("Error", obj.properties.get("@@type").?.string);
-    try testing.expectEqualStrings("RangeError", obj.properties.get("@@subtype").?.string);
+    try testing.expectEqualStrings("Error", obj.slotGet("@@type").?.string);
+    try testing.expectEqualStrings("RangeError", obj.slotGet("@@subtype").?.string);
     try expectPropString(obj, "name", "RangeError");
     try testing.expectEqualStrings("Exponent must be positive", obj.properties.get("message").?.string);
 }
@@ -663,7 +663,7 @@ test "throwError with no message arg still produces a valid error object with em
     try testing.expect(env.throw_hit);
     try testing.expect(env.throw_value == .js_object);
     try expectPropString(env.throw_value.js_object, "name", "TypeError");
-    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.properties.get("@@subtype").?.string);
+    try testing.expectEqualStrings("TypeError", env.throw_value.js_object.slotGet("@@subtype").?.string);
     try testing.expectEqualStrings("", env.throw_value.js_object.properties.get("message").?.string);
 }
 

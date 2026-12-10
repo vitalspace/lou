@@ -18,13 +18,13 @@ fn appendOwned(env: *Environment, bytes: []const u8) []const u8 {
 
 pub fn isBuffer(value: Value) bool {
     if (value != .js_object) return false;
-    const tag = value.js_object.properties.get("@@type") orelse return false;
+    const tag = value.js_object.slotGet("@@type") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "Buffer");
 }
 
 fn bufferBytes(value: Value) ?*Ast.ArrayObject {
     if (!isBuffer(value)) return null;
-    const bytes = value.js_object.properties.get("@@bytes") orelse return null;
+    const bytes = value.js_object.slotGet("@@bytes") orelse return null;
     return if (bytes == .array) bytes.array else null;
 }
 
@@ -34,9 +34,9 @@ pub fn createBuffer(env: *Environment, bytes: []const u8) Value {
     for (bytes) |byte| array.elements.append(env.allocator, .{ .integer = byte }) catch {};
     const object = Ast.ObjectValue.init(env.allocator) catch return .{ .void = {} };
     env.objects.append(env.allocator, object) catch {};
-    object.properties.put("@@type", .{ .string = "Buffer" }) catch {};
-    object.properties.put("@@buffer", .{ .boolean = true }) catch {};
-    object.properties.put("@@bytes", .{ .array = array }) catch {};
+    object.slotSet("@@type", .{ .string = "Buffer" }) catch {};
+    object.slotSet("@@buffer", .{ .boolean = true }) catch {};
+    object.slotSet("@@bytes", .{ .array = array }) catch {};
     object.properties.put("length", .{ .integer = @intCast(bytes.len) }) catch {};
     for ([_][]const u8{ "toString", "slice", "subarray", "equals", "compare", "write", "fill" }) |method_name| {
         const stub = evaluator.createBuiltinInstanceMethodStub(env, "Buffer", method_name) catch continue;

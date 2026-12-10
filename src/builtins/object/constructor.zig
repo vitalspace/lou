@@ -20,8 +20,8 @@ fn boxPrimitive(env: *Types.Environment, value: Types.Value, tag: []const u8) !T
     const owned_tag = try env.allocator.dupe(u8, tag);
     errdefer env.allocator.free(owned_tag);
     try env.owned_strings.append(env.allocator, owned_tag);
-    try obj.properties.put("@@type", .{ .string = owned_tag });
-    try obj.properties.put("@@primitive", value);
+    try obj.slotSet("@@type", .{ .string = owned_tag });
+    try obj.slotSet("@@primitive", value);
     try env.objects.append(env.allocator, obj);
     return .{ .js_object = obj };
 }
@@ -81,6 +81,6 @@ test "Object boxes BigInt primitives" {
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
     const obj = result.value.js_object;
-    try testing.expect(obj.properties.get("@@type").?.string.len == 6);
-    try testing.expect(obj.properties.get("@@primitive").?.big_int == big);
+    try testing.expect(obj.slotGet("@@type").?.string.len == 6);
+    try testing.expect(obj.slotGet("@@primitive").?.big_int == big);
 }

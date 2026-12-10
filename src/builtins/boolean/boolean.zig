@@ -66,10 +66,10 @@ pub fn toBoolean(v: Types.Value) bool {
 }
 
 fn extractBooleanFromWrapper(obj: *const Types.ObjectValue) ?bool {
-    if (obj.properties.get("@@type")) |tag| {
+    if (obj.slotGet("@@type")) |tag| {
         if (tag != .string or !std.mem.eql(u8, tag.string, "Boolean")) return null;
     } else return null;
-    const prim = obj.properties.get("@@primitive") orelse return null;
+    const prim = obj.slotGet("@@primitive") orelse return null;
     if (prim != .boolean) return null;
     return prim.boolean;
 }
@@ -86,8 +86,8 @@ pub fn makeBooleanWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value
     errdefer env.allocator.free(tag);
     try env.owned_strings.append(env.allocator, tag);
     obj.prototype = env.getBuiltinPrototype("Boolean");
-    try obj.properties.put("@@type", .{ .string = tag });
-    try obj.properties.put("@@primitive", v);
+    try obj.slotSet("@@type", .{ .string = tag });
+    try obj.slotSet("@@primitive", v);
     try env.objects.append(env.allocator, obj);
     return Types.Value{ .js_object = obj };
 }
@@ -304,8 +304,8 @@ test "Boolean.prototype methods on wrapper js_object" {
 
     const tag = try testing.allocator.dupe(u8, "Boolean");
     env.owned_strings.append(testing.allocator, tag) catch {};
-    try obj.properties.put("@@type", .{ .string = tag });
-    try obj.properties.put("@@primitive", .{ .boolean = true });
+    try obj.slotSet("@@type", .{ .string = tag });
+    try obj.slotSet("@@primitive", .{ .boolean = true });
 
     var t_args = [_]Types.Value{.{ .js_object = obj }};
     const t_result = BooleanToString(&t_args, &env);
@@ -338,8 +338,8 @@ test "extractBooleanFromWrapper rejects non-Boolean @@type" {
 
     const tag = try testing.allocator.dupe(u8, "Set");
     env.owned_strings.append(testing.allocator, tag) catch {};
-    try obj.properties.put("@@type", .{ .string = tag });
-    try obj.properties.put("@@primitive", .{ .boolean = true });
+    try obj.slotSet("@@type", .{ .string = tag });
+    try obj.slotSet("@@primitive", .{ .boolean = true });
 
     try testing.expect(extractBooleanFromWrapper(obj) == null);
     var args = [_]Types.Value{.{ .js_object = obj }};

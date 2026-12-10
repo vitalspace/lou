@@ -32,7 +32,7 @@ fn sameKey(a: Types.Value, b: Types.Value) bool {
 fn getWeakSet(args: []Types.Value) ?*Ast.ObjectValue {
     if (args.len == 0 or args[0] != .js_object) return null;
     const obj = args[0].js_object;
-    const t = obj.properties.get("@@type") orelse return null;
+    const t = obj.slotGet("@@type") orelse return null;
     if (t != .string or !std.mem.eql(u8, t.string, "WeakSet")) return null;
     return obj;
 }
@@ -66,7 +66,7 @@ pub fn WeakSetConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
     };
 
     obj.prototype = env.getBuiltinPrototype("WeakSet");
-    obj.properties.put("@@type", .{ .string = "WeakSet" }) catch {};
+    obj.slotSet("@@type", .{ .string = "WeakSet" }) catch {};
     obj.slotSet("@@weakSetValues", .{ .array = values }) catch {};
 
     if (args.len >= 1 and args[0] == .array) {

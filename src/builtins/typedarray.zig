@@ -72,7 +72,7 @@ pub fn isConstructorName(name: []const u8) bool {
 
 fn tagOf(value: Types.Value) ?[]const u8 {
     if (value != .js_object) return null;
-    const tag = value.js_object.properties.get(TYPE_KEY) orelse return null;
+    const tag = value.js_object.slotGet(TYPE_KEY) orelse return null;
     if (tag != .string) return null;
     return tag.string;
 }
@@ -102,7 +102,7 @@ pub fn isManaged(value: Types.Value) bool {
 
 pub fn getKind(value: Types.Value) ?Kind {
     if (!isTypedArray(value)) return null;
-    const raw = value.js_object.properties.get(TYPED_KIND_KEY) orelse return null;
+    const raw = value.js_object.slotGet(TYPED_KIND_KEY) orelse return null;
     if (raw != .string) return null;
     const enum_info = @typeInfo(Kind).@"enum";
     inline for (enum_info.field_values) |enum_value| {
@@ -118,22 +118,22 @@ pub fn kindName(kind: Kind) []const u8 {
 
 pub fn bufferIsDetached(value: Types.Value) bool {
     if (value != .js_object) return false;
-    const flag = value.js_object.properties.get("@@detached") orelse return false;
+    const flag = value.js_object.slotGet("@@detached") orelse return false;
     return flag == .boolean and flag.boolean;
 }
 
 pub fn bufferIsResizable(value: Types.Value) bool {
     if (value != .js_object) return false;
-    return value.js_object.properties.get(BUFFER_MAX_KEY) != null;
+    return value.js_object.slotGet(BUFFER_MAX_KEY) != null;
 }
 
 /// True for a DataView/typed array whose backing buffer was detached.
 pub fn isDetachedView(value: Types.Value) bool {
     if (value != .js_object) return false;
     const buffer = if (isDataView(value))
-        value.js_object.properties.get(VIEW_BUFFER_KEY)
+        value.js_object.slotGet(VIEW_BUFFER_KEY)
     else if (isTypedArray(value))
-        value.js_object.properties.get(TYPED_BUFFER_KEY)
+        value.js_object.slotGet(TYPED_BUFFER_KEY)
     else
         null;
     return if (buffer) |b| bufferIsDetached(b) else false;
@@ -148,13 +148,13 @@ pub fn isDetachedAccessor(value: Types.Value, property: []const u8) bool {
 
 fn bufferByteLength(value: Types.Value) usize {
     if (value != .js_object) return 0;
-    const raw = value.js_object.properties.get(BUFFER_BYTES_KEY) orelse return 0;
+    const raw = value.js_object.slotGet(BUFFER_BYTES_KEY) orelse return 0;
     return if (raw == .string) raw.string.len else 0;
 }
 
 fn bufferMaxByteLength(value: Types.Value) usize {
     if (value == .js_object) {
-        if (value.js_object.properties.get(BUFFER_MAX_KEY)) |raw| {
+        if (value.js_object.slotGet(BUFFER_MAX_KEY)) |raw| {
             if (raw == .integer and raw.integer >= 0) return @intCast(raw.integer);
         }
     }
@@ -163,18 +163,18 @@ fn bufferMaxByteLength(value: Types.Value) usize {
 
 pub fn getLength(value: Types.Value) usize {
     if (!isTypedArray(value)) return 0;
-    const buffer = value.js_object.properties.get(TYPED_BUFFER_KEY) orelse return 0;
+    const buffer = value.js_object.slotGet(TYPED_BUFFER_KEY) orelse return 0;
     if (bufferIsDetached(buffer)) return 0;
     const kind = getKind(value) orelse return 0;
     const bpe = kindInfo(kind).bpe;
     const offset = getOffset(value);
     const buffer_len = bufferByteLength(buffer);
     if (offset > buffer_len) return 0;
-    const tracking = value.js_object.properties.get(TYPED_TRACKING_KEY);
+    const tracking = value.js_object.slotGet(TYPED_TRACKING_KEY);
     if (tracking != null and tracking.? == .boolean and tracking.?.boolean) {
         return (buffer_len - offset) / bpe;
     }
-    const raw = value.js_object.properties.get(TYPED_LENGTH_KEY) orelse return 0;
+    const raw = value.js_object.slotGet(TYPED_LENGTH_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
     const length: usize = @intCast(raw.integer);
     if (length > (buffer_len - offset) / bpe) return 0;
@@ -182,20 +182,20 @@ pub fn getLength(value: Types.Value) usize {
 }
 
 fn getOffset(value: Types.Value) usize {
-    const raw = value.js_object.properties.get(TYPED_OFFSET_KEY) orelse return 0;
+    const raw = value.js_object.slotGet(TYPED_OFFSET_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
     return @intCast(raw.integer);
 }
 
 fn getBytesFromBuffer(buffer: Types.Value) ?[]u8 {
     if (!isArrayBuffer(buffer)) return null;
-    const raw = buffer.js_object.properties.get(BUFFER_BYTES_KEY) orelse return null;
+    const raw = buffer.js_object.slotGet(BUFFER_BYTES_KEY) orelse return null;
     if (raw != .string) return null;
     return @constCast(raw.string);
 }
 
 fn bytesOfView(value: Types.Value) ?[]u8 {
-    const buffer = value.js_object.properties.get(TYPED_BUFFER_KEY) orelse return null;
+    const buffer = value.js_object.slotGet(TYPED_BUFFER_KEY) orelse return null;
     return getBytesFromBuffer(buffer);
 }
 
@@ -228,13 +228,13 @@ pub fn rawBytes(value: Types.Value) ?[]u8 {
 
 pub fn viewIsShared(value: Types.Value) bool {
     if (!isTypedArray(value)) return false;
-    const buffer = value.js_object.properties.get(TYPED_BUFFER_KEY) orelse return false;
+    const buffer = value.js_object.slotGet(TYPED_BUFFER_KEY) orelse return false;
     const tag = tagOf(buffer) orelse return false;
     return std.mem.eql(u8, tag, "SharedArrayBuffer");
 }
 
 fn viewBuffer(value: Types.Value) ?Types.Value {
-    return value.js_object.properties.get(TYPED_BUFFER_KEY);
+    return value.js_object.slotGet(TYPED_BUFFER_KEY);
 }
 
 fn viewByteLength(value: Types.Value) usize {
@@ -252,8 +252,8 @@ fn allocateBuffer(env: *Environment, len: usize, shared: bool) !*Types.ObjectVal
     errdefer obj.deinit();
     obj.prototype = env.getBuiltinPrototype(if (shared) "SharedArrayBuffer" else "ArrayBuffer");
 
-    try obj.properties.put(TYPE_KEY, .{ .string = if (shared) "SharedArrayBuffer" else "ArrayBuffer" });
-    try obj.properties.put(BUFFER_BYTES_KEY, .{ .string = bytes });
+    try obj.slotSet(TYPE_KEY, .{ .string = if (shared) "SharedArrayBuffer" else "ArrayBuffer" });
+    try obj.slotSet(BUFFER_BYTES_KEY, .{ .string = bytes });
     try env.owned_strings.append(env.allocator, bytes);
     transferred = true;
     try env.objects.append(env.allocator, obj);
@@ -270,11 +270,11 @@ fn createView(env: *Environment, kind: Kind, buffer: Types.Value, byte_offset: u
     const obj = try Types.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
     obj.prototype = env.getBuiltinPrototype(info.name);
-    try obj.properties.put(TYPE_KEY, .{ .string = "TypedArray" });
-    try obj.properties.put(TYPED_KIND_KEY, .{ .string = info.name });
-    try obj.properties.put(TYPED_BUFFER_KEY, buffer);
-    try obj.properties.put(TYPED_OFFSET_KEY, .{ .integer = @intCast(byte_offset) });
-    try obj.properties.put(TYPED_LENGTH_KEY, .{ .integer = @intCast(length) });
+    try obj.slotSet(TYPE_KEY, .{ .string = "TypedArray" });
+    try obj.slotSet(TYPED_KIND_KEY, .{ .string = info.name });
+    try obj.slotSet(TYPED_BUFFER_KEY, buffer);
+    try obj.slotSet(TYPED_OFFSET_KEY, .{ .integer = @intCast(byte_offset) });
+    try obj.slotSet(TYPED_LENGTH_KEY, .{ .integer = @intCast(length) });
     try env.objects.append(env.allocator, obj);
     return .{ .js_object = obj };
 }
@@ -286,10 +286,10 @@ fn createDataView(env: *Environment, buffer: Types.Value, byte_offset: usize, le
     const obj = try Types.ObjectValue.init(env.allocator);
     errdefer obj.deinit();
     obj.prototype = env.getBuiltinPrototype("DataView");
-    try obj.properties.put(TYPE_KEY, .{ .string = "DataView" });
-    try obj.properties.put(VIEW_BUFFER_KEY, buffer);
-    try obj.properties.put(VIEW_OFFSET_KEY, .{ .integer = @intCast(byte_offset) });
-    try obj.properties.put(VIEW_LENGTH_KEY, .{ .integer = @intCast(length) });
+    try obj.slotSet(TYPE_KEY, .{ .string = "DataView" });
+    try obj.slotSet(VIEW_BUFFER_KEY, buffer);
+    try obj.slotSet(VIEW_OFFSET_KEY, .{ .integer = @intCast(byte_offset) });
+    try obj.slotSet(VIEW_LENGTH_KEY, .{ .integer = @intCast(length) });
     try env.objects.append(env.allocator, obj);
     return .{ .js_object = obj };
 }
@@ -588,7 +588,7 @@ fn constructTypedArray(kind: Kind, args: []const Types.Value, env: *Environment)
         // A view created without an explicit length tracks the buffer length
         // (relevant for resizable ArrayBuffers).
         if (args.len <= 2) {
-            view.js_object.properties.put(TYPED_TRACKING_KEY, .{ .boolean = true }) catch {};
+            view.js_object.slotSet(TYPED_TRACKING_KEY, .{ .boolean = true }) catch {};
         }
         return .{ .value = view };
     }
@@ -656,7 +656,7 @@ pub fn ArrayBufferConstructor(args: []Types.Value, env: *Environment) Types.Buil
                 _ = throwError(env, "RangeError", .{ .string = "maxByteLength must be greater than or equal to byteLength" });
                 return fail;
             }
-            obj.properties.put(BUFFER_MAX_KEY, .{ .integer = @intCast(max) }) catch {};
+            obj.slotSet(BUFFER_MAX_KEY, .{ .integer = @intCast(max) }) catch {};
         }
     }
     return .{ .value = .{ .js_object = obj } };
@@ -697,7 +697,7 @@ pub fn DataViewConstructor(args: []Types.Value, env: *Environment) Types.Builtin
     }
     const view = createDataView(env, args[0], offset, length) catch return fail;
     if (args.len <= 2) {
-        view.js_object.properties.put(VIEW_TRACKING_KEY, .{ .boolean = true }) catch {};
+        view.js_object.slotSet(VIEW_TRACKING_KEY, .{ .boolean = true }) catch {};
     }
     return .{ .value = view };
 }
@@ -1858,8 +1858,8 @@ pub fn detachBuffer(env: *Environment, buffer: Types.Value) void {
     if (bufferIsDetached(buffer)) return;
     // The backing bytes are already owned by the environment; dropping the
     // property reference is enough for teardown to release them.
-    buffer.js_object.properties.put("@@detached", .{ .boolean = true }) catch {};
-    buffer.js_object.properties.put(BUFFER_BYTES_KEY, .{ .string = "" }) catch {};
+    buffer.js_object.slotSet("@@detached", .{ .boolean = true }) catch {};
+    buffer.js_object.slotSet(BUFFER_BYTES_KEY, .{ .string = "" }) catch {};
 }
 
 fn bufferTransferImpl(args: []Types.Value, env: *Environment, preserve_resizable: bool) Types.BuiltinResult {
@@ -1885,7 +1885,7 @@ fn bufferTransferImpl(args: []Types.Value, env: *Environment, preserve_resizable
     }
     const new_buffer = allocateBuffer(env, new_len, false) catch return fail;
     if (keep_resizable) {
-        new_buffer.properties.put(BUFFER_MAX_KEY, .{ .integer = @intCast(max_len) }) catch {};
+        new_buffer.slotSet(BUFFER_MAX_KEY, .{ .integer = @intCast(max_len) }) catch {};
     }
     const out = getBytesFromBuffer(.{ .js_object = new_buffer }) orelse return fail;
     const n = @min(bytes.len, new_len);
@@ -1928,7 +1928,7 @@ fn bufferResize(args: []Types.Value, env: *Environment) Types.BuiltinResult {
     const n = @min(old.len, new_len);
     if (n > 0) @memcpy(bytes[0..n], old[0..n]);
     env.owned_strings.append(env.allocator, bytes) catch {};
-    args[0].js_object.properties.put(BUFFER_BYTES_KEY, .{ .string = bytes }) catch {};
+    args[0].js_object.slotSet(BUFFER_BYTES_KEY, .{ .string = bytes }) catch {};
     return .{ .value = .{ .void = {} } };
 }
 
@@ -1971,26 +1971,26 @@ fn dvMethodName(t: DvType, set: bool) []const u8 {
 
 fn dvBytes(value: Types.Value) ?[]u8 {
     if (!isDataView(value)) return null;
-    const buffer = value.js_object.properties.get(VIEW_BUFFER_KEY) orelse return null;
+    const buffer = value.js_object.slotGet(VIEW_BUFFER_KEY) orelse return null;
     return getBytesFromBuffer(buffer);
 }
 
 fn dvOffset(value: Types.Value) usize {
-    const raw = value.js_object.properties.get(VIEW_OFFSET_KEY) orelse return 0;
+    const raw = value.js_object.slotGet(VIEW_OFFSET_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
     return @intCast(raw.integer);
 }
 
 fn dvLength(value: Types.Value) usize {
-    const buffer = value.js_object.properties.get(VIEW_BUFFER_KEY) orelse return 0;
+    const buffer = value.js_object.slotGet(VIEW_BUFFER_KEY) orelse return 0;
     if (bufferIsDetached(buffer)) return 0;
     const offset = dvOffset(value);
     const buffer_len = bufferByteLength(buffer);
-    const tracking = value.js_object.properties.get(VIEW_TRACKING_KEY);
+    const tracking = value.js_object.slotGet(VIEW_TRACKING_KEY);
     if (tracking != null and tracking.? == .boolean and tracking.?.boolean) {
         return if (offset >= buffer_len) 0 else buffer_len - offset;
     }
-    const raw = value.js_object.properties.get(VIEW_LENGTH_KEY) orelse return 0;
+    const raw = value.js_object.slotGet(VIEW_LENGTH_KEY) orelse return 0;
     if (raw != .integer or raw.integer < 0) return 0;
     const length: usize = @intCast(raw.integer);
     if (offset > buffer_len or length > buffer_len - offset) return 0;
@@ -2164,7 +2164,7 @@ pub fn getMember(value: Types.Value, property: []const u8) Types.Value {
     if (isDataView(value)) {
         if (std.mem.eql(u8, property, "byteLength")) return .{ .integer = @intCast(dvLength(value)) };
         if (std.mem.eql(u8, property, "byteOffset")) return .{ .integer = @intCast(dvOffset(value)) };
-        if (std.mem.eql(u8, property, "buffer")) return value.js_object.properties.get(VIEW_BUFFER_KEY) orelse .{ .void = {} };
+        if (std.mem.eql(u8, property, "buffer")) return value.js_object.slotGet(VIEW_BUFFER_KEY) orelse .{ .void = {} };
         if (DATAVIEW_METHODS_OBJECT.getMethod(property) != null) return .{ .object = @ptrCast(&DATAVIEW_METHODS_OBJECT) };
         return value.js_object.properties.get(property) orelse .{ .void = {} };
     }
@@ -2174,7 +2174,7 @@ pub fn getMember(value: Types.Value, property: []const u8) Types.Value {
     if (std.mem.eql(u8, property, "length")) return .{ .integer = @intCast(getLength(value)) };
     if (std.mem.eql(u8, property, "byteLength")) return .{ .integer = @intCast(getLength(value) * info.bpe) };
     if (std.mem.eql(u8, property, "byteOffset")) return .{ .integer = @intCast(getOffset(value)) };
-    if (std.mem.eql(u8, property, "buffer")) return value.js_object.properties.get(TYPED_BUFFER_KEY) orelse .{ .void = {} };
+    if (std.mem.eql(u8, property, "buffer")) return value.js_object.slotGet(TYPED_BUFFER_KEY) orelse .{ .void = {} };
     if (std.mem.eql(u8, property, "BYTES_PER_ELEMENT")) return .{ .integer = @intCast(info.bpe) };
     if (TYPED_ARRAY_METHODS_OBJECT.getMethod(property) != null) return .{ .object = @ptrCast(&TYPED_ARRAY_METHODS_OBJECT) };
     return value.js_object.properties.get(property) orelse .{ .void = {} };

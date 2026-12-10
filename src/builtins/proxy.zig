@@ -20,20 +20,20 @@ pub const PROXY_OBJECT = Types.BuiltinObjectImpl{
 /// Returns true when `value` is a Proxy wrapper created by `new Proxy(...)`.
 pub fn isProxy(value: Types.Value) bool {
     if (value != .js_object) return false;
-    const tag = value.js_object.properties.get(TYPE_KEY) orelse return false;
+    const tag = value.js_object.slotGet(TYPE_KEY) orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, "Proxy");
 }
 
 /// Returns the wrapped target of a proxy, if `value` is a proxy.
 pub fn getTarget(value: Types.Value) ?Types.Value {
     if (!isProxy(value)) return null;
-    return value.js_object.properties.get(TARGET_KEY);
+    return value.js_object.slotGet(TARGET_KEY);
 }
 
 /// Returns the handler object of a proxy, if `value` is a proxy.
 pub fn getHandler(value: Types.Value) ?Types.Value {
     if (!isProxy(value)) return null;
-    return value.js_object.properties.get(HANDLER_KEY);
+    return value.js_object.slotGet(HANDLER_KEY);
 }
 
 fn isObjectLike(value: Types.Value) bool {
@@ -46,9 +46,9 @@ fn isObjectLike(value: Types.Value) bool {
 fn isCallableTarget(value: Types.Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => value.js_object.properties.get("@@callable") != null or
-            value.js_object.properties.get("@@class") != null or
-            value.js_object.properties.get("@@bound_this") != null,
+        .js_object => value.js_object.slotGet("@@callable") != null or
+            value.js_object.slotGet("@@class") != null or
+            value.js_object.slotGet("@@bound_this") != null,
         else => false,
     };
 }
@@ -75,20 +75,20 @@ pub fn ProxyConstructor(args: []Types.Value, env: *Types.Environment) Types.Buil
     const alloc = env.allocator;
     const obj = Types.ObjectValue.init(alloc) catch return .{ .value = .{ .void = {} } };
 
-    obj.properties.put(TYPE_KEY, .{ .string = "Proxy" }) catch {
+    obj.slotSet(TYPE_KEY, .{ .string = "Proxy" }) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put(TARGET_KEY, target) catch {
+    obj.slotSet(TARGET_KEY, target) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put(HANDLER_KEY, handler) catch {
+    obj.slotSet(HANDLER_KEY, handler) catch {
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
     if (isCallableTarget(target)) {
-        obj.properties.put("@@callable", .{ .boolean = true }) catch {
+        obj.slotSet("@@callable", .{ .boolean = true }) catch {
             obj.deinit();
             return .{ .value = .{ .void = {} } };
         };
@@ -139,12 +139,12 @@ test "Proxy constructor marks callable targets" {
 
     const target = try Types.ObjectValue.init(allocator);
     defer target.deinit();
-    try target.properties.put("@@class", .{ .boolean = true });
+    try target.slotSet("@@class", .{ .boolean = true });
     const handler = try Types.ObjectValue.init(allocator);
     defer handler.deinit();
 
     var args = [_]Types.Value{ .{ .js_object = target }, .{ .js_object = handler } };
     const result = ProxyConstructor(args[0..], &env);
     try std.testing.expect(isProxy(result.value));
-    try std.testing.expect(result.value.js_object.properties.get("@@callable") != null);
+    try std.testing.expect(result.value.js_object.slotGet("@@callable") != null);
 }

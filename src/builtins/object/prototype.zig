@@ -48,8 +48,8 @@ pub fn createObjectPrototype(allocator: std.mem.Allocator, objects_list: *std.Ar
 
 fn makeStub(allocator: std.mem.Allocator, name: []const u8) !*ObjectValue {
     const stub = try ObjectValue.init(allocator);
-    try stub.properties.put("@@native", .{ .string = PROTOTYPE_TAG });
-    try stub.properties.put("@@name", .{ .string = name });
+    try stub.slotSet("@@native", .{ .string = PROTOTYPE_TAG });
+    try stub.slotSet("@@name", .{ .string = name });
     return stub;
 }
 
@@ -66,7 +66,7 @@ pub fn createBuiltinPrototype(
     const proto = try ObjectValue.initWithProto(allocator, parent);
     errdefer proto.deinit();
     try objects_list.append(allocator, proto);
-    try proto.properties.put("@@proto_name", .{ .string = name });
+    try proto.slotSet("@@proto_name", .{ .string = name });
     return proto;
 }
 
@@ -110,10 +110,10 @@ pub fn addMethodStubsWithLengths(
         const stub = try ObjectValue.initWithProto(allocator, proto);
         errdefer stub.deinit();
         try objects_list.append(allocator, stub);
-        try stub.properties.put("@@native", .{ .string = BUILTIN_METHOD_TAG });
-        try stub.properties.put("@@callable", .{ .boolean = true });
-        try stub.properties.put("@@builtin", .{ .string = builtin_name });
-        try stub.properties.put("@@method", .{ .string = method });
+        try stub.slotSet("@@native", .{ .string = BUILTIN_METHOD_TAG });
+        try stub.slotSet("@@callable", .{ .boolean = true });
+        try stub.slotSet("@@builtin", .{ .string = builtin_name });
+        try stub.slotSet("@@method", .{ .string = method });
         try stub.properties.put("name", .{ .string = method });
         try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
         if (lengths) |ls| {
@@ -134,17 +134,17 @@ pub fn addMethodStubsWithLengths(
 fn makeFunctionHelper(allocator: std.mem.Allocator, kind: []const u8) !*ObjectValue {
     const helper = try ObjectValue.init(allocator);
     errdefer helper.deinit();
-    try helper.properties.put("@@native", .{ .string = "FunctionHelper" });
-    try helper.properties.put("@@callable", .{ .boolean = true });
-    try helper.properties.put("@@helper", .{ .string = kind });
+    try helper.slotSet("@@native", .{ .string = "FunctionHelper" });
+    try helper.slotSet("@@callable", .{ .boolean = true });
+    try helper.slotSet("@@helper", .{ .string = kind });
     return helper;
 }
 
 pub fn isFunctionHelper(v: Value) ?[]const u8 {
     if (v != .js_object) return null;
-    const tag = v.js_object.properties.get("@@native") orelse return null;
+    const tag = v.js_object.slotGet("@@native") orelse return null;
     if (tag != .string or !std.mem.eql(u8, tag.string, "FunctionHelper")) return null;
-    const kind = v.js_object.properties.get("@@helper") orelse return null;
+    const kind = v.js_object.slotGet("@@helper") orelse return null;
     return if (kind == .string) kind.string else null;
 }
 
@@ -165,7 +165,7 @@ pub fn linkMethodStubsToFunctionPrototype(proto: *ObjectValue, function_proto: *
 
 pub fn isBuiltinMethod(v: Value) ?*ObjectValue {
     if (v != .js_object) return null;
-    const tag = v.js_object.properties.get("@@native") orelse return null;
+    const tag = v.js_object.slotGet("@@native") orelse return null;
     if (tag != .string or !std.mem.eql(u8, tag.string, BUILTIN_METHOD_TAG)) return null;
     return v.js_object;
 }
@@ -173,9 +173,9 @@ pub fn isBuiltinMethod(v: Value) ?*ObjectValue {
 pub fn isObjectPrototypeMethodStub(v: Value) ?[]const u8 {
     if (v != .js_object) return null;
     const obj = v.js_object;
-    if (obj.properties.get("@@native")) |tag_val| {
+    if (obj.slotGet("@@native")) |tag_val| {
         if (tag_val == .string and std.mem.eql(u8, tag_val.string, PROTOTYPE_TAG)) {
-            return obj.properties.get("@@name").?.string;
+            return obj.slotGet("@@name").?.string;
         }
     }
     return null;

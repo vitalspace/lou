@@ -27,7 +27,7 @@ const WELL_KNOWN = [_]Types.WellKnownSymbol{
 };
 
 pub fn isSymbolNamespace(obj: *Types.ObjectValue) bool {
-    const tag = obj.properties.get("@@native") orelse return false;
+    const tag = obj.slotGet("@@native") orelse return false;
     return tag == .string and std.mem.eql(u8, tag.string, NAMESPACE_TAG);
 }
 
@@ -148,8 +148,8 @@ pub fn initSymbolObject(env: *Environment) !*Types.ObjectValue {
     errdefer symbol_obj.deinit();
     try env.objects.append(allocator, symbol_obj);
 
-    try symbol_obj.properties.put("@@native", .{ .string = NAMESPACE_TAG });
-    try symbol_obj.properties.put("@@callable", .{ .boolean = true });
+    try symbol_obj.slotSet("@@native", .{ .string = NAMESPACE_TAG });
+    try symbol_obj.slotSet("@@callable", .{ .boolean = true });
 
     inline for (WELL_KNOWN) |wk| {
         const name = @tagName(wk);

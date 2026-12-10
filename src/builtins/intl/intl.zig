@@ -15,7 +15,7 @@ pub fn IntlConstructor(args: []Types.Value, env: *Types.Environment) Types.Built
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put("@@type", .{ .string = "Intl" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Intl" }) catch {};
     obj.properties.put("@@toStringTag", .{ .string = "Intl" }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
@@ -33,7 +33,7 @@ fn hideInternals(obj: *Types.ObjectValue) void {
 fn isMethodCall(args: []Types.Value) bool {
     if (args.len == 0) return false;
     if (args[0] != .js_object) return false;
-    const type_val = args[0].js_object.properties.get("@@type") orelse return false;
+    const type_val = args[0].js_object.slotGet("@@type") orelse return false;
     return type_val == .string and std.mem.eql(u8, type_val.string, "Intl");
 }
 
@@ -1722,7 +1722,7 @@ fn localeObject(env: *Types.Environment, tag: []const u8, locale: []const u8) ?*
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     if (std.fmt.allocPrint(env.allocator, "Intl.{s}", .{tag})) |tag_name| {
         env.owned_strings.append(env.allocator, tag_name) catch {};
         obj.properties.put("@@toStringTag", .{ .string = tag_name }) catch {};
@@ -2715,7 +2715,7 @@ fn buildLocaleObject(env: *Types.Environment, base_name: []const u8, language: [
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = "Locale" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Locale" }) catch {};
     obj.properties.put("@@toStringTag", .{ .string = "Intl.Locale" }) catch {};
     putOwnedString(env, obj, "baseName", base_name);
     putOwnedString(env, obj, "language", language);
@@ -2875,11 +2875,11 @@ fn makeIntlBoundGetter(comptime tag: []const u8, comptime builtin: []const u8, c
                 stub.deinit();
                 return .{ .value = .{ .void = {} } };
             };
-            stub.properties.put("@@native", .{ .string = "BuiltinMethod" }) catch {};
-            stub.properties.put("@@callable", .{ .boolean = true }) catch {};
-            stub.properties.put("@@builtin", .{ .string = builtin }) catch {};
-            stub.properties.put("@@method", .{ .string = method }) catch {};
-            stub.properties.put("@@static", .{ .boolean = false }) catch {};
+            stub.slotSet("@@native", .{ .string = "BuiltinMethod" }) catch {};
+            stub.slotSet("@@callable", .{ .boolean = true }) catch {};
+            stub.slotSet("@@builtin", .{ .string = builtin }) catch {};
+            stub.slotSet("@@method", .{ .string = method }) catch {};
+            stub.slotSet("@@static", .{ .boolean = false }) catch {};
             stub.properties.put("name", .{ .string = method }) catch {};
             const bound = functionMod.makeBoundFunction(env, .{ .js_object = stub }, args[0], &[_]Types.Value{});
             bound.properties.put("name", .{ .string = "" }) catch {};
@@ -3290,7 +3290,7 @@ pub fn IntlCollator(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
         obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    obj.properties.put("@@type", .{ .string = "Collator" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Collator" }) catch {};
     obj.properties.put("@@toStringTag", .{ .string = "Intl.Collator" }) catch {};
 
     const locale_owned = env.allocator.dupe(u8, locale) catch "en-US";

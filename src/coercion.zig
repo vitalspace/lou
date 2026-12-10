@@ -40,7 +40,7 @@ pub fn stringToNumber(s: []const u8) f64 {
 pub fn dateTimestamp(value: Value) ?f64 {
     if (value != .js_object) return null;
     const obj = value.js_object;
-    const tag = obj.properties.get("@@type") orelse return null;
+    const tag = obj.slotGet("@@type") orelse return null;
     if (tag != .string or !std.mem.eql(u8, tag.string, "Date")) return null;
     const ts = obj.slotGet("@@timestampMs") orelse return null;
     return switch (ts) {
@@ -85,7 +85,7 @@ pub fn appendToString(
         .js_object => |obj| {
             // Primitive wrappers (new String/Number/Boolean) coerce through
             // the primitive they carry.
-            if (obj.properties.get("@@primitive")) |prim| {
+            if (obj.slotGet("@@primitive")) |prim| {
                 switch (prim) {
                     .string, .integer, .float, .boolean, .big_int, .null, .void => {
                         try appendToString(allocator, buf, prim);

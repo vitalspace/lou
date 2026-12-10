@@ -41,6 +41,29 @@ siguen en `properties`. Relacionado:
 [`weak-collections-gc.md`](weak-collections-gc.md) (las claves débiles no
 deben mantener vivo el target; este spec es ortogonal).
 
+FASE 5 RESTANTE IMPLEMENTADA (2026-12-10) — todo el estado interno
+`@@…` que quedaba en `properties` migró al mapa `slots` (+450 sitios
+literales y los dinámicos: constantes de typed arrays/proxy/iteradores
+y helpers `propString`/`propInt`/`propBool`/`boolProp`, `@@step{n}` de
+destructuring, `@@deleted:{name}`): tags `@@type`/`@@subtype`, maquinaria
+de stubs (`@@native`/`@@callable`/`@@builtin`/`@@method`/`@@static`/
+`@@helper`/`@@proto_name`), funciones bound y clases
+(`@@target`/`@@bound_*`/`@@class*`/`@@super`/`@@scope`/`@@ctor`),
+`@@primitive` de wrappers, Promise y sus reacciones, Temporal, iteradores
+y destructuring, y los datos de host (stream/http/ws/fs/eventos/timers/
+URL/Blob/Abort). `new Set()["@@type"] === undefined` y asignarlo como
+string no afecta al conjunto (fixture `internal-slots`, contra Node).
+
+Lo único que sigue en `properties` por diseño son las claves-símbolo
+well-known —`@@iterator`, `@@asyncIterator`, `@@toStringTag`,
+`@@species`, `@@unscopables`, `@@toPrimitive`, `@@dispose`, …— porque en
+ECMAScript son propiedades indexadas por símbolo de verdad, y hasta que
+exista un namespace de símbolos separado (B2 propiamente dicho) su
+codificación es la clave `@@nombre` en `properties`. Esa codificación
+comparte espacio con los strings de usuario: `obj["@@toStringTag"]`
+sigue devolviendo el tag. `structuredClone` ya clona slots (incluidos
+typed arrays y errores).
+
 ## Problema
 
 Varias builtins guardan su estado en el mapa de propiedades del objeto con
@@ -180,6 +203,11 @@ resolverlo.
      getters bound), con `structuredClone` clonando slots. Resto por
      builtin: tags `@@type`/`@@toStringTag`, maquinaria de stubs,
      `@@primitive` de wrappers, Promise y datos de host.
+   - Resto hecha (2026-12-10): tags, maquinaria de stubs, wrappers,
+     Promise, Temporal, iteradores/destructuring y host en slots.
+     Solo quedan en `properties` las claves-símbolo well-known
+     (`@@iterator`, `@@toStringTag`, `@@species`, …), que son
+     propiedades-símbolo reales hasta el namespace separado (B2).
 
 ## Matriz de aceptación
 
@@ -193,7 +221,7 @@ resolverlo.
 | `Object.getOwnPropertyNames(new Set())` | `[]` |
 | `Object.getOwnPropertyNames(new Intl.NumberFormat())` | `[]` |
 | `new Error("x").hasOwnProperty("name")` | `false` |
-| `new Set()["@@type"]` | `undefined` (tras fase 5/B2; en fase 1 vale para las claves migradas) |
+| `new Set()["@@type"]` | `undefined` (hecho: el tag vive en slots; `obj["@@toStringTag"]` sigue filtrando hasta el namespace de símbolos separado, B2) |
 | `new Set([1])["@@setValues"]` | `undefined`; asignarlo como string crea propiedad de usuario sin tocar el conjunto (B1, cubierto en el fixture) |
 | `Object.keys(...)` de todos los anteriores | `[]` (ya pasa) |
 

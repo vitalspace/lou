@@ -111,19 +111,19 @@ fn nativeResult(env: *Types.Environment, name: []const u8) Types.BuiltinResult {
 }
 
 fn callableObject(obj: *ast.ObjectValue) bool {
-    if (obj.properties.get("@@callable") != null) return true;
-    if (obj.properties.get("@@class_node") != null) return true;
-    if (obj.properties.get("@@target") != null) return true;
-    if (obj.properties.get("@@method") != null) return true;
-    if (obj.properties.get("@@helper") != null) return true;
-    if (obj.properties.get("@@proxy_target")) |target| {
+    if (obj.slotGet("@@callable") != null) return true;
+    if (obj.slotGet("@@class_node") != null) return true;
+    if (obj.slotGet("@@target") != null) return true;
+    if (obj.slotGet("@@method") != null) return true;
+    if (obj.slotGet("@@helper") != null) return true;
+    if (obj.slotGet("@@proxy_target")) |target| {
         return switch (target) {
             .js_object => |o| callableObject(o),
             .function, .closure, .generator, .object => true,
             else => false,
         };
     }
-    if (obj.properties.get("@@native")) |native| {
+    if (obj.slotGet("@@native")) |native| {
         if (native == .string and std.mem.eql(u8, native.string, "ObjectProtoMethod")) return true;
     }
     return false;
@@ -136,13 +136,13 @@ pub fn toStringValue(args: []Types.Value, env: *Types.Environment) Types.Builtin
 
     if (receiver == .js_object) {
         const obj = receiver.js_object;
-        if (obj.properties.get("@@target") != null) return .{ .value = .{ .string = FUNCTION_SOURCE } };
-        if (obj.properties.get("@@class_node")) |class_node| {
+        if (obj.slotGet("@@target") != null) return .{ .value = .{ .string = FUNCTION_SOURCE } };
+        if (obj.slotGet("@@class_node")) |class_node| {
             if (class_node == .function) {
                 if (nodeSpan(@ptrCast(@alignCast(class_node.function)))) |span| return spanResult(env, span);
             }
         }
-        if (obj.properties.get("@@method")) |method| {
+        if (obj.slotGet("@@method")) |method| {
             if (method == .string) return nativeResult(env, method.string);
         }
         if (!callableObject(obj)) {

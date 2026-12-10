@@ -45,9 +45,9 @@ fn makeTimer(env: *Environment, callback: Value, delay_ms: f64, interval_ms: ?f6
     };
     const handle = Ast.ObjectValue.init(root.allocator) catch return .{ .integer = @intCast(id) };
     root.objects.append(root.allocator, handle) catch {};
-    handle.properties.put("@@type", .{ .string = "Timeout" }) catch {};
-    handle.properties.put("@@timer_id", .{ .integer = @intCast(id) }) catch {};
-    handle.properties.put("@@timer_ref", .{ .boolean = true }) catch {};
+    handle.slotSet("@@type", .{ .string = "Timeout" }) catch {};
+    handle.slotSet("@@timer_id", .{ .integer = @intCast(id) }) catch {};
+    handle.slotSet("@@timer_ref", .{ .boolean = true }) catch {};
     for ([_][]const u8{ "ref", "unref", "hasRef", "refresh", "close" }) |method_name| {
         const stub = evaluator.createBuiltinInstanceMethodStub(root, "Timeout", method_name) catch continue;
         handle.properties.put(method_name, stub) catch {};
@@ -85,7 +85,7 @@ fn timerId(value: Value) ?u64 {
         .integer => |i| if (i > 0) @intCast(i) else null,
         .float => |f| if (f > 0 and f == @trunc(f)) @intFromFloat(f) else null,
         .js_object => |obj| blk: {
-            const id = obj.properties.get("@@timer_id") orelse break :blk null;
+            const id = obj.slotGet("@@timer_id") orelse break :blk null;
             break :blk switch (id) {
                 .integer => |i| if (i > 0) @intCast(i) else null,
                 else => null,
@@ -130,7 +130,7 @@ fn setHandleRef(env: *Environment, handle: Value, ref: bool) bool {
     for (root.event_timers.items) |*timer| {
         if (timer.id == id) {
             timer.ref = ref;
-            if (handle == .js_object) handle.js_object.properties.put("@@timer_ref", .{ .boolean = ref }) catch {};
+            if (handle == .js_object) handle.js_object.slotSet("@@timer_ref", .{ .boolean = ref }) catch {};
             return true;
         }
     }
@@ -150,7 +150,7 @@ pub fn TimerUnref(args: []const Value, env: *Environment) Types.BuiltinResult {
 pub fn TimerHasRef(args: []const Value, _: *Environment) Types.BuiltinResult {
     if (args.len == 0) return .{ .value = .{ .boolean = false } };
     if (args[0] == .js_object) {
-        const ref = args[0].js_object.properties.get("@@timer_ref") orelse return .{ .value = .{ .boolean = true } };
+        const ref = args[0].js_object.slotGet("@@timer_ref") orelse return .{ .value = .{ .boolean = true } };
         return .{ .value = .{ .boolean = ref == .boolean and ref.boolean } };
     }
     return .{ .value = .{ .boolean = true } };
@@ -192,7 +192,7 @@ pub fn enqueueMicrotask(env: *Environment, callback: Value) void {
     const root = env.root();
     const wrapper = Ast.ObjectValue.init(root.allocator) catch return;
     root.objects.append(root.allocator, wrapper) catch return;
-    wrapper.properties.put("@@native", .{ .string = "Microtask" }) catch return;
+    wrapper.slotSet("@@native", .{ .string = "Microtask" }) catch return;
     wrapper.properties.put("callback", callback) catch return;
     root.promise_jobs.append(root.allocator, .{ .js_object = wrapper }) catch {};
 }
@@ -212,7 +212,7 @@ pub fn enqueueNextTick(env: *Environment, callback: Value, extra_args: []const V
     for (extra_args) |arg| args_array.elements.append(root.allocator, arg) catch {};
     const wrapper = Ast.ObjectValue.init(root.allocator) catch return;
     root.objects.append(root.allocator, wrapper) catch return;
-    wrapper.properties.put("@@native", .{ .string = "NextTick" }) catch return;
+    wrapper.slotSet("@@native", .{ .string = "NextTick" }) catch return;
     wrapper.properties.put("callback", callback) catch return;
     wrapper.properties.put("args", .{ .array = args_array }) catch return;
     root.next_tick_jobs.append(root.allocator, .{ .js_object = wrapper }) catch {};
@@ -293,7 +293,7 @@ fn drainNextTicks(env: *Environment) bool {
         var callback = job;
         var tick_args: []Value = &[_]Value{};
         if (job == .js_object) {
-            if (job.js_object.properties.get("@@native")) |native| {
+            if (job.js_object.slotGet("@@native")) |native| {
                 if (native == .string and std.mem.eql(u8, native.string, "NextTick")) {
                     callback = job.js_object.properties.get("callback") orelse Value{ .void = {} };
                     const args_value = job.js_object.properties.get("args") orelse Value{ .void = {} };
@@ -375,15 +375,15 @@ fn reportUnhandledRejections(env: *Environment) void {
     const root = env.root();
     var buffer: [512]u8 = undefined;
     for (root.objects.items) |object| {
-        const tag = object.properties.get("@@type") orelse continue;
+        const tag = object.slotGet("@@type") orelse continue;
         if (tag != .string or !std.mem.eql(u8, tag.string, "Promise")) continue;
-        const state = object.properties.get("@@promise_state") orelse continue;
+        const state = object.slotGet("@@promise_state") orelse continue;
         if (state != .string or !std.mem.eql(u8, state.string, "rejected")) continue;
-        const handled = object.properties.get("@@handled") orelse Value{ .boolean = false };
+        const handled = object.slotGet("@@handled") orelse Value{ .boolean = false };
         if (handled == .boolean and handled.boolean) continue;
-        const reason = object.properties.get("@@promise_value") orelse Value{ .void = {} };
+        const reason = object.slotGet("@@promise_value") orelse Value{ .void = {} };
         std.debug.print("UnhandledPromiseRejection: {s}\n", .{rejectionReason(reason, &buffer)});
-        object.properties.put("@@handled", .{ .boolean = true }) catch {};
+        object.slotSet("@@handled", .{ .boolean = true }) catch {};
         root.exit_code = 1;
     }
 }

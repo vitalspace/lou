@@ -20,7 +20,7 @@ fn newObject(env: *Environment, tag: []const u8) ?*ObjectValue {
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     return obj;
 }
 
@@ -75,9 +75,9 @@ fn bytesOf(env: *Environment, value: Value, out: *std.ArrayList(u8)) !void {
         return;
     }
     if (value == .js_object) {
-        const tag = value.js_object.properties.get("@@type");
+        const tag = value.js_object.slotGet("@@type");
         if (tag != null and tag.? == .string and std.mem.eql(u8, tag.?.string, "Buffer")) {
-            if (value.js_object.properties.get("@@bytes")) |bytes| {
+            if (value.js_object.slotGet("@@bytes")) |bytes| {
                 if (bytes == .array) for (bytes.array.elements.items) |item| {
                     const n: i64 = switch (item) { .integer => |v| v, .float => |v| @as(i64, @intFromFloat(v)), else => 0 };
                     try out.append(env.allocator, @intCast(n & 0xff));

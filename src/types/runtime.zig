@@ -161,7 +161,7 @@ pub const ObjectValue = struct {
 
     /// Read an internal slot. Slots are implementation-only state:
     /// property lookup never falls through to them.
-    pub fn slotGet(this: *ObjectValue, key: []const u8) ?Value {
+    pub fn slotGet(this: *const ObjectValue, key: []const u8) ?Value {
         return this.slots.get(key);
     }
 
@@ -169,7 +169,7 @@ pub const ObjectValue = struct {
         try this.slots.put(this.allocator, key, value);
     }
 
-    pub fn slotHas(this: *ObjectValue, key: []const u8) bool {
+    pub fn slotHas(this: *const ObjectValue, key: []const u8) bool {
         return this.slots.contains(key);
     }
 
@@ -735,7 +735,7 @@ pub const BuiltinResult = union(enum) {
 pub fn isCallable(v: Value) bool {
     return switch (v) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null or obj.properties.get("@@class") != null,
+        .js_object => |obj| obj.slotGet("@@callable") != null or obj.slotGet("@@class") != null,
         else => false,
     };
 }

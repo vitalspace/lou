@@ -55,7 +55,7 @@ const CloneCtx = struct {
     fn cloneArrayBuffer(self: *CloneCtx, value: Types.Value) !Types.Value {
         const source = value.js_object;
         if (typedArray.bufferIsDetached(value)) return self.dataCloneError("ArrayBuffer is detached");
-        const raw = source.properties.get(typedArray.BUFFER_BYTES_KEY) orelse return self.dataCloneError("Invalid ArrayBuffer");
+        const raw = source.slotGet(typedArray.BUFFER_BYTES_KEY) orelse return self.dataCloneError("Invalid ArrayBuffer");
         if (raw != .string) return self.dataCloneError("Invalid ArrayBuffer");
 
         const bytes = try self.env.allocator.alloc(u8, raw.string.len);
@@ -65,7 +65,7 @@ const CloneCtx = struct {
         const target = try Ast.ObjectValue.init(self.env.allocator);
         try self.env.objects.append(self.env.allocator, target);
         self.seen.put(@intFromPtr(source), .{ .js_object = target }) catch {};
-        try target.properties.put(typedArray.BUFFER_BYTES_KEY, .{ .string = bytes });
+        try target.slotSet(typedArray.BUFFER_BYTES_KEY, .{ .string = bytes });
         try self.cloneProperties(source, target);
         return .{ .js_object = target };
     }
@@ -145,7 +145,7 @@ fn cloneArrayBufferValue(ctx: *CloneCtx, value: Types.Value) !Types.Value {
         _ = throwError(ctx.env, "TypeError", .{ .string = "Transfer list contains a non-ArrayBuffer value" });
         return error.Thrown;
     }
-    if (value.js_object.properties.get(typedArray.TYPE_KEY)) |tag| {
+    if (value.js_object.slotGet(typedArray.TYPE_KEY)) |tag| {
         if (tag == .string and std.mem.eql(u8, tag.string, "SharedArrayBuffer")) {
             return ctx.dataCloneError("SharedArrayBuffer cannot be transferred");
         }

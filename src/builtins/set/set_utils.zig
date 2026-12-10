@@ -6,7 +6,7 @@ pub fn getSet(args: []Types.Value) ?Types.Value {
     if (args.len == 0) return null;
     const obj = args[0];
     if (obj != .js_object) return null;
-    const t = obj.js_object.properties.get("@@type") orelse return null;
+    const t = obj.js_object.slotGet("@@type") orelse return null;
     if (t != .string or !std.mem.eql(u8, t.string, "Set")) return null;
     return obj;
 }
@@ -63,7 +63,7 @@ pub fn createSet(env: *Types.Environment) ?Types.Value {
     const values = Ast.ArrayObject.init(env.allocator) catch return null;
     errdefer values.deinit();
     obj.prototype = env.getBuiltinPrototype("Set");
-    obj.properties.put("@@type", .{ .string = "Set" }) catch return null;
+    obj.slotSet("@@type", .{ .string = "Set" }) catch return null;
     obj.slotSet("@@setValues", .{ .array = values }) catch return null;
     obj.hideInternalKeys();
     env.objects.append(env.allocator, obj) catch return null;

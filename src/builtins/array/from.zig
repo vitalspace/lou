@@ -133,7 +133,7 @@ pub fn From(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
             }
         },
         .js_object => |obj| {
-            const type_tag = obj.properties.get("@@type");
+            const type_tag = obj.slotGet("@@type");
             var iter_consumed = false;
 
             // Handle Set directly

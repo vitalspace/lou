@@ -26,7 +26,7 @@ const METHOD_NAMES = [_][]const u8{
 
 fn isEmitterObject(value: Value) bool {
     if (value != .js_object) return false;
-    const marker = value.js_object.properties.get("@@emitter") orelse return false;
+    const marker = value.js_object.slotGet("@@emitter") orelse return false;
     return marker == .boolean and marker.boolean;
 }
 
@@ -83,7 +83,7 @@ pub fn EventEmitterConstructor(_: []Value, env: *Environment) Types.BuiltinResul
         return .{ .value = .{ .void = {} } };
     };
     obj.prototype = env.objectPrototype();
-    obj.properties.put("@@emitter", .{ .boolean = true }) catch {};
+    obj.slotSet("@@emitter", .{ .boolean = true }) catch {};
     const map = Ast.ObjectValue.init(env.allocator) catch return .{ .value = .{ .void = {} } };
     env.objects.append(env.allocator, map) catch {
         map.deinit();
@@ -109,8 +109,8 @@ fn addListenerImpl(args: []Value, env: *Environment, once: bool) Types.BuiltinRe
     const arr = ensureList(env, emitter, name) orelse return .{ .value = .{ .void = {} } };
     if (once) {
         const wrapper = functionMod.makeBoundFunction(env, args[2], .{ .js_object = emitter }, &[_]Value{});
-        wrapper.properties.put("@@once", .{ .boolean = true }) catch {};
-        wrapper.properties.put("@@once_listener", args[2]) catch {};
+        wrapper.slotSet("@@once", .{ .boolean = true }) catch {};
+        wrapper.slotSet("@@once_listener", args[2]) catch {};
         wrapper.properties.put("listener", args[2]) catch {};
         arr.elements.append(env.allocator, .{ .js_object = wrapper }) catch {};
     } else {
@@ -133,13 +133,13 @@ pub fn Once(args: []Value, env: *Environment) Types.BuiltinResult {
 
 fn isOnce(listener: Value) bool {
     if (listener != .js_object) return false;
-    const marker = listener.js_object.properties.get("@@once") orelse return false;
+    const marker = listener.js_object.slotGet("@@once") orelse return false;
     return marker == .boolean and marker.boolean;
 }
 
 fn originalListener(listener: Value) Value {
     if (listener != .js_object) return listener;
-    return listener.js_object.properties.get("@@once_listener") orelse listener;
+    return listener.js_object.slotGet("@@once_listener") orelse listener;
 }
 
 fn removeListenerImpl(args: []Value, env: *Environment) Types.BuiltinResult {
@@ -192,7 +192,7 @@ pub fn RemoveAllListeners(args: []Value, env: *Environment) Types.BuiltinResult 
 fn throwUnhandledError(env: *Environment, value: ?Value) void {
     const err = value orelse Value{ .void = {} };
     if (err == .js_object) {
-        const tag = err.js_object.properties.get("@@type") orelse Value{ .void = {} };
+        const tag = err.js_object.slotGet("@@type") orelse Value{ .void = {} };
         if (tag == .string and std.mem.eql(u8, tag.string, "Error")) {
             env.throw_hit = true;
             env.throw_value = err;

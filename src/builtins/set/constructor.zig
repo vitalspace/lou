@@ -23,7 +23,7 @@ pub fn SetConstructor(args: []Types.Value, env: *Types.Environment) Types.Builti
         return .{ .value = .{ .void = {} } };
     };
 
-    obj.properties.put("@@type", .{ .string = "Set" }) catch {};
+    obj.slotSet("@@type", .{ .string = "Set" }) catch {};
     obj.slotSet("@@setValues", .{ .array = values_arr }) catch {};
     obj.hideInternalKeys();
 
@@ -94,8 +94,8 @@ test "Set constructor creates empty set" {
     try testing.expect(result == .value);
     try testing.expect(result.value == .js_object);
     const obj = result.value.js_object;
-    try testing.expect(obj.properties.get("@@type") != null);
-    try testing.expectEqualSlices(u8, "Set", obj.properties.get("@@type").?.string);
+    try testing.expect(obj.slotGet("@@type") != null);
+    try testing.expectEqualSlices(u8, "Set", obj.slotGet("@@type").?.string);
 }
 
 test "Set from array" {

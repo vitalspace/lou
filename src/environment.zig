@@ -559,7 +559,7 @@ pub const Environment = struct {
         const obj = root_env.function_properties.get(fn_node) orelse return false;
         const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return false;
         defer self.allocator.free(key);
-        return obj.properties.contains(key);
+        return obj.slotHas(key);
     }
 
     pub fn deleteFunctionProperty(self: *Environment, fn_node: *ast.Node, name: []const u8) bool {
@@ -571,14 +571,14 @@ pub const Environment = struct {
             if (std.mem.eql(u8, name, "name") or std.mem.eql(u8, name, "length")) {
                 const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return true;
                 root_env.owned_strings.append(self.allocator, key) catch return true;
-                obj.properties.put(key, .{ .boolean = true }) catch {};
+                obj.slotSet(key, .{ .boolean = true }) catch {};
             }
             return true;
         }
         if (!std.mem.eql(u8, name, "name") and !std.mem.eql(u8, name, "length")) return false;
         const key = std.fmt.allocPrint(self.allocator, "@@deleted:{s}", .{name}) catch return false;
         root_env.owned_strings.append(self.allocator, key) catch return false;
-        obj.properties.put(key, .{ .boolean = true }) catch return false;
+        obj.slotSet(key, .{ .boolean = true }) catch return false;
         return true;
     }
 
@@ -657,7 +657,7 @@ pub const Environment = struct {
     /// prototype and therefore no `.prototype` property.
     pub fn isExplicitBuiltinPrototype(self: *Environment, name: []const u8) bool {
         if (self.builtin_prototypes_by_name.get(name)) |proto| {
-            return proto.properties.get("@@lazy_proto") == null;
+            return proto.slotGet("@@lazy_proto") == null;
         }
         if (self.outer) |outer| return outer.isExplicitBuiltinPrototype(name);
         return false;
@@ -677,7 +677,7 @@ pub const Environment = struct {
         const objectPrototypeMod = @import("./builtins/object/prototype.zig");
         const proto = try objectPrototypeMod.createBuiltinPrototype(self.allocator, &self.objects, self.object_prototype, impl.name);
         errdefer proto.deinit();
-        try proto.properties.put("@@lazy_proto", .{ .boolean = true });
+        try proto.slotSet("@@lazy_proto", .{ .boolean = true });
         try self.builtin_prototypes.append(self.allocator, proto);
         try self.builtin_prototypes_by_name.put(self.allocator, impl.name, proto);
         const method_names = try self.allocator.alloc([]const u8, impl.methods.len);

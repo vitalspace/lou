@@ -23,7 +23,7 @@ fn newObject(env: *Environment, tag: []const u8) ?*ObjectValue {
         obj.deinit();
         return null;
     };
-    obj.properties.put("@@type", .{ .string = tag }) catch {};
+    obj.slotSet("@@type", .{ .string = tag }) catch {};
     return obj;
 }
 
@@ -38,7 +38,7 @@ fn newArray(env: *Environment) ?*Types.ArrayObject {
 
 fn tagOf(value: Value) ?[]const u8 {
     if (value != .js_object) return null;
-    const tag = value.js_object.properties.get("@@type") orelse return null;
+    const tag = value.js_object.slotGet("@@type") orelse return null;
     if (tag != .string) return null;
     return tag.string;
 }
@@ -222,7 +222,7 @@ fn parseQueryInto(env: *Environment, pairs: *Types.ArrayObject, query: []const u
 
 fn pairsOf(value: Value) ?*Types.ArrayObject {
     if (value != .js_object) return null;
-    const pairs = value.js_object.properties.get("@@pairs") orelse return null;
+    const pairs = value.js_object.slotGet("@@pairs") orelse return null;
     if (pairs != .array) return null;
     return pairs.array;
 }
@@ -241,7 +241,7 @@ fn pairValue(pair: Value) []const u8 {
 
 fn syncOwner(env: *Environment, params: Value) void {
     if (params != .js_object) return;
-    const owner = params.js_object.properties.get("@@owner") orelse return;
+    const owner = params.js_object.slotGet("@@owner") orelse return;
     if (owner != .js_object) return;
     const pairs = pairsOf(params) orelse return;
     var out = std.ArrayList(u8).initCapacity(env.allocator, 32) catch return;
@@ -264,10 +264,10 @@ fn syncOwner(env: *Environment, params: Value) void {
     defer env.allocator.free(search);
     owner.js_object.properties.put("search", .{ .string = owned(env, search) }) catch {};
 
-    const scheme = owner.js_object.properties.get("@@scheme");
-    const authority = owner.js_object.properties.get("@@authority");
-    const path = owner.js_object.properties.get("@@path");
-    const fragment = owner.js_object.properties.get("@@fragment");
+    const scheme = owner.js_object.slotGet("@@scheme");
+    const authority = owner.js_object.slotGet("@@authority");
+    const path = owner.js_object.slotGet("@@path");
+    const fragment = owner.js_object.slotGet("@@fragment");
     if (scheme == null or scheme.? != .string or authority == null or authority.? != .string or path == null or path.? != .string) return;
     const hash = if (fragment) |f| (if (f == .string and f.string.len > 0) f.string else "") else "";
     const href = std.fmt.allocPrint(env.allocator, "{s}://{s}{s}{s}{s}", .{
@@ -339,16 +339,16 @@ pub fn URLConstructor(args: []Value, env: *Environment) Types.BuiltinResult {
     }
     putString(env, obj, "username", username);
     putString(env, obj, "password", password);
-    obj.properties.put("@@scheme", .{ .string = owned(env, parts.scheme) }) catch {};
-    obj.properties.put("@@authority", .{ .string = owned(env, parts.authority) }) catch {};
-    obj.properties.put("@@path", .{ .string = owned(env, parts.path) }) catch {};
-    obj.properties.put("@@fragment", .{ .string = owned(env, hash) }) catch {};
+    obj.slotSet("@@scheme", .{ .string = owned(env, parts.scheme) }) catch {};
+    obj.slotSet("@@authority", .{ .string = owned(env, parts.authority) }) catch {};
+    obj.slotSet("@@path", .{ .string = owned(env, parts.path) }) catch {};
+    obj.slotSet("@@fragment", .{ .string = owned(env, hash) }) catch {};
 
     const params_obj = newObject(env, "URLSearchParams") orelse return .{ .value = .{ .js_object = obj } };
     const pairs = makePairs(env) orelse return .{ .value = .{ .js_object = obj } };
     parseQueryInto(env, pairs, parts.query);
-    params_obj.properties.put("@@pairs", .{ .array = pairs }) catch {};
-    params_obj.properties.put("@@owner", .{ .js_object = obj }) catch {};
+    params_obj.slotSet("@@pairs", .{ .array = pairs }) catch {};
+    params_obj.slotSet("@@owner", .{ .js_object = obj }) catch {};
     obj.properties.put("searchParams", .{ .js_object = params_obj }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
@@ -374,7 +374,7 @@ pub fn URLSearchParamsConstructor(args: []Value, env: *Environment) Types.Builti
             for (pairsOf(args[0]).?.elements.items) |pair| appendPair(env, pairs, pairKey(pair), pairValue(pair));
         }
     }
-    obj.properties.put("@@pairs", .{ .array = pairs }) catch {};
+    obj.slotSet("@@pairs", .{ .array = pairs }) catch {};
     return .{ .value = .{ .js_object = obj } };
 }
 

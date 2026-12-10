@@ -28,7 +28,7 @@ fn truthy(value: Value) bool {
 fn isCallable(value: Value) bool {
     return switch (value) {
         .function, .closure, .generator => true,
-        .js_object => |obj| obj.properties.get("@@callable") != null,
+        .js_object => |obj| obj.slotGet("@@callable") != null,
         else => false,
     };
 }

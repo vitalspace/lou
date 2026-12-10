@@ -15,7 +15,7 @@ pub fn WeakRefConstructor(args: []Types.Value, env: *Types.Environment) Types.Bu
     };
 
     obj.prototype = env.getBuiltinPrototype("WeakRef");
-    obj.properties.put("@@type", .{ .string = "WeakRef" }) catch {};
+    obj.slotSet("@@type", .{ .string = "WeakRef" }) catch {};
 
     // Validate and store the target (must be an object)
     if (args.len == 0) {
@@ -46,7 +46,7 @@ pub fn Deref(args: []Types.Value, _env: *Types.Environment) Types.BuiltinResult 
     const this_obj = this_val.js_object;
 
     // Verify @@type
-    const type_tag = this_obj.properties.get("@@type");
+    const type_tag = this_obj.slotGet("@@type");
     if (type_tag == null or type_tag.? != .string or !std.mem.eql(u8, type_tag.?.string, "WeakRef")) {
         return .{ .value = .{ .void = {} } };
     }

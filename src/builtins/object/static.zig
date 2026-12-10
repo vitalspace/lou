@@ -52,7 +52,7 @@ fn throwTypeError(env: *Types.Environment, message: []const u8) void {
 
 fn isAccessorValue(v: Types.Value) ?*Ast.ObjectValue {
     if (v != .js_object) return null;
-    const tag = v.js_object.properties.get("@@native") orelse return null;
+    const tag = v.js_object.slotGet("@@native") orelse return null;
     if (tag != .string or !std.mem.eql(u8, tag.string, "Accessor")) return null;
     return v.js_object;
 }
@@ -71,7 +71,7 @@ fn boolField(obj: *Ast.ObjectValue, key: []const u8) ?bool {
 
 fn makeAccessor(env: *Types.Environment, getter: ?Types.Value, setter: ?Types.Value) ?*Ast.ObjectValue {
     const acc = newObject(env) orelse return null;
-    acc.properties.put("@@native", .{ .string = "Accessor" }) catch {};
+    acc.slotSet("@@native", .{ .string = "Accessor" }) catch {};
     if (getter) |g| acc.properties.put("get", g) catch {};
     if (setter) |s| acc.properties.put("set", s) catch {};
     return acc;
@@ -227,7 +227,7 @@ pub fn FromEntries(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
     const entries: ?*Ast.ArrayObject = switch (source) {
         .array => |arr| arr,
         .js_object => |o| blk: {
-            const t = o.properties.get("@@type");
+            const t = o.slotGet("@@type");
             if (t != null and t.? == .string and std.mem.eql(u8, t.?.string, "Map")) {
                 if (o.slotGet("@@mapEntries")) |e| {
                     if (e == .array) break :blk e.array;
@@ -381,17 +381,17 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
         return .{ .value = .{ .void = {} } };
     }
     if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
-    if (args[0].js_object.properties.get("@@type")) |tag| {
+    if (args[0].js_object.slotGet("@@type")) |tag| {
         if (tag == .string and std.mem.eql(u8, tag.string, "TypedArray")) {
             const virtual = std.mem.eql(u8, key, "byteLength") or std.mem.eql(u8, key, "byteOffset") or
                 std.mem.eql(u8, key, "length") or std.mem.eql(u8, key, "buffer");
             if (virtual) {
                 const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
                 const getter = newObject(env) orelse return .{ .value = .{ .void = {} } };
-                getter.properties.put("@@native", .{ .string = "BuiltinMethod" }) catch {};
-                getter.properties.put("@@callable", .{ .boolean = true }) catch {};
-                getter.properties.put("@@builtin", .{ .string = "TypedArray" }) catch {};
-                getter.properties.put("@@method", .{ .string = key }) catch {};
+                getter.slotSet("@@native", .{ .string = "BuiltinMethod" }) catch {};
+                getter.slotSet("@@callable", .{ .boolean = true }) catch {};
+                getter.slotSet("@@builtin", .{ .string = "TypedArray" }) catch {};
+                getter.slotSet("@@method", .{ .string = key }) catch {};
                 desc.properties.put("get", .{ .js_object = getter }) catch {};
                 desc.properties.put("set", .{ .void = {} }) catch {};
                 desc.properties.put("enumerable", .{ .boolean = false }) catch {};
@@ -401,7 +401,7 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
         }
     }
     const value = args[0].js_object.properties.get(key) orelse return .{ .value = .{ .void = {} } };
-    if (args[0].js_object.properties.get("@@class") != null and std.mem.eql(u8, key, "name")) {
+    if (args[0].js_object.slotGet("@@class") != null and std.mem.eql(u8, key, "name")) {
         const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
         desc.properties.put("value", value) catch {};
         desc.properties.put("writable", .{ .boolean = false }) catch {};
@@ -734,7 +734,7 @@ test "Object.getOwnPropertySymbols maps @@ keys back to symbols" {
     const key = try Ast.symbolPropertyName(allocator, sym.property_key);
     defer allocator.free(key);
     try obj.properties.put(key, .{ .integer = 1 });
-    try obj.properties.put("@@type", .{ .string = "internal" });
+    try obj.slotSet("@@type", .{ .string = "internal" });
 
     var args = [_]Types.Value{.{ .js_object = obj }};
     const result = GetOwnPropertySymbols(&args, &env);
