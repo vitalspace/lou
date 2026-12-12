@@ -116,14 +116,14 @@ interno ni de todos los tests de host.
 | node-platform-apis | 🟡 `process`/`Buffer`/streams, fs, path, os, events y `require`; faltan http y exports condicionales |
 | web-platform-apis | 🟡 P0; falta fetch/WebSocket/crypto/performance |
 | typescript-tooling | 🟡 stripping + checker; faltan source maps/tsconfig |
-| language-semantics | 🟢 criterios de aceptación cumplidos; falta baseline Test262 amplio |
+| language-semantics | ✅ completado (ver `hechos/`); restos en `language-semantics-residual` |
 | object-model-and-functions | 🟡 typed arrays genéricos y `setPrototypeOf` listos; falta ejecutar la migración `@@type` → prototypes (contrato en `specs/objects/`) |
 
 ## Specs
 
 - [test262-harness.md](test262-harness.md)
 - [object-model-and-functions.md](object-model-and-functions.md)
-- [language-semantics.md](language-semantics.md)
+- [language-semantics.md](../hechos/language-semantics.md) ✅ (+ residual en [language-semantics-residual.md](language-semantics-residual.md))
 - [modules-and-packages.md](modules-and-packages.md)
 - [builtins-completion.md](builtins-completion.md)
 - [intl-and-timezones.md](intl-and-timezones.md)

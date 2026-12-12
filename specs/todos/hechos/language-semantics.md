@@ -1,6 +1,9 @@
 # Language semantics: strict mode, ASI, eval and edges
 
 ## status
+✅ COMPLETADO (movido a hechos 2026-12-11) — criterios de aceptación
+cumplidos y verificados; los restos abiertos viven en
+[`language-semantics-residual.md`](../pendientes/language-semantics-residual.md).
 🟢 CRITERIOS DE ACEPTACIÓN CUMPLIDOS (verificados 2026-12-10) — strict mode
 real en el parser, `with`/`debugger`, ASI restringido en `break`/`continue`,
 eval directo vs. indirecto con scope estricto aislado y bordes de RegExp
