@@ -136,6 +136,10 @@ pub const TokenType = enum {
     // Special
     Arrow, // =>
     Regex, // /pattern/flags
+    /// Unterminated regex literal or one containing a line terminator:
+    /// a SyntaxError anywhere it appears (distinct from real EOF so
+    /// an eval'd unterminated regex does not look like an empty program).
+    InvalidRegex,
     EOF,
 };
 
@@ -245,14 +249,15 @@ pub const Lexer = struct {
                 }
             },
             '/' => blk: {
-                if (this.peekChar() == '=') {
-                    this.readChar();
-                    break :blk .{ .type = .DivideAssign, .literal = "/=" };
-                }
                 // Disambiguate division from regex literal: if the previous
-                // token could end an expression, '/' is division. Otherwise
-                // it starts a regex literal.
+                // token could end an expression, '/' is division (and `/=`
+                // is divide-assign). Otherwise it starts a regex literal —
+                // a pattern may well start with `=`.
                 if (canEndExpression(this.prev_token_type)) {
+                    if (this.peekChar() == '=') {
+                        this.readChar();
+                        break :blk .{ .type = .DivideAssign, .literal = "/=" };
+                    }
                     break :blk .{ .type = .Divide, .literal = "/" };
                 }
                 return this.readRegexLiteral(tok_line);
@@ -918,37 +923,64 @@ pub const Lexer = struct {
 
     fn readRegexLiteral(this: *Lexer, line: u32) Token {
         const pattern_start = this.position + 1; // skip opening '/'
-        this.readChar(); // consume opening '/'
-        // Read pattern until the closing '/', respecting escaped slashes
-        // and bracket depth ([/] inside character classes should not terminate).
+        // Scan by index (not through `ch`): a raw NUL byte in the
+        // pattern is a valid char here, not the EOF sentinel.
+        const isLineSepAt = struct {
+            fn f(input: []const u8, i: usize) bool {
+                return input[i] == 0xE2 and i + 2 < input.len and input[i + 1] == 0x80 and
+                    (input[i + 2] == 0xA8 or input[i + 2] == 0xA9);
+            }
+        }.f;
         var bracket_depth: u32 = 0;
-        while (true) {
+        var i = pattern_start;
+        var closed = false;
+        // On error returns the lexer must still resync onto the scan end:
+        // leaving `position`/`ch` at the opening slash makes the next
+        // token regenerate the same InvalidRegex forever (parser
+        // synchronization loops never advance).
+        const resyncAt = struct {
+            fn f(self: *Lexer, at: usize) void {
+                self.position = at;
+                self.read_position = at + 1;
+                self.ch = if (at < self.input.len) self.input[at] else 0;
+            }
+        }.f;
+        while (i < this.input.len) {
+            const c = this.input[i];
             // Reject line terminators per ES spec (LineTerminator :: <LF> <CR> <LS> <PS>)
-            if (this.ch == '\n' or this.ch == '\r' or isLineSeparator(this)) {
-                return .{ .type = .EOF, .literal = "", .line = line };
+            if (c == '\n' or c == '\r' or isLineSepAt(this.input, i)) {
+                resyncAt(this, i);
+                return .{ .type = .InvalidRegex, .literal = "", .line = line };
             }
-            if (this.ch == 0) break; // unterminated regex
-
-            if (this.ch == '\\') {
-                this.readChar(); // consume backslash
-                if (this.ch == 0) break;
-                this.readChar(); // consume escaped character (could be /, ], etc.)
-            } else if (this.ch == '[') {
+            if (c == '\\') {
+                i += 1;
+                if (i >= this.input.len) break;
+                // An escaped line terminator is still a SyntaxError.
+                if (this.input[i] == '\n' or this.input[i] == '\r' or isLineSepAt(this.input, i)) {
+                    resyncAt(this, i);
+                    return .{ .type = .InvalidRegex, .literal = "", .line = line };
+                }
+                i += 1;
+                continue;
+            } else if (c == '[') {
                 bracket_depth += 1;
-                this.readChar();
-            } else if (this.ch == ']' and bracket_depth > 0) {
+            } else if (c == ']' and bracket_depth > 0) {
                 bracket_depth -= 1;
-                this.readChar();
-            } else if (this.ch == '/' and bracket_depth == 0) {
-                break; // closing slash (not inside a character class)
-            } else {
-                this.readChar();
+            } else if (c == '/' and bracket_depth == 0) {
+                closed = true;
+                break;
             }
+            i += 1;
         }
-        if (this.ch != '/') {
-            return .{ .type = .EOF, .literal = "", .line = line }; // unterminated regex
+        if (!closed) {
+            resyncAt(this, i);
+            return .{ .type = .InvalidRegex, .literal = "", .line = line }; // unterminated regex
         }
-        const pattern = this.input[pattern_start..this.position];
+        const pattern = this.input[pattern_start..i];
+        // Resync lexer state onto the closing slash, then consume it.
+        this.position = i;
+        this.read_position = i + 1;
+        this.ch = '/';
         this.readChar(); // consume closing '/'
         // Read flags
         const flags_start = this.position;
@@ -1379,13 +1411,13 @@ test "single-line comment terminates at U+2029" {
 test "regex literal rejects U+2028 in pattern" {
     var lexer = Lexer.init("/hello\u{2028}world/");
     const tok = lexer.nextToken();
-    try std.testing.expectEqual(TokenType.EOF, tok.type);
+    try std.testing.expectEqual(TokenType.InvalidRegex, tok.type);
 }
 
 test "regex literal rejects U+2029 in pattern" {
     var lexer = Lexer.init("/hello\u{2029}world/");
     const tok = lexer.nextToken();
-    try std.testing.expectEqual(TokenType.EOF, tok.type);
+    try std.testing.expectEqual(TokenType.InvalidRegex, tok.type);
 }
 
 test "skipWhitespace consumes U+2028 and U+2029 between tokens" {
@@ -1602,14 +1634,19 @@ test "bit shift operators" {
 }
 
 test "compound assignment operators" {
-    const input = "+= -= *= /= %=";
+    const input = "a += b -= c *= d /= e %=";
     var lexer = Lexer.init(input);
 
     const expected = [_]struct { type: TokenType, literal: []const u8 }{
+        .{ .type = .Identifier, .literal = "a" },
         .{ .type = .PlusAssign, .literal = "+=" },
+        .{ .type = .Identifier, .literal = "b" },
         .{ .type = .MinusAssign, .literal = "-=" },
+        .{ .type = .Identifier, .literal = "c" },
         .{ .type = .MultiplyAssign, .literal = "*=" },
+        .{ .type = .Identifier, .literal = "d" },
         .{ .type = .DivideAssign, .literal = "/=" },
+        .{ .type = .Identifier, .literal = "e" },
         .{ .type = .ModuloAssign, .literal = "%=" },
         .{ .type = .EOF, .literal = "" },
     };
@@ -2290,19 +2327,19 @@ test "regex literals" {
         try std.testing.expectEqual(TokenType.Regex, tok.type);
         try std.testing.expectEqualSlices(u8, "[[abc]]", tok.literal);
     }
-    // Line terminator: \n in pattern returns EOF (unterminated)
+    // Line terminator: \n in pattern is an invalid regex
     {
         const input = "/hello\nworld/";
         var lexer = Lexer.init(input);
         const tok = lexer.nextToken();
-        try std.testing.expectEqual(TokenType.EOF, tok.type);
+        try std.testing.expectEqual(TokenType.InvalidRegex, tok.type);
     }
-    // Line terminator: \r in pattern returns EOF
+    // Line terminator: \r in pattern is an invalid regex
     {
         const input = "/hello\rworld/";
         var lexer = Lexer.init(input);
         const tok = lexer.nextToken();
-        try std.testing.expectEqual(TokenType.EOF, tok.type);
+        try std.testing.expectEqual(TokenType.InvalidRegex, tok.type);
     }
     // Unicode escape for line terminator chars: \u000A, \u000D, \u2028, \u2029 are allowed
     // (they are NOT raw line terminators, they are escape sequences)

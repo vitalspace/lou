@@ -3,6 +3,7 @@ const ast = @import("ast.zig");
 const builtins = @import("./builtins/builtins.zig");
 const builtinsTypes = @import("./types/types.zig");
 const proxyMod = @import("./builtins/proxy.zig");
+const errorMod = @import("./builtins/error.zig");
 
 pub const Io = std.Io;
 pub const DEBUG_OPTIMIZATION = false;
@@ -105,6 +106,21 @@ pub const PollHandle = struct {
 };
 
 pub const Environment = struct {
+    /// A loop's label set (`a: b: for (...)`): the innermost label plus
+    /// any stacked outer labels, borrowed from the AST (no allocation).
+    pub const LabelSet = struct {
+        first: []const u8,
+        rest: []const []const u8 = &.{},
+
+        pub fn contains(ls: LabelSet, label: []const u8) bool {
+            if (std.mem.eql(u8, ls.first, label)) return true;
+            for (ls.rest) |candidate| {
+                if (std.mem.eql(u8, candidate, label)) return true;
+            }
+            return false;
+        }
+    };
+
     allocator: std.mem.Allocator,
     io: ?std.Io,
     values: std.StringHashMap(ast.Value),
@@ -116,6 +132,10 @@ pub const Environment = struct {
     functions: std.StringHashMap(*ast.Node),
     builtins: std.StringHashMap(builtinsTypes.BuiltinFn),
     builtin_objects: std.StringHashMap(*const builtinsTypes.BuiltinObjectImpl),
+    /// Root-only cache of builtin function stubs by name, so repeated
+    /// reads of a builtin identifier return the identical object
+    /// (`parseInt === parseInt`).
+    builtin_stub_cache: ?std.StringHashMap(ast.Value) = null,
     timers: std.StringHashMap(i128),
     /// Root-only: first `performance.now()` timestamp, in nanoseconds.
     performance_origin_ns: i128 = 0,
@@ -147,6 +167,8 @@ pub const Environment = struct {
     /// Root-only: name of the script currently being executed.
     source_name: []const u8 = "<script>",
     current_call_line: u32 = 0,
+    /// JS call depth counter (only meaningful on the root environment).
+    call_depth: u32 = 0,
     /// Root-only: `NO_COLOR`/`TERM=dumb` requested plain output.
     ansi_disabled: bool = false,
     arrays: std.ArrayList(*ast.ArrayObject),
@@ -227,6 +249,16 @@ pub const Environment = struct {
     with_object: ?*ast.ObjectValue = null,
     /// Evaluator hook used to run Proxy `has` traps during `with` lookup.
     with_has: ?*const fn (*Environment, *ast.ObjectValue, []const u8) bool = null,
+    /// Evaluator [[Get]] hook for the with object (Proxy get trap /
+    /// ordinary getters). Null return means a throw is pending in
+    /// throw_hit; a resolved undefined is returned as .void.
+    with_get: ?*const fn (*Environment, *ast.ObjectValue, []const u8) ?ast.Value = null,
+    /// Evaluator [[Set]] hook for the with object. False means failure;
+    /// throw_hit distinguishes a thrown error from a silent failure.
+    with_set: ?*const fn (*Environment, *ast.ObjectValue, []const u8, ast.Value) bool = null,
+    /// Object of the `with` binding matched by the latest get() on this
+    /// env, for call-site `this` binding without re-resolving.
+    last_with_obj: ?*ast.ObjectValue = null,
     /// Builtin members removed by `delete` (e.g. JSON.stringify). Global
     /// builtins are represented lazily, so remember the removal on the root.
     deleted_builtin_properties: std.StringHashMapUnmanaged(void) = .{},
@@ -239,7 +271,7 @@ pub const Environment = struct {
     break_label: ?[]const u8 = null,
     continue_hit: bool = false,
     continue_label: ?[]const u8 = null,
-    pending_loop_label: ?[]const u8 = null,
+    pending_loop_label: ?LabelSet = null,
     /// Set on a function frame that can service a tail call.
     tail_func_node: ?*ast.Node = null,
     tail_hit: bool = false,
@@ -455,14 +487,78 @@ pub const Environment = struct {
         return env_ptr;
     }
 
+    /// Heap-allocated block scope, mirroring initHeap for function frames:
+    /// closures created inside the block adopt this exact environment via
+    /// captureEnv(), so later mutations of its `let` bindings stay shared
+    /// with the enclosing code. Callers destroy it at scope exit unless
+    /// `captured` was set (captureEnv registers it on the root then).
+    pub fn initBlockHeap(allocator: std.mem.Allocator, outer: *Environment) !*Environment {
+        const env_ptr = try allocator.create(Environment);
+        env_ptr.* = try initBlock(allocator, outer);
+        env_ptr.owned = true;
+        return env_ptr;
+    }
+
     /// Return a heap-lifetime scope to store in a closure. Root, per-iteration
     /// and captured scopes already qualify; other heap scopes are registered
     /// for teardown at program exit; stack scopes are snapshotted (their
     /// bindings are copied so the closure never dangles).
+    /// Mark every heap-owned env on the chain starting at `start` as
+    /// captured and register the not-yet-registered ones on the root's
+    /// closure_envs, outermost first. Root teardown drains the list in
+    /// reverse, so registration order must match creation order (parent
+    /// before child) for children to be torn down before their parents;
+    /// closure/iter envs are already on their own root lists and are
+    /// only marked (appending them here too would destroy them twice).
+    fn registerOwnedChain(self: *Environment, start: ?*Environment) !void {
+        var chain: std.ArrayList(*Environment) = .empty;
+        defer chain.deinit(self.allocator);
+        var anc = start;
+        while (anc) |a| {
+            if (!a.owned) break;
+            try chain.append(self.allocator, a);
+            anc = a.outer;
+        }
+        var i: usize = chain.items.len;
+        while (i > 0) {
+            i -= 1;
+            const a = chain.items[i];
+            if (!a.captured) {
+                a.captured = true;
+                if (!a.is_closure_env and !a.is_iter_env) {
+                    if (a.outer) |o| o.has_registered_children = true;
+                    try a.root().closure_envs.append(self.allocator, a);
+                }
+            }
+        }
+    }
+
     pub fn captureEnv(self: *Environment) !*Environment {
         if (self.outer == null) return self; // program-lifetime root
         if (self.is_iter_env or self.is_closure_env) return self;
-        if (self.owned) {
+        // An owned env whose ancestor chain crosses a stack scope (e.g.
+        // an eval env parented to a stack block env) cannot be adopted
+        // directly — the stack ancestor would dangle. Fall through to
+        // the snapshot flattening below in that case.
+        var chain_owned = self.owned;
+        if (chain_owned) {
+            var anc = self.outer;
+            while (anc) |a| {
+                if (a.outer == null) break; // root: program-lifetime, safe
+                if (!a.owned and !a.is_closure_env and !a.is_iter_env) {
+                    chain_owned = false;
+                    break;
+                }
+                anc = a.outer;
+            }
+        }
+        if (chain_owned) {
+            // The closure's lexical chain must stay alive as a whole:
+            // register every heap-owned ancestor (outermost first, so
+            // teardown order is children-before-parents), then self, or
+            // a frame defer would destroy an ancestor scope the closure
+            // still resolves through.
+            try self.registerOwnedChain(self.outer);
             if (!self.captured) {
                 self.captured = true;
                 if (self.outer) |o| o.has_registered_children = true;
@@ -471,37 +567,48 @@ pub const Environment = struct {
             return self;
         }
         const outer = self.outer.?;
-        // The copy is parented to outer, so every heap-owned ancestor on
-        // that chain must stay alive as a captured scope. Without this, a
-        // function scope whose block created the closure is freed on return
-        // and the copy's parent chain dangles.
+        // Stack ancestors die with their frame and the copy would be
+        // reparented past them, losing their bindings (the eval-env case:
+        // closures created by eval code capture bindings from the caller's
+        // block scopes). Flatten every stack ancestor into the copy and
+        // parent it to the first heap-owned (or root) ancestor instead.
+        var heap_parent = outer;
         {
-            var anc: ?*Environment = outer;
-            while (anc) |a| {
-                if (a.owned) {
-                    if (!a.captured) {
-                        a.captured = true;
-                        if (!a.is_closure_env) {
-                            if (a.outer) |o| o.has_registered_children = true;
-                            try a.root().closure_envs.append(self.allocator, a);
-                        }
-                    }
-                } else break;
-                anc = a.outer;
+            var anc = outer;
+            while (!anc.owned and !anc.is_closure_env and !anc.is_iter_env) {
+                const next = anc.outer orelse break;
+                heap_parent = next;
+                anc = next;
             }
         }
-        const heap = try initClosureHeap(self.allocator, outer);
-        var it = self.values.iterator();
-        while (it.next()) |entry| {
-            heap.values.put(entry.key_ptr.*, entry.value_ptr.*) catch {};
-        }
-        var fit = self.functions.iterator();
-        while (fit.next()) |entry| {
-            heap.functions.put(entry.key_ptr.*, entry.value_ptr.*) catch {};
-        }
-        var cit = self.constants.iterator();
-        while (cit.next()) |entry| {
-            heap.constants.put(entry.key_ptr.*, {}) catch {};
+        // The copy is parented to heap_parent, so every heap-owned ancestor
+        // on that chain must stay alive as a captured scope. Without this, a
+        // function scope whose block created the closure is freed on return
+        // and the copy's parent chain dangles.
+        try self.registerOwnedChain(heap_parent);
+        const heap = try initClosureHeap(self.allocator, heap_parent);
+        var src: ?*Environment = self;
+        while (src) |s| {
+            if (s == heap_parent) break;
+            var it = s.values.iterator();
+            while (it.next()) |entry| {
+                if (!heap.values.contains(entry.key_ptr.*)) {
+                    heap.values.put(entry.key_ptr.*, entry.value_ptr.*) catch {};
+                }
+            }
+            var fit = s.functions.iterator();
+            while (fit.next()) |entry| {
+                if (!heap.functions.contains(entry.key_ptr.*)) {
+                    heap.functions.put(entry.key_ptr.*, entry.value_ptr.*) catch {};
+                }
+            }
+            var cit = s.constants.iterator();
+            while (cit.next()) |entry| {
+                if (!heap.constants.contains(entry.key_ptr.*)) {
+                    heap.constants.put(entry.key_ptr.*, {}) catch {};
+                }
+            }
+            src = s.outer;
         }
         // A captured module scope must keep resolving relative requires from
         // the module's directory, not from the caller's cwd.
@@ -692,10 +799,18 @@ pub const Environment = struct {
             method_count += 1;
         }
         try objectPrototypeMod.addMethodStubsWithLengths(self.allocator, proto, &self.objects, impl.name, method_names[0..method_count], method_lengths[0..method_count]);
+        if (std.mem.eql(u8, impl.name, "Date")) {
+            if (proto.properties.get("toUTCString")) |utc_stub| {
+                try proto.properties.put("toGMTString", utc_stub);
+                try proto.setDescriptor("toGMTString", .{ .writable = true, .enumerable = false, .configurable = true });
+            }
+        }
         try proto.properties.put("constructor", .{ .object = @ptrCast(@alignCast(impl)) });
         if (builtinsTypes.errorPrototypeName(impl.name)) |err_name| {
             try proto.properties.put("name", .{ .string = err_name });
             try proto.setDescriptor("name", .{ .writable = true, .enumerable = false, .configurable = true });
+            try proto.properties.put("message", .{ .string = "" });
+            try proto.setDescriptor("message", .{ .writable = true, .enumerable = false, .configurable = true });
         }
         return proto;
     }
@@ -751,11 +866,10 @@ pub const Environment = struct {
     }
 
     pub fn getFunction(self: *Environment, name: []const u8) ?*ast.Node {
-        if (self.functions.get(name)) |node| {
-            return node;
-        }
-        if (self.outer) |outer| {
-            return outer.getFunction(name);
+        var cur: ?*Environment = self;
+        while (cur) |env| {
+            if (env.functions.get(name)) |node| return node;
+            cur = env.outer;
         }
         return null;
     }
@@ -948,6 +1062,15 @@ pub const Environment = struct {
 
     pub fn deinit(self: *Environment) void {
         if (self.deinited) return;
+        // Capture the root before severing a dead outer: the reparenting
+        // sweep below needs the real root's env lists even when this
+        // scope's parent is already being torn down (e.g. the root's own
+        // deinited flag is set while it drains closure_envs, and a parent
+        // frame drained before its captured child scope). Computing
+        // root() after nulling outer would return `self`, the sweep would
+        // scan the wrong lists, and the child would keep a dangling outer.
+        var root_env: ?*Environment = null;
+        if (self.has_registered_children or self.outer == null) root_env = self.root();
         if (self.outer) |outer| {
             if (outer.deinited) self.outer = null;
         }
@@ -960,22 +1083,21 @@ pub const Environment = struct {
         // debug allocator masks by leaving freed pages readable. The flag
         // (and the root case) keeps this O(1) for scopes that never
         // parented a registered env.
-        if (self.has_registered_children or self.outer == null) {
-            const root_env = self.root();
+        if (root_env) |re| {
             const new_outer = self.outer;
-            for (root_env.iter_envs.items) |child| {
+            for (re.iter_envs.items) |child| {
                 if (child.outer == self) {
                     child.outer = new_outer;
                     if (new_outer) |o| o.has_registered_children = true;
                 }
             }
-            for (root_env.closure_envs.items) |child| {
+            for (re.closure_envs.items) |child| {
                 if (child.outer == self) {
                     child.outer = new_outer;
                     if (new_outer) |o| o.has_registered_children = true;
                 }
             }
-            for (root_env.module_envs.items) |child| {
+            for (re.module_envs.items) |child| {
                 if (child.outer == self) {
                     child.outer = new_outer;
                     if (new_outer) |o| o.has_registered_children = true;
@@ -997,19 +1119,16 @@ pub const Environment = struct {
         // and free the backing memory.
         // Reverse creation order: a nested scope's parent was always created
         // before it, so children are torn down before their parents.
-        var re_i: usize = self.iter_envs.items.len;
-        while (re_i > 0) {
-            re_i -= 1;
-            const iter_env = self.iter_envs.items[re_i];
+        // Pop before destroying: a child's deinit sweep scans these lists
+        // for scopes to reparent, and must never observe an env that has
+        // already been destroyed.
+        while (self.iter_envs.pop()) |iter_env| {
             iter_env.deinit();
             self.allocator.destroy(iter_env);
         }
         self.iter_envs.deinit(self.allocator);
 
-        var ce_i: usize = self.closure_envs.items.len;
-        while (ce_i > 0) {
-            ce_i -= 1;
-            const closure_env = self.closure_envs.items[ce_i];
+        while (self.closure_envs.pop()) |closure_env| {
             closure_env.deinit();
             self.allocator.destroy(closure_env);
         }
@@ -1156,6 +1275,7 @@ pub const Environment = struct {
         self.functions.deinit();
         self.builtins.deinit();
         self.builtin_objects.deinit();
+        if (self.builtin_stub_cache) |*cache| cache.deinit();
         self.timers.deinit();
         self.console_counts.deinit();
         if (self.outer) |outer| {
@@ -1225,6 +1345,24 @@ pub const Environment = struct {
         return env_ptr;
     }
 
+    /// JS call depth on the root environment (RangeError guard in the
+    /// evaluator/VM entry points so deep recursion fails gracefully
+    /// instead of overflowing the native stack).
+    pub fn enterCall(self: *Environment) bool {
+        const rt = self.root();
+        rt.call_depth += 1;
+        if (rt.call_depth > 3000) {
+            rt.call_depth -= 1;
+            return false;
+        }
+        return true;
+    }
+
+    pub fn exitCall(self: *Environment) void {
+        const rt = self.root();
+        if (rt.call_depth > 0) rt.call_depth -= 1;
+    }
+
     /// Record a new user-visible call frame. The root owns the stack so every
     /// nested environment pushes to the same place; builtins never call this.
     pub fn pushTraceFrame(self: *Environment, name: []const u8, line: u32) void {
@@ -1251,55 +1389,123 @@ pub const Environment = struct {
         }
     }
 
-    pub fn get(self: *Environment, name: []const u8) ?ast.Value {
-        if (self.with_object) |obj| {
-            // Compiler-generated destructuring temporaries are not visible to
-            // user code and must not trigger Proxy `has` traps.
-            const internal = std.mem.startsWith(u8, name, "@@");
-            const has = if (internal) false else if (self.with_has) |hook| hook(self, obj, name) else obj.properties.contains(name);
-            if (has and !withUnscopablesBlock(obj, name)) {
-                if (obj.properties.get(name)) |value| return value;
-                // A Proxy wrapper stores no own properties; its target does.
-                if (proxyMod.getTarget(.{ .js_object = obj })) |target| {
-                    if (target == .js_object) {
-                        var cur: ?*ast.ObjectValue = target.js_object;
-                        while (cur) |o| {
-                            if (o.properties.get(name)) |value| return value;
-                            cur = o.prototype;
-                        }
-                    }
-                }
-            }
-        }
-        if (self.values.get(name)) |value| {
-            return value;
-        }
-        if (self.outer) |outer| {
-            return outer.get(name);
+    /// [[Get]] on a with-object through the evaluator hook when present
+    /// (Proxy trap / ordinary getters, throws propagate via throw_hit
+    /// on `entry`, the env the lookup started from); falls back to a
+    /// direct prototype-chain read for hookless envs. Null means: a
+    /// throw is pending (hook), or the property is absent (fallback) —
+    /// callers distinguish via throw_hit.
+    fn withGetValue(entry: *Environment, owner: *Environment, obj: *ast.ObjectValue, name: []const u8) ?ast.Value {
+        if (owner.with_get) |hook| return hook(entry, obj, name);
+        var cur: ?*ast.ObjectValue = obj;
+        while (cur) |o| {
+            if (o.properties.get(name)) |value| return value;
+            cur = o.prototype;
         }
         return null;
     }
 
-    /// Return the nearest `with` base object that owns `name`.
-    pub fn withBase(self: *Environment, name: []const u8) ?*ast.ObjectValue {
-        if (self.with_object) |obj| {
-            if (obj.properties.contains(name) and !withUnscopablesBlock(obj, name)) return obj;
-        }
-        if (self.outer) |outer| return outer.withBase(name);
-        return null;
-    }
-
-    fn withUnscopablesBlock(obj: *ast.ObjectValue, name: []const u8) bool {
-        const unscopables = obj.properties.get("@@unscopables") orelse return false;
+    /// Object Environment Record HasBinding unscopables step: read
+    /// @@unscopables (and the entry) with full [[Get]] semantics.
+    /// Errors from getters/traps propagate via throw_hit on `entry`.
+    pub fn withUnscopablesBlocked(entry: *Environment, owner: *Environment, obj: *ast.ObjectValue, name: []const u8) bool {
+        const unscopables = withGetValue(entry, owner, obj, "@@unscopables") orelse return false;
+        if (unscopables == .void or unscopables == .null) return false;
         if (unscopables != .js_object) return false;
-        const entry = unscopables.js_object.properties.get(name) orelse return false;
-        return switch (entry) {
+        const entry_val = withGetValue(entry, owner, unscopables.js_object, name) orelse return false;
+        return switch (entry_val) {
             .boolean => |b| b,
             .void, .null => false,
             .integer => |i| i != 0,
             .float => |f| f != 0.0,
+            .string => |s| s.len > 0,
             else => true,
         };
+    }
+
+    /// HasProperty on a with object (Proxy has trap or chain walk),
+    /// invoked with the entry env so throws land on the caller.
+    fn withHas(entry: *Environment, owner: *Environment, obj: *ast.ObjectValue, name: []const u8) bool {
+        if (owner.with_has) |hook| return hook(entry, obj, name);
+        if (proxyMod.isProxy(.{ .js_object = obj })) return false;
+        return obj.hasPropertyInChain(name);
+    }
+
+    fn throwBindingReferenceError(self: *Environment, name: []const u8) void {
+        const allocated = std.fmt.allocPrint(self.allocator, "{s} is not defined", .{name}) catch null;
+        if (allocated) |msg| {
+            self.root().owned_strings.append(self.allocator, msg) catch {};
+        }
+        _ = errorMod.throwError(self, "ReferenceError", .{ .string = allocated orelse "Identifier is not defined" });
+    }
+
+    pub fn get(self: *Environment, name: []const u8) ?ast.Value {
+        self.last_with_obj = null;
+        // A stale throw_hit from an already-handled error must not be
+        // mistaken for a throw from this lookup's hooks/traps.
+        const had_throw = self.throw_hit;
+        // Iterative walk: the scope chain grows with JS call depth, and
+        // recursive lookup would multiply native stack usage per call.
+        var cur_env: ?*Environment = self;
+        while (cur_env) |env| {
+            if (env.with_object) |obj| {
+                // Compiler-generated destructuring temporaries are not visible to
+                // user code and must not trigger Proxy `has` traps.
+                const internal = std.mem.startsWith(u8, name, "@@");
+                if (!internal) {
+                    // HasBinding: HasProperty, then the @@unscopables block check.
+                    const has = withHas(self, env, obj, name);
+                    if (!had_throw and self.throw_hit) return null;
+                    if (has) {
+                        const blocked = withUnscopablesBlocked(self, env, obj, name);
+                        if (!had_throw and self.throw_hit) return null;
+                        if (!blocked) {
+                            // GetBindingValue re-checks HasProperty.
+                            const has2 = withHas(self, env, obj, name);
+                            if (!had_throw and self.throw_hit) return null;
+                            if (!has2) {
+                                if (self.isStrict()) {
+                                    self.throwBindingReferenceError(name);
+                                    return null;
+                                }
+                                self.last_with_obj = obj;
+                                return .{ .void = {} };
+                            }
+                            const value = withGetValue(self, env, obj, name);
+                            if (!had_throw and self.throw_hit) return null;
+                            self.last_with_obj = obj;
+                            return value orelse .{ .void = {} };
+                        }
+                    }
+                }
+            }
+            if (env.values.get(name)) |value| {
+                return value;
+            }
+            cur_env = env.outer;
+        }
+        return null;
+    }
+
+    /// Return the nearest `with` base object that owns `name`
+    /// (HasBinding semantics: HasProperty + @@unscopables check).
+    /// Null with throw_hit set means a getter/trap threw.
+    pub fn withBase(self: *Environment, name: []const u8) ?*ast.ObjectValue {
+        return self.withBaseFrom(self, name);
+    }
+
+    fn withBaseFrom(self: *Environment, entry: *Environment, name: []const u8) ?*ast.ObjectValue {
+        if (self.with_object) |obj| {
+            if (withHas(entry, self, obj, name)) {
+                if (entry.throw_hit) return null;
+                if (!withUnscopablesBlocked(entry, self, obj, name) and !entry.throw_hit) return obj;
+                if (entry.throw_hit) return null;
+            } else if (entry.throw_hit) {
+                return null;
+            }
+        }
+        if (self.outer) |outer| return outer.withBaseFrom(entry, name);
+        return null;
     }
 
     pub fn findEnv(self: *Environment, name: []const u8) ?*Environment {
@@ -1316,6 +1522,34 @@ pub const Environment = struct {
             return outer.findEnv(name);
         }
         return null;
+    }
+
+    /// SetMutableBinding on an already-resolved with binding (compound
+    /// assignment / update expressions): re-checks HasProperty only
+    /// (no second @@unscopables read), then [[Set]] on the object.
+    pub fn setResolvedWithBinding(self: *Environment, obj: *ast.ObjectValue, name: []const u8, value: ast.Value) !void {
+        var owner: ?*Environment = null;
+        var cur: ?*Environment = self;
+        while (cur) |e| {
+            if (e.with_object == obj) {
+                owner = e;
+                break;
+            }
+            cur = e.outer;
+        }
+        const has2 = if (owner) |o| withHas(self, o, obj, name) else obj.hasPropertyInChain(name);
+        if (self.throw_hit) return error.Thrown;
+        if (!has2 and self.isStrict()) {
+            self.throwBindingReferenceError(name);
+            return error.Thrown;
+        }
+        if (owner) |o| {
+            if (o.with_set) |hook| {
+                if (!hook(self, obj, name, value) and self.throw_hit) return error.Thrown;
+                return;
+            }
+        }
+        try obj.properties.put(name, value);
     }
 
     /// Write through a binding resolved before an expression with side
@@ -1336,10 +1570,39 @@ pub const Environment = struct {
     }
 
     pub fn setInScope(self: *Environment, name: []const u8, value: ast.Value) !void {
+        const had_throw = self.throw_hit;
         if (self.withBase(name)) |obj| {
+            if (!had_throw and self.throw_hit) return error.Thrown;
+            // SetMutableBinding re-checks HasProperty on the binding
+            // object (it may have been deleted by an @@unscopables
+            // getter during resolution).
+            var owner: ?*Environment = null;
+            {
+                var cur: ?*Environment = self;
+                while (cur) |e| {
+                    if (e.with_object == obj) {
+                        owner = e;
+                        break;
+                    }
+                    cur = e.outer;
+                }
+            }
+            const has2 = if (owner) |o| withHas(self, o, obj, name) else obj.hasPropertyInChain(name);
+            if (!had_throw and self.throw_hit) return error.Thrown;
+            if (!has2 and self.isStrict()) {
+                self.throwBindingReferenceError(name);
+                return error.Thrown;
+            }
+            if (owner) |o| {
+                if (o.with_set) |hook| {
+                    if (!hook(self, obj, name, value) and !had_throw and self.throw_hit) return error.Thrown;
+                    return;
+                }
+            }
             try obj.properties.put(name, value);
             return;
         }
+        if (!had_throw and self.throw_hit) return error.Thrown;
         if (self.findEnv(name)) |target| {
             if (target.constants.contains(name)) {
                 if (target.sloppy_constants.contains(name) and !self.isStrict()) return;
@@ -1352,7 +1615,12 @@ pub const Environment = struct {
             if (target.outer == null) target.syncExistingGlobalProperty(name, value);
         } else if (!self.isStrict()) {
             // Sloppy-mode assignment to an unresolvable name creates a
-            // property on the global object (and a matching binding).
+            // property on the global object (and a matching binding),
+            // unless the global already has a non-writable data
+            // property under that name (e.g. NaN/Infinity).
+            if (self.root().globalObject()) |g| {
+                if (g.properties.contains(name) and !g.descriptorOf(name).writable) return;
+            }
             const rt = self.root();
             if (!rt.constants.contains(name)) {
                 rt.values.put(name, value) catch return error.OutOfMemory;

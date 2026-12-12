@@ -373,18 +373,48 @@ fn looseValuesEqual(
     return false;
 }
 
-fn consumeBreak(env: *Environment, my_label: ?[]const u8) void {
+/// Propagate abrupt-completion flags from a child scope (with/block)
+/// to its parent so loops and function boundaries observe them.
+fn propagateAbruptFlags(child: *Environment, parent: *Environment) void {
+    if (child.throw_hit and !parent.throw_hit) {
+        parent.throw_hit = true;
+        parent.throw_value = child.throw_value;
+        child.throw_hit = false;
+        child.throw_value = .{ .void = {} };
+    }
+    if (child.return_hit) parent.return_hit = true;
+    if (child.break_hit) {
+        parent.break_hit = true;
+        parent.break_label = child.break_label;
+    }
+    if (child.continue_hit) {
+        parent.continue_hit = true;
+        parent.continue_label = child.continue_label;
+    }
+    if (child.yield_hit) {
+        parent.yield_hit = true;
+        parent.yield_value = child.yield_value;
+    }
+    if (child.yield_caught_by_loop) parent.yield_caught_by_loop = true;
+}
+
+fn labelSetContains(set: ?Environment.LabelSet, label: []const u8) bool {
+    if (set) |labels| return labels.contains(label);
+    return false;
+}
+
+fn consumeBreak(env: *Environment, my_label: ?Environment.LabelSet) void {
     if (!env.break_hit) return;
-    if (env.break_label == null or (my_label != null and std.mem.eql(u8, env.break_label.?, my_label.?))) {
+    if (env.break_label == null or labelSetContains(my_label, env.break_label.?)) {
         env.break_hit = false;
         env.break_label = null;
     }
 }
 
-fn consumeContinue(env: *Environment, my_label: ?[]const u8) bool {
+fn consumeContinue(env: *Environment, my_label: ?Environment.LabelSet) bool {
     // Returns true if the continue was consumed (label matched or unlabeled)
     if (!env.continue_hit) return false;
-    if (env.continue_label == null or (my_label != null and std.mem.eql(u8, env.continue_label.?, my_label.?))) {
+    if (env.continue_label == null or labelSetContains(my_label, env.continue_label.?)) {
         env.continue_hit = false;
         env.continue_label = null;
         return true;
@@ -437,9 +467,7 @@ fn appendValueString(env: *Environment, buf: *std.ArrayList(u8), v: ast.Value) !
             try buf.appendSlice(env.allocator, s);
         },
         .float => |f| {
-            var tmp: [64]u8 = undefined;
-            const s = if (std.math.isNan(f)) "NaN" else std.fmt.bufPrint(&tmp, "{d}", .{f}) catch return error.OutOfMemory;
-            try buf.appendSlice(env.allocator, s);
+            try coercion.appendNumber(env.allocator, buf, f);
         },
         .boolean => |bl| try buf.appendSlice(env.allocator, if (bl) "true" else "false"),
         .void => try buf.appendSlice(env.allocator, "undefined"),
@@ -462,9 +490,7 @@ fn valueToKeyString(env: *Environment, key: ast.Value) ![]const u8 {
             return owned;
         },
         .float => |f| {
-            var tmp: [64]u8 = undefined;
-            const s = std.fmt.bufPrint(&tmp, "{d}", .{f}) catch return error.OutOfMemory;
-            const owned = try env.allocator.dupe(u8, s);
+            const owned = coercion.toStringValue(env.allocator, .{ .float = f }) orelse return error.OutOfMemory;
             env.owned_strings.append(env.allocator, owned) catch {};
             return owned;
         },
@@ -537,9 +563,19 @@ fn readIndexed(env: *Environment, obj_val: ast.Value, key_val: ast.Value) !ast.V
         return obj_val.js_object.properties.get(key) orelse .{ .void = {} };
     }
     if (obj_val == .array) {
-        const index = keyToArrayIndex(key_val) orelse return .{ .void = {} };
-        const value = obj_val.array.get(index) orelse return .{ .void = {} };
-        return if (value == .hole) .{ .void = {} } else value;
+        if (keyToArrayIndex(key_val)) |index| {
+            const value = obj_val.array.get(index) orelse return .{ .void = {} };
+            return if (value == .hole) .{ .void = {} } else value;
+        }
+        // Non-index keys (strings, symbols) live in extras.
+        if (key_val == .string and std.mem.eql(u8, key_val.string, "length")) {
+            return .{ .integer = @as(i64, @intCast(obj_val.array.elements.items.len)) };
+        }
+        if (obj_val.array.extras) |extras| {
+            const key = try ocKeyString(key_val, env);
+            return extras.properties.get(key) orelse .{ .void = {} };
+        }
+        return .{ .void = {} };
     }
     return error.InvalidAssignment;
 }
@@ -577,8 +613,22 @@ fn writeIndexed(env: *Environment, obj_val: ast.Value, key_val: ast.Value, val: 
         return;
     }
     if (obj_val == .array) {
-        const index = keyToArrayIndex(key_val) orelse return;
-        try obj_val.array.set(index, val);
+        if (keyToArrayIndex(key_val)) |index| {
+            try obj_val.array.set(index, val);
+            return;
+        }
+        if (key_val == .string and std.mem.eql(u8, key_val.string, "length")) {
+            try arraySetLength(env, obj_val.array, val);
+            return;
+        }
+        // Non-index keys (strings, symbols) are stored in extras.
+        const key = try ocKeyString(key_val, env);
+        if (obj_val.array.extras == null) {
+            // Owned by the array (freed in ArrayObject.deinit), not the env.
+            const extras = try ast.ObjectValue.init(env.allocator);
+            obj_val.array.extras = extras;
+        }
+        try obj_val.array.extras.?.properties.put(key, val);
         return;
     }
     return error.InvalidAssignment;
@@ -1732,9 +1782,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             if (!handled) try appendIterableValues(env, &array_obj.elements, spread_val);
                         },
                         .string => |s| {
-                            for (s, 0..) |_, i| {
-                                const char_val = s[i .. i + 1];
-                                try array_obj.elements.append(env.allocator, .{ .string = char_val });
+                            // String iteration yields code points.
+                            var spos: usize = 0;
+                            while (spos < s.len) {
+                                const d = builtinsTypes.decodeUtf8At(s, spos);
+                                try array_obj.elements.append(env.allocator, .{ .string = s[spos .. spos + d.len] });
+                                spos += d.len;
                             }
                         },
                         .generator => |gen| {
@@ -1978,7 +2031,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (std.mem.eql(u8, impl.name, "RegExp")) {
                     if (env.getRegExpLegacyProperty(key)) |v| return v;
                 }
-                if (std.mem.eql(u8, key, "@@species") and std.mem.eql(u8, impl.name, "Array")) return array_val;
+                if (index_val == .symbol and std.mem.eql(u8, key, "@@species") and (std.mem.eql(u8, impl.name, "Array") or std.mem.eql(u8, impl.name, "RegExp"))) return array_val;
                 if (std.mem.eql(u8, key, "length")) {
                     if (builtinsTypes.builtinConstructorLength(impl.name)) |declared| return .{ .integer = declared };
                 }
@@ -1996,10 +2049,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (index_val == .symbol) {
                     const prop_name = try ast.symbolPropertyName(env.allocator, index_val.symbol.property_key);
                     env.owned_strings.append(env.allocator, prop_name) catch {};
-                    if (env.getBuiltinPrototype("RegExp")) |proto| {
-                        return proto.properties.get(prop_name) orelse .{ .void = {} };
-                    }
-                    return .{ .void = {} };
+                    return try regexpMod.getPropertyEnv(env, array_val.regexp, prop_name);
                 }
                 const key: []const u8 = switch (index_val) {
                     .string => |s| s,
@@ -2019,7 +2069,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     },
                     else => return .{ .void = {} },
                 };
-                return regexpMod.getProperty(array_val.regexp, key);
+                return try regexpMod.getPropertyEnv(env, array_val.regexp, key);
             }
             if (array_val == .string) {
                 const index_val = try evaluate(a.index, env);
@@ -2255,15 +2305,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return .{ .js_object = rest_obj };
         },
         .Identifier => |i| {
-            if (env.withBase(i.name)) |w| {
-                if (w.properties.get(i.name)) |v| {
-                    if (accessorPart(v, "get")) |getter| {
-                        return try callFunctionValue(getter, &[_]ast.Value{}, env, .{ .js_object = w });
-                    }
-                    if (isAccessorValue(v)) return .{ .void = {} };
-                }
-            }
-            if (env.get(i.name)) |value| {
+            const had_throw = env.throw_hit;
+            const resolved = env.get(i.name);
+            if (!had_throw and env.throw_hit) return error.Thrown;
+            if (resolved) |value| {
                 if (value == .hole) {
                     _ = throwTdzValue(env, i.name);
                     return error.Thrown;
@@ -2305,7 +2350,11 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     if (obj_val == .regexp) {
                         const val = try evaluate(b.right, env);
-                        regexpMod.setProperty(obj_val.regexp, b.left.MemberAccess.property, val) catch {};
+                        const ok = try regexpMod.setPropertyEnv(env, obj_val.regexp, b.left.MemberAccess.property, val);
+                        if (!ok and env.isStrict()) {
+                            _ = throwError(env, "TypeError", .{ .string = "Cannot set property on RegExp object" });
+                            return error.Thrown;
+                        }
                         return val;
                     }
                     if (obj_val == .function or obj_val == .closure) {
@@ -2424,6 +2473,30 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         try typedArrayMod.setIndex(obj_val, key_val, val, env);
                         return val;
                     }
+                    if (obj_val == .regexp) {
+                        const key = try ocKeyString(key_val, env);
+                        const ok = try regexpMod.setPropertyEnv(env, obj_val.regexp, key, val);
+                        if (!ok and env.isStrict()) {
+                            _ = throwError(env, "TypeError", .{ .string = "Cannot set property on RegExp object" });
+                            return error.Thrown;
+                        }
+                        return val;
+                    }
+                    if (obj_val == .object) {
+                        const key = try ocKeyString(key_val, env);
+                        if (eventEmitterMod.setStaticProperty(env, obj_val, key, val)) return val;
+                        const impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(obj_val.object));
+                        const readonly = impl.getProperty(key) != null or
+                            std.mem.eql(u8, key, "length") or
+                            std.mem.eql(u8, key, "name") or
+                            std.mem.eql(u8, key, "prototype") or
+                            (std.mem.eql(u8, key, "@@species") and (std.mem.eql(u8, impl.name, "RegExp") or std.mem.eql(u8, impl.name, "Array")));
+                        if (readonly and env.isStrict()) {
+                            _ = throwError(env, "TypeError", .{ .string = "Cannot assign to read only property" });
+                            return error.Thrown;
+                        }
+                        return val;
+                    }
                     if (obj_val == .function or obj_val == .closure) {
                         const key: []const u8 = try ocKeyString(key_val, env);
                         const fn_node: *ast.Node = switch (obj_val) {
@@ -2476,22 +2549,31 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         return val;
                     }
                     if (obj_val == .array) {
-                        const index: usize = switch (key_val) {
-                            .integer => |i| if (i < 0) return val else @intCast(i),
-                            .float => |f| blk: {
-                                if (f < 0.0 or std.math.isNan(f)) return val;
-                                break :blk @as(usize, @intFromFloat(f));
+                        switch (key_val) {
+                            .integer => |i| {
+                                if (i < 0) return val;
+                                try obj_val.array.set(@intCast(i), val);
+                                return val;
                             },
-                            .big_int => |big| blk: {
+                            .float => |f| {
+                                if (f < 0.0 or std.math.isNan(f)) return val;
+                                try obj_val.array.set(@intFromFloat(f), val);
+                                return val;
+                            },
+                            .big_int => |big| {
                                 // Per ES2020: BigInt index out of range / negative -> assignment is a no-op (extends).
                                 const i = big.toI64() orelse return val;
                                 if (i < 0) return val;
-                                break :blk @as(usize, @intCast(i));
+                                try obj_val.array.set(@intCast(i), val);
+                                return val;
                             },
-                            else => return val,
-                        };
-                        try obj_val.array.set(index, val);
-                        return val;
+                            else => {
+                                // String/symbol keys: numeric strings are
+                                // elements, everything else lands in extras.
+                                try writeIndexed(env, obj_val, key_val, val);
+                                return val;
+                            },
+                        }
                     }
                     return error.InvalidAssignment;
                 }
@@ -2519,8 +2601,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 const name = if (target == .Identifier) target.Identifier.name else "";
                 var obj_val: ast.Value = .{ .void = {} };
                 var key_val: ast.Value = .{ .void = {} };
+                var resolved_with: ?*ast.ObjectValue = null;
                 const current_val: ast.Value = switch (target) {
-                    .Identifier => env.get(name) orelse return error.UndefinedVariable,
+                    .Identifier => blk: {
+                        const had_throw = env.throw_hit;
+                        const v = env.get(name);
+                        if (!had_throw and env.throw_hit) return error.Thrown;
+                        resolved_with = env.last_with_obj;
+                        break :blk v orelse return error.UndefinedVariable;
+                    },
                     .MemberAccess => |m| blk: {
                         obj_val = try evaluate(m.object, env);
                         if (proxyMod.isProxy(obj_val)) {
@@ -2649,7 +2738,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     else => unreachable,
                 };
                 switch (target) {
-                    .Identifier => try assignDestructureBinding(env, name, result),
+                    .Identifier => {
+                        if (resolved_with) |w| {
+                            try env.setResolvedWithBinding(w, name, result);
+                        } else {
+                            try assignDestructureBinding(env, name, result);
+                        }
+                    },
                     .MemberAccess => |m| {
                         if (proxyMod.isProxy(obj_val)) {
                             try proxySet(env, obj_val, m.property, result, obj_val);
@@ -3032,13 +3127,34 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         if (arr.extras) |extras| {
                             if (extras.properties.contains(key)) break :blk .{ .boolean = true };
                         }
-                        const index = arrayKeyIndex(key) orelse break :blk ast.Value{ .boolean = false };
-                        if (index >= arr.elements.items.len) break :blk .{ .boolean = false };
-                        break :blk .{ .boolean = arr.elements.items[index] != .hole };
+                        if (arrayKeyIndex(key)) |index| {
+                            if (index < arr.elements.items.len and arr.elements.items[index] != .hole) break :blk .{ .boolean = true };
+                        }
+                        // Inherited properties (Array.prototype chain).
+                        var cur: ?*ast.ObjectValue = if (arr.prototype_set) arr.prototype else env.arrayPrototype();
+                        while (cur) |o| {
+                            if (o.properties.contains(key)) break :blk .{ .boolean = true };
+                            cur = o.prototype;
+                        }
+                        break :blk .{ .boolean = false };
                     },
                     .string => |s| blk: {
                         const index = std.fmt.parseInt(usize, key, 10) catch break :blk ast.Value{ .boolean = false };
                         break :blk .{ .boolean = index < s.len };
+                    },
+                    .regexp => |re| blk: {
+                        // Own `lastIndex` and extras, plus the accessor
+                        // properties and methods on RegExp.prototype.
+                        if (regexpMod.hasOwn(re, key)) break :blk .{ .boolean = true };
+                        if (regexpMod.getProperty(re, key) != .void) break :blk .{ .boolean = true };
+                        if (regexpMod.effectivePrototype(env, re)) |proto| {
+                            var cur: ?*ast.ObjectValue = proto;
+                            while (cur) |o| {
+                                if (o.properties.contains(key) or o.slotHas(key)) break :blk .{ .boolean = true };
+                                cur = o.prototype;
+                            }
+                        }
+                        break :blk .{ .boolean = false };
                     },
                     else => .{ .boolean = false },
                 };
@@ -3210,6 +3326,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             if (b.operator == .Exponent) {
+                if (left != .big_int and right != .big_int) {
+                    // Number ** Number (integer literals are Numbers too).
+                    return .{ .float = std.math.pow(f64, try valueToF64(left), try valueToF64(right)) };
+                }
                 // ** is only supported for BigInt ** non-negative integer (matches ES2020).
                 const exp_int: i64 = switch (right) {
                     .integer => |i| if (i < 0) return error.OutOfMemory else i,
@@ -3353,26 +3473,36 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             };
         },
         .Assignment => |a| {
-            // Resolve a `with` object binding before evaluating the RHS:
-            // PutValue uses the original reference even if the property is
-            // deleted by the right-hand side.
-            const with_base: ?*ast.ObjectValue = if (env.withBase(a.name)) |w|
-                if (w.properties.contains(a.name)) w else null
-            else
-                null;
-            const target_env: ?*Environment = if (with_base == null) env.findEnv(a.name) else null;
             const value = try evaluate(a.value, env);
+            // Resolve the reference after the RHS (PutValue time): a
+            // binding deleted by the RHS (or by an @@unscopables getter
+            // during HasBinding itself) no longer routes to the with
+            // object, matching SetMutableBinding stillExists semantics.
+            const had_throw_ab = env.throw_hit;
+            const with_base: ?*ast.ObjectValue = env.withBase(a.name);
+            if (!had_throw_ab and env.throw_hit) return error.Thrown;
+            const target_env: ?*Environment = if (with_base == null) env.findEnv(a.name) else null;
             switch (a.value.*) {
                 .FunctionDeclaration, .ArrowFunction, .GeneratorDeclaration, .ClassExpression => try inferFunctionName(env, value, a.name),
                 else => {},
             }
             if (with_base) |w| {
-                if (!w.properties.contains(a.name) and env.isStrict()) {
+                const w_is_proxy = proxyMod.isProxy(.{ .js_object = w });
+                if (!w_is_proxy and !w.properties.contains(a.name) and env.isStrict()) {
                     _ = throwError(env, "ReferenceError", .{ .string = "Assignment to undeclared variable" });
                     return error.Thrown;
                 }
-                if (!try setAccessorProperty(env, w, a.name, value)) {
-                    try w.properties.put(a.name, value);
+                // SetMutableBinding re-checks HasProperty before [[Set]].
+                const had_throw_w = env.throw_hit;
+                const still_exists = withHasHook(env, w, a.name);
+                if (!had_throw_w and env.throw_hit) return error.Thrown;
+                if (!still_exists and env.isStrict()) {
+                    _ = throwError(env, "ReferenceError", .{ .string = "Assignment to undeclared variable" });
+                    return error.Thrown;
+                }
+                const had_throw_w2 = env.throw_hit;
+                if (!withSetHook(env, w, a.name, value)) {
+                    if (!had_throw_w2 and env.throw_hit) return error.Thrown;
                 }
             } else if (target_env) |te| {
                 if (te.constants.contains(a.name) or te.lexical_names.contains(a.name)) {
@@ -3391,11 +3521,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         },
         .UpdateExpression => |u| {
             // Resolve the current value from the operand
+            var resolved_with: ?*ast.ObjectValue = null;
             const current = blk: {
                 switch (u.operand.*) {
                     .Identifier => |ident| {
-                        const val = env.get(ident.name) orelse break :blk null;
-                        break :blk val;
+                        const had_throw = env.throw_hit;
+                        const val = env.get(ident.name);
+                        if (!had_throw and env.throw_hit) return error.Thrown;
+                        resolved_with = env.last_with_obj;
+                        const v = val orelse break :blk null;
+                        break :blk v;
                     },
                     .MemberAccess => |m| {
                         const obj_val = try evaluate(m.object, env);
@@ -3465,7 +3600,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             };
             // Store the new value back
             switch (u.operand.*) {
-                .Identifier => |ident| try assignDestructureBinding(env, ident.name, new_val),
+                .Identifier => |ident| {
+                    if (resolved_with) |w| {
+                        try env.setResolvedWithBinding(w, ident.name, new_val);
+                    } else {
+                        try assignDestructureBinding(env, ident.name, new_val);
+                    }
+                },
                 .MemberAccess => |m| {
                     const obj_val = try evaluate(m.object, env);
                     if (proxyMod.isProxy(obj_val)) {
@@ -3719,11 +3860,13 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     const value = try evaluate(val_expr, env);
                     try inferFunctionName(env, value, v.name);
                     try env.setFunction(v.name, val_expr);
+                    if (try assignVarWithWith(env, v.name, value)) return value;
                     try env.setVar(v.name, value);
                     return value;
                 }
                 const value = try evaluate(val_expr, env);
                 if (val_expr.* == .ClassExpression) try inferFunctionName(env, value, v.name);
+                if (try assignVarWithWith(env, v.name, value)) return value;
                 try env.setVar(v.name, value);
                 return value;
             }
@@ -3761,7 +3904,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             if (!has_block_scope) {
-                var result: ast.Value = .{ .float = 0.0 };
+                var result: ast.Value = .{ .hole = {} };
                 for (b.statements) |stmt| {
                     if (stmt.* == .ReturnStatement) {
                         const ret_stmt = stmt.ReturnStatement;
@@ -3775,17 +3918,41 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             return .{ .void = {} };
                         }
                     }
-                    result = try evaluate(stmt, env);
-                    if (env.return_hit or env.break_hit or env.continue_hit) break;
+                    const stmt_result = try evaluate(stmt, env);
+                    if (stmt_result != .hole) result = stmt_result;
+                    if (env.return_hit or env.break_hit or env.continue_hit or env.throw_hit) break;
                 }
                 return result;
             }
 
-            var block_env = try Environment.initBlock(env.allocator, env);
-            defer block_env.deinit();
-            predeclareLexicals(&block_env, b.statements);
+            // Heap block scope only when the block creates closures:
+            // they adopt this env via captureEnv() so `let` mutations
+            // stay shared both ways. Plain blocks keep the cheap stack
+            // env (heap env teardown per block execution is ~30x slower
+            // in tight call loops under the safety allocator).
+            var block_env_buf: Environment = undefined;
+            var heap_block_env: ?*Environment = null;
+            const block_env: *Environment = if (ast.containsClosure(node)) blk: {
+                const he = try Environment.initBlockHeap(env.allocator, env);
+                heap_block_env = he;
+                break :blk he;
+            } else blk: {
+                block_env_buf = try Environment.initBlock(env.allocator, env);
+                break :blk &block_env_buf;
+            };
+            defer {
+                if (heap_block_env) |he| {
+                    if (!he.captured) {
+                        he.deinit();
+                        env.allocator.destroy(he);
+                    }
+                } else {
+                    block_env_buf.deinit();
+                }
+            }
+            predeclareLexicals(block_env, b.statements);
 
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
             var block_err: ?anyerror = null;
             stmt_loop: for (b.statements) |stmt| {
                 if (stmt.* == .ReturnStatement) {
@@ -3793,8 +3960,8 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     block_env.return_hit = true;
                     env.return_hit = true;
                     if (ret_stmt.value) |val| {
-                        if (block_env.disposables.items.len == 0 and (try tryPrepareTailCall(val, &block_env))) return .{ .void = {} };
-                        result = evaluate(val, &block_env) catch |err| {
+                        if (block_env.disposables.items.len == 0 and (try tryPrepareTailCall(val, block_env))) return .{ .void = {} };
+                        result = evaluate(val, block_env) catch |err| {
                             block_err = err;
                             break :stmt_loop;
                         };
@@ -3804,22 +3971,24 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     break;
                 }
 
-                result = evaluate(stmt, &block_env) catch |err| {
+                const stmt_result = evaluate(stmt, block_env) catch |err| {
                     block_err = err;
                     break :stmt_loop;
                 };
-                if (block_env.return_hit or block_env.break_hit or block_env.continue_hit) break;
+                if (stmt_result != .hole) result = stmt_result;
+                if (block_env.return_hit or block_env.break_hit or block_env.continue_hit or block_env.throw_hit) break;
             }
+            propagateAbruptFlags(block_env, env);
             if (block_err) |err| {
                 // Dispose with errors suppressed; the primary error wins.
-                disposeEnvDisposables(&block_env, true);
+                disposeEnvDisposables(block_env, true);
                 if (block_env.throw_hit) {
                     env.throw_hit = true;
                     env.throw_value = block_env.throw_value;
                 }
                 return err;
             }
-            disposeEnvDisposables(&block_env, false);
+            disposeEnvDisposables(block_env, false);
             if (block_env.throw_hit) {
                 env.throw_hit = true;
                 env.throw_value = block_env.throw_value;
@@ -3898,7 +4067,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
             }
 
-            var loop_env_buf: Environment = undefined;
+            var loop_env_ptr: ?*Environment = null;
             var eval_env: *Environment = undefined;
             if (per_iter) {
                 if (env.for_yield_iter_env) |saved| {
@@ -3907,14 +4076,18 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     eval_env = try Environment.initIterHeap(env.allocator, env);
                 }
             } else if (is_let_init) {
-                loop_env_buf = try Environment.initBlock(env.allocator, env);
-                eval_env = &loop_env_buf;
+                const le = try Environment.initBlockHeap(env.allocator, env);
+                loop_env_ptr = le;
+                eval_env = le;
             } else {
                 eval_env = env;
             }
-            defer if (is_let_init and !per_iter) loop_env_buf.deinit();
+            defer if (loop_env_ptr) |le| if (!le.captured) {
+                le.deinit();
+                env.allocator.destroy(le);
+            };
 
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
             var loop_yielded = false;
 
             // Run init on first entry; skip on generator yield re-entry
@@ -3966,6 +4139,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
 
                 result = try evaluate(f.body, eval_env);
+                if (eval_env.throw_hit) return result;
                 if (eval_env.yield_hit) {
                     const yielded_value = eval_env.yield_value;
                     // Track which for-loop node yielded so init is skipped on re-entry
@@ -4002,7 +4176,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (eval_env.return_hit) break;
                 if (eval_env.break_hit) {
                     const matches = (eval_env.break_label == null) or
-                        (my_label != null and std.mem.eql(u8, eval_env.break_label.?, my_label.?));
+                        labelSetContains(my_label, eval_env.break_label.?);
                     if (matches) {
                         eval_env.break_hit = false;
                         eval_env.break_label = null;
@@ -4011,7 +4185,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 if (eval_env.continue_hit) {
                     const matches = (eval_env.continue_label == null) or
-                        (my_label != null and std.mem.eql(u8, eval_env.continue_label.?, my_label.?));
+                        labelSetContains(my_label, eval_env.continue_label.?);
                     if (matches) {
                         eval_env.continue_hit = false;
                         eval_env.continue_label = null;
@@ -4049,7 +4223,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return result;
         },
         .ForOfLoop => |f| {
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
             const fo_my_label = env.pending_loop_label;
             env.pending_loop_label = null;
 
@@ -4065,17 +4239,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             // On re-entry after yield, check for cached iteration state first
             // (these fields persist in the generator's environment)
             if (env.for_of_gen) |cached_gen| {
-                var block_env_buf: Environment = undefined;
+                var block_env_ptr: ?*Environment = null;
                 const loop_env: *Environment = if (f.kind == .Let or f.kind == .Const) blk: {
-                    block_env_buf = try Environment.initBlock(env.allocator, env);
-                    break :blk &block_env_buf;
+                    const be = try Environment.initBlockHeap(env.allocator, env);
+                    block_env_ptr = be;
+                    break :blk be;
                 } else env;
-                defer if (f.kind == .Let or f.kind == .Const) {
-                if (block_env_buf.throw_hit and !env.throw_hit) {
+                defer if (block_env_ptr) |be| {
+                if (be.throw_hit and !env.throw_hit) {
                     env.throw_hit = true;
-                    env.throw_value = block_env_buf.throw_value;
+                    env.throw_value = be.throw_value;
                 }
-                block_env_buf.deinit();
+                if (!be.captured) {
+                    be.deinit();
+                    env.allocator.destroy(be);
+                }
             };
 
                 // If yield_star is active from a previous body evaluation,
@@ -4099,6 +4277,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     try setLoopVar(loop_env, f.kind, f.variable, val);
                 }
                 result = try evaluate(f.body, loop_env);
+                if (loop_env.throw_hit) return result;
                 if (loop_env.yield_hit) {
                     // Propagate yield_star state from loop_env to outer env
                     if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
@@ -4113,6 +4292,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     loop_env.yield_hit = false;
                 }
                 if (loop_env.break_hit) {
+                    if (loop_env.throw_hit) return result;
                     consumeBreak(loop_env, fo_my_label);
                     env.for_of_gen = null;
                     return result;
@@ -4128,17 +4308,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             if (env.for_of_array) |cached_arr| {
-                var block_env_buf: Environment = undefined;
+                var block_env_ptr: ?*Environment = null;
                 const loop_env: *Environment = if (f.kind == .Let or f.kind == .Const) blk: {
-                    block_env_buf = try Environment.initBlock(env.allocator, env);
-                    break :blk &block_env_buf;
+                    const be = try Environment.initBlockHeap(env.allocator, env);
+                    block_env_ptr = be;
+                    break :blk be;
                 } else env;
-                defer if (f.kind == .Let or f.kind == .Const) {
-                if (block_env_buf.throw_hit and !env.throw_hit) {
+                defer if (block_env_ptr) |be| {
+                if (be.throw_hit and !env.throw_hit) {
                     env.throw_hit = true;
-                    env.throw_value = block_env_buf.throw_value;
+                    env.throw_value = be.throw_value;
                 }
-                block_env_buf.deinit();
+                if (!be.captured) {
+                    be.deinit();
+                    env.allocator.destroy(be);
+                }
             };
 
                 var i = env.for_of_array_index;
@@ -4159,6 +4343,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         loop_env.yield_star_index = env.yield_star_index;
                     }
                     result = try evaluate(f.body, loop_env);
+                    if (loop_env.throw_hit) return result;
                     if (loop_env.yield_hit) {
                         // Propagate yield_star state from loop_env back to outer env
                         if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
@@ -4192,6 +4377,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     env.yield_star_gen = loop_env.yield_star_gen;
                     if (loop_env.return_hit) break;
                     if (loop_env.break_hit) {
+                        if (loop_env.throw_hit) return result;
                         consumeBreak(loop_env, fo_my_label);
                         env.for_of_array = null;
                         return result;
@@ -4216,17 +4402,21 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             // First entry: evaluate iterable and start fresh
             const iterable = try evaluate(f.iterable, env);
 
-            var block_env_buf: Environment = undefined;
+            var block_env_ptr: ?*Environment = null;
             const loop_env: *Environment = if (f.kind == .Let or f.kind == .Const) blk: {
-                block_env_buf = try Environment.initBlock(env.allocator, env);
-                break :blk &block_env_buf;
+                const be = try Environment.initBlockHeap(env.allocator, env);
+                block_env_ptr = be;
+                break :blk be;
             } else env;
-            defer if (f.kind == .Let or f.kind == .Const) {
-                if (block_env_buf.throw_hit and !env.throw_hit) {
+            defer if (block_env_ptr) |be| {
+                if (be.throw_hit and !env.throw_hit) {
                     env.throw_hit = true;
-                    env.throw_value = block_env_buf.throw_value;
+                    env.throw_value = be.throw_value;
                 }
-                block_env_buf.deinit();
+                if (!be.captured) {
+                    be.deinit();
+                    env.allocator.destroy(be);
+                }
             };
 
             if (typedArrayMod.isTypedArray(iterable)) {
@@ -4236,6 +4426,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     const tval = typedArrayMod.getElement(iterable, ti, env);
                     try setLoopVar(loop_env, f.kind, f.variable, tval);
                     result = try evaluate(f.body, loop_env);
+                    if (loop_env.throw_hit) return result;
                     if (loop_env.yield_hit) {
                         env.yield_hit = true;
                         env.yield_value = loop_env.yield_value;
@@ -4246,6 +4437,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                     if (loop_env.return_hit) break;
                     if (loop_env.break_hit) {
+                        if (loop_env.throw_hit) return result;
                         consumeBreak(loop_env, fo_my_label);
                         break;
                     }
@@ -4268,6 +4460,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         const val = arr.elements.items[i];
                         try setLoopVar(loop_env, f.kind, f.variable, val);
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.yield_hit) {
                             // Propagate yield_star state from loop_env to outer env
                             if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
@@ -4296,6 +4489,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fo_my_label);
                             break;
                         }
@@ -4319,6 +4513,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         const char = s[i .. i + cp_len];
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = char });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.yield_hit) {
                             // Propagate yield_star state from loop_env to outer env
                             if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
@@ -4339,6 +4534,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fo_my_label);
                             break;
                         }
@@ -4406,6 +4602,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     break;
                                 }
                                 if (loop_env.break_hit) {
+                                    if (loop_env.throw_hit) return result;
                                     consumeBreak(loop_env, fo_my_label);
                                     if (iterator_obj.properties.get("return")) |ret_fn| {
                                         _ = try callFunctionValue(ret_fn, &[_]ast.Value{}, env, .{ .js_object = iterator_obj });
@@ -4430,6 +4627,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     for (vals.array.elements.items) |val| {
                                         try setLoopVar(loop_env, f.kind, f.variable, val);
                                         result = try evaluate(f.body, loop_env);
+                                        if (loop_env.throw_hit) return result;
                                         if (loop_env.yield_hit) {
                                             env.yield_hit = true;
                                             env.yield_value = loop_env.yield_value;
@@ -4440,6 +4638,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                         }
                                         if (loop_env.return_hit) break;
                                         if (loop_env.break_hit) {
+                                            if (loop_env.throw_hit) return result;
                                             consumeBreak(loop_env, fo_my_label);
                                             break;
                                         }
@@ -4459,6 +4658,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                     for (ents.array.elements.items) |entry| {
                                         try setLoopVar(loop_env, f.kind, f.variable, entry);
                                         result = try evaluate(f.body, loop_env);
+                                        if (loop_env.throw_hit) return result;
                                         if (loop_env.yield_hit) {
                                             env.yield_hit = true;
                                             env.yield_value = loop_env.yield_value;
@@ -4469,6 +4669,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                                         }
                                         if (loop_env.return_hit) break;
                                         if (loop_env.break_hit) {
+                                            if (loop_env.throw_hit) return result;
                                             consumeBreak(loop_env, fo_my_label);
                                             break;
                                         }
@@ -4506,6 +4707,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         const val = next_val.js_object.properties.get("value") orelse @as(ast.Value, .{ .void = {} });
                         try setLoopVar(loop_env, f.kind, f.variable, val);
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.yield_hit) {
                             // Propagate yield_star state from loop_env to outer env
                             if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
@@ -4522,6 +4724,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fo_my_label);
                             env.for_of_gen = null;
                             break;
@@ -4547,6 +4750,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         const val = next_val.js_object.properties.get("value") orelse @as(ast.Value, .{ .void = {} });
                         try setLoopVar(loop_env, f.kind, f.variable, val);
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.yield_hit) {
                             if (loop_env.yield_star_gen != null) env.yield_star_gen = loop_env.yield_star_gen;
                             if (loop_env.yield_star_array != null) {
@@ -4562,6 +4766,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fo_my_label);
                             break;
                         }
@@ -4581,22 +4786,26 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             return result;
         },
         .ForInLoop => |f| {
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
             const fi_my_label = env.pending_loop_label;
             env.pending_loop_label = null;
             const object_val = try evaluate(f.object, env);
 
-            var block_env_buf: Environment = undefined;
+            var block_env_ptr: ?*Environment = null;
             const loop_env: *Environment = if (f.kind == .Let or f.kind == .Const) blk: {
-                block_env_buf = try Environment.initBlock(env.allocator, env);
-                break :blk &block_env_buf;
+                const be = try Environment.initBlockHeap(env.allocator, env);
+                block_env_ptr = be;
+                break :blk be;
             } else env;
-            defer if (f.kind == .Let or f.kind == .Const) {
-                if (block_env_buf.throw_hit and !env.throw_hit) {
+            defer if (block_env_ptr) |be| {
+                if (be.throw_hit and !env.throw_hit) {
                     env.throw_hit = true;
-                    env.throw_value = block_env_buf.throw_value;
+                    env.throw_value = be.throw_value;
                 }
-                block_env_buf.deinit();
+                if (!be.captured) {
+                    be.deinit();
+                    env.allocator.destroy(be);
+                }
             };
 
             switch (object_val) {
@@ -4608,8 +4817,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         const key = key_value.string;
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = key });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fi_my_label);
                             break;
                         }
@@ -4622,27 +4833,26 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     }
                 },
                 .array => |arr| {
-                    var i: usize = 0;
-                    while (i < arr.elements.items.len) {
-                        var buf: [32]u8 = undefined;
-                        const key_slice = std.fmt.bufPrint(&buf, "{d}", .{i}) catch break;
-                        const key = try env.allocator.dupe(u8, key_slice);
-                        env.owned_strings.append(env.allocator, key) catch {};
+                    // Present indices plus enumerable extras properties
+                    // (e.g. exec results expose index/input/groups/indices).
+                    const ordered = arr.collectForInKeys(env.allocator, &env.arrays, &env.owned_strings) catch return error.OutOfMemory;
+                    for (ordered.elements.items) |key_value| {
+                        const key = key_value.string;
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = key });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fi_my_label);
                             break;
                         }
                         if (loop_env.continue_hit) {
                             if (consumeContinue(loop_env, fi_my_label)) {
-                                i += 1;
                                 continue;
                             }
                             break;
                         }
-                        i += 1;
                     }
                 },
                 .string => |s| {
@@ -4654,8 +4864,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         env.owned_strings.append(env.allocator, key) catch {};
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = key });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fi_my_label);
                             break;
                         }
@@ -4680,8 +4892,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         env.owned_strings.append(env.allocator, key) catch {};
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = key });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fi_my_label);
                             break;
                         }
@@ -4706,8 +4920,10 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         env.owned_strings.append(env.allocator, key) catch {};
                         try setLoopVar(loop_env, f.kind, f.variable, .{ .string = key });
                         result = try evaluate(f.body, loop_env);
+                        if (loop_env.throw_hit) return result;
                         if (loop_env.return_hit) break;
                         if (loop_env.break_hit) {
+                            if (loop_env.throw_hit) return result;
                             consumeBreak(loop_env, fi_my_label);
                             break;
                         }
@@ -4768,7 +4984,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             else
                 null;
 
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
 
             const w_my_label = env.pending_loop_label;
             env.pending_loop_label = null;
@@ -4797,6 +5013,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
 
                 result = try evaluate(w.body, env);
+                if (env.throw_hit) return result;
                 if (env.yield_hit) {
                     env.yield_caught_by_loop = true;
                     result = env.yield_value;
@@ -4805,6 +5022,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 if (env.return_hit) break;
                 if (env.break_hit) {
+                    if (env.throw_hit) return result;
                     consumeBreak(env, w_my_label);
                     break;
                 }
@@ -4824,7 +5042,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 _ = throwError(env, "TypeError", .{ .string = "Cannot convert undefined or null to object" });
                 return error.Thrown;
             }
-            if (obj_val != .js_object) return error.InvalidWithScope;
+            // ToObject(expr): primitives are boxed, other object kinds
+            // expose their properties through a snapshot object.
+            const with_obj = try toObjectForWith(obj_val, env);
             // Heap-owned: a closure created in the body may outlive the
             // statement and must keep the `with` scope (and its object) alive.
             const with_env = try Environment.initHeap(env.allocator, env);
@@ -4833,17 +5053,26 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 env.allocator.destroy(with_env);
             };
             with_env.scope_kind = .block;
-            with_env.with_object = obj_val.js_object;
+            with_env.with_object = with_obj;
             with_env.with_has = withHasHook;
-            return try evaluate(w.body, with_env);
+            with_env.with_get = withGetHook;
+            with_env.with_set = withSetHook;
+            const with_result = evaluate(w.body, with_env) catch |err| {
+                propagateAbruptFlags(with_env, env);
+                return err;
+            };
+            propagateAbruptFlags(with_env, env);
+            // UpdateEmpty: an empty body completion becomes undefined.
+            return if (with_result == .hole) @as(ast.Value, .{ .void = {} }) else with_result;
         },
         .DoWhileLoop => |d| {
-            var result: ast.Value = .{ .float = 0.0 };
+            var result: ast.Value = .{ .hole = {} };
 
             const d_my_label = env.pending_loop_label;
             env.pending_loop_label = null;
             while (true) {
                 result = try evaluate(d.body, env);
+                if (env.throw_hit) return result;
                 if (env.yield_hit) {
                     env.yield_caught_by_loop = true;
                     result = env.yield_value;
@@ -4852,6 +5081,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 if (env.return_hit) break;
                 if (env.break_hit) {
+                    if (env.throw_hit) return result;
                     consumeBreak(env, d_my_label);
                     break;
                 }
@@ -4895,7 +5125,8 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 const result = try evaluate(alt, env);
                 return result;
             } else {
-                return .{ .float = 0.0 };
+                // No branch taken: empty completion.
+                return .{ .hole = {} };
             }
         },
         .ConditionalExpression => |c| {
@@ -4911,27 +5142,28 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
         .BreakStatement => |bs| {
             env.break_hit = true;
             env.break_label = bs.label;
-            return .{ .void = {} };
+            return .{ .hole = {} };
         },
         .ContinueStatement => |cs| {
             env.continue_hit = true;
             env.continue_label = cs.label;
-            return .{ .void = {} };
+            return .{ .hole = {} };
         },
         .LabeledStatement => |ls| {
             // Set pending_loop_label so the inner loop can capture it
-            env.pending_loop_label = ls.label;
+            const label_set = Environment.LabelSet{ .first = ls.label, .rest = ls.extra_labels };
+            env.pending_loop_label = label_set;
             const result = try evaluate(ls.body, env);
             // Consume labeled break targeting this label
             if (env.break_hit and env.break_label != null and
-                std.mem.eql(u8, env.break_label.?, ls.label))
+                labelSetContains(label_set, env.break_label.?))
             {
                 env.break_hit = false;
                 env.break_label = null;
             }
             // Consume labeled continue targeting this label
             if (env.continue_hit and env.continue_label != null and
-                std.mem.eql(u8, env.continue_label.?, ls.label))
+                labelSetContains(label_set, env.continue_label.?))
             {
                 // continue can only target iteration statements (loops)
                 const is_loop = switch (ls.body.*) {
@@ -4996,6 +5228,31 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         }
                         return .{ .boolean = true };
                     }
+                    if (obj_val == .regexp) {
+                        // `lastIndex` is a non-configurable own property;
+                        // extras own properties follow their descriptors.
+                        if (std.mem.eql(u8, m.property, "lastIndex")) {
+                            if (env.isStrict()) {
+                                _ = throwError(env, "TypeError", .{ .string = "Cannot delete property" });
+                                return error.Thrown;
+                            }
+                            return .{ .boolean = false };
+                        }
+                        if (obj_val.regexp.extras) |extras| {
+                            if (extras.properties.contains(m.property)) {
+                                if (!extras.descriptorOf(m.property).configurable) {
+                                    if (env.isStrict()) {
+                                        _ = throwError(env, "TypeError", .{ .string = "Cannot delete property" });
+                                        return error.Thrown;
+                                    }
+                                    return .{ .boolean = false };
+                                }
+                                _ = extras.properties.remove(m.property);
+                                extras.removeDescriptor(m.property);
+                            }
+                        }
+                        return .{ .boolean = true };
+                    }
                     if (obj_val == .function) {
                         return .{ .boolean = env.deleteFunctionProperty(@ptrCast(@alignCast(obj_val.function)), m.property) };
                     }
@@ -5008,6 +5265,24 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             return error.Thrown;
                         }
                         return .{ .boolean = false };
+                    }
+                    if (obj_val == .array) {
+                        // Own named properties live in extras (exec results
+                        // expose index/input/groups/indices there).
+                        if (obj_val.array.extras) |extras| {
+                            if (extras.properties.contains(m.property)) {
+                                if (!extras.descriptorOf(m.property).configurable) {
+                                    if (env.isStrict()) {
+                                        _ = throwError(env, "TypeError", .{ .string = "Cannot delete property" });
+                                        return error.Thrown;
+                                    }
+                                    return .{ .boolean = false };
+                                }
+                                _ = extras.properties.remove(m.property);
+                                extras.removeDescriptor(m.property);
+                            }
+                        }
+                        return .{ .boolean = true };
                     }
                     return .{ .boolean = true };
                 },
@@ -5044,16 +5319,34 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             if (g == obj_val.js_object) env.removeGlobalProperty(key);
                         }
                     } else if (obj_val == .array) {
-                        if (idx_val == .string and std.mem.eql(u8, idx_val.string, "length")) return .{ .boolean = false };
-                        const index: i64 = switch (idx_val) {
-                            .integer => |i| i,
-                            .float => |f| @intFromFloat(f),
-                            else => return error.InvalidIndex,
-                        };
-                        if (index >= 0) {
-                            const uidx = @as(usize, @intCast(index));
-                            if (uidx < obj_val.array.elements.items.len) {
-                                obj_val.array.elements.items[uidx] = .{ .hole = {} };
+                        const key = try ocKeyString(idx_val, env);
+                        if (std.mem.eql(u8, key, "length")) return .{ .boolean = false };
+                        // Canonical numeric strings address elements; other
+                        // names address own properties in extras.
+                        var is_index = false;
+                        if (std.fmt.parseInt(usize, key, 10)) |uidx| {
+                            var num_buf: [32]u8 = undefined;
+                            const canonical = std.fmt.bufPrint(&num_buf, "{d}", .{uidx}) catch "_";
+                            if (uidx < 4294967295 and std.mem.eql(u8, key, canonical)) {
+                                is_index = true;
+                                if (uidx < obj_val.array.elements.items.len) {
+                                    obj_val.array.elements.items[uidx] = .{ .hole = {} };
+                                }
+                            }
+                        } else |_| {}
+                        if (!is_index) {
+                            if (obj_val.array.extras) |extras| {
+                                if (extras.properties.contains(key)) {
+                                    if (!extras.descriptorOf(key).configurable) {
+                                        if (env.isStrict()) {
+                                            _ = throwError(env, "TypeError", .{ .string = "Cannot delete property" });
+                                            return error.Thrown;
+                                        }
+                                        return .{ .boolean = false };
+                                    }
+                                    _ = extras.properties.remove(key);
+                                    extras.removeDescriptor(key);
+                                }
                             }
                         }
                     }
@@ -5223,7 +5516,15 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             // Capture the defining scope so calls keep reading/writing the
             // same bindings after the enclosing call returns.
             const scope = try env.captureEnv();
-            return .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
+            const closure_val: ast.Value = .{ .closure = try ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, node)), @ptrCast(scope)) };
+            if (f.name.len > 0 and !f.is_expression) {
+                // Also bind the closure itself as the name's value in
+                // this scope, so identifier reads of the declaration
+                // capture the defining environment (a bare `.function`
+                // node value would lose it and break sibling lookups).
+                env.values.put(f.name, closure_val) catch {};
+            }
+            return closure_val;
         },
         .FunctionCall => |f| {
             env.setTraceLine(@intCast(f.line));
@@ -5248,7 +5549,16 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
 
-            if (env.get(f.name)) |callee| {
+            // Resolve the callee once up front. When it comes from a
+            // `with` object, later stages reuse this resolution (a
+            // second env.get would re-fire Proxy traps and
+            // @@unscopables getters); otherwise they re-resolve as
+            // before (destructuring-generated code depends on it).
+            const had_throw_call = env.throw_hit;
+            const callee_val = env.get(f.name);
+            if (!had_throw_call and env.throw_hit) return error.Thrown;
+            const use_cached_callee = env.last_with_obj != null;
+            if (callee_val) |callee| {
                 if (callee == .js_object and symbolMod.isSymbolNamespace(callee.js_object)) {
                     var symbol_args = try evaluateArgs(f.arguments, env);
                     defer symbol_args.deinit(env.allocator);
@@ -5261,7 +5571,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
             }
 
-            if ((if (env.get(f.name) == null and env.getFunctionWithModuleFallback(f.name) == null) env.getBuiltin(f.name) else null)) |builtin_fn| {
+            if ((if (callee_val == null and env.getFunctionWithModuleFallback(f.name) == null) env.getBuiltin(f.name) else null)) |builtin_fn| {
                 if (has_spread_args) {
                     var expanded = try evaluateArgs(f.arguments, env);
                     defer expanded.deinit(env.allocator);
@@ -5301,7 +5611,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
 
             if (env.getFunctionWithModuleFallback(f.name) == null) {
-                if (env.get(f.name)) |val| {
+                if ((if (use_cached_callee) callee_val else env.get(f.name))) |val| {
                     if (proxyMod.isProxy(val)) {
                         var proxy_call_args = try evaluateArgs(f.arguments, env);
                         defer proxy_call_args.deinit(env.allocator);
@@ -5310,7 +5620,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     if (val == .closure) {
                         var closed_args = try evaluateArgs(f.arguments, env);
                         defer closed_args.deinit(env.allocator);
-                        const closed_this: ast.Value = if (env.withBase(f.name)) |w| .{ .js_object = w } else .{ .void = {} };
+                        const closed_this: ast.Value = if (env.last_with_obj) |w| .{ .js_object = w } else .{ .void = {} };
                         return try callFunctionValue(val, closed_args.items, env, closed_this);
                     }
                     if (val == .js_object and functionMod.isBoundFunction(val.js_object)) {
@@ -5323,6 +5633,12 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         defer resolver_args.deinit(env.allocator);
                         promiseMod.callResolver(env, val.js_object, resolver_args.items);
                         return .{ .void = {} };
+                    }
+                    if (val == .object or val == .js_object) {
+                        var object_call_args = try evaluateArgs(f.arguments, env);
+                        defer object_call_args.deinit(env.allocator);
+                        const call_this: ?ast.Value = if (env.last_with_obj) |w| .{ .js_object = w } else null;
+                        return try callFunctionValue(val, object_call_args.items, env, call_this);
                     }
                 }
             }
@@ -5339,7 +5655,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
 
-            if (env.get(f.name)) |bound_callee| {
+            if ((if (use_cached_callee) callee_val else env.get(f.name))) |bound_callee| {
                 if (bound_callee == .closure or bound_callee == .function) {
                     var bound_args = try evaluateArgs(f.arguments, env);
                     defer bound_args.deinit(env.allocator);
@@ -5348,7 +5664,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             }
             const func_node = env.getFunctionWithModuleFallback(f.name) orelse blk: {
                 // Not a named function — try variable value (e.g. anonymous function passed as arg)
-                const val = env.get(f.name) orelse return throwReferenceError(env, f.name);
+                const val = (if (use_cached_callee) callee_val else env.get(f.name)) orelse return throwReferenceError(env, f.name);
                 switch (val) {
                     .function => |fn_ptr| break :blk @as(*ast.Node, @ptrCast(@alignCast(fn_ptr))),
                     .generator => |gen| {
@@ -5378,7 +5694,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             };
 
             // Invoke the function via the shared helper
+            const had_throw_fc = env.throw_hit;
             const fc_this: ast.Value = if (env.withBase(f.name)) |w| .{ .js_object = w } else .{ .void = {} };
+            if (!had_throw_fc and env.throw_hit) return error.Thrown;
             if (has_spread_args) {
                 var expanded = try evaluateArgs(f.arguments, env);
                 defer expanded.deinit(env.allocator);
@@ -5733,7 +6051,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (env.return_hit) break;
                 if (env.break_hit) {
                     const matches = (env.break_label == null) or
-                        (my_label != null and std.mem.eql(u8, env.break_label.?, my_label.?));
+                        labelSetContains(my_label, env.break_label.?);
                     if (matches) {
                         env.break_hit = false;
                         env.break_label = null;
@@ -5836,6 +6154,30 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 else => {},
             }
             const callee_val = try evaluate(dc.callee, env);
+            if (direct_this == .void) {
+                // Non-identifier bases lost `this` above. For pure
+                // literal bases (regex literals are RegExp(...) sugar,
+                // strings, numbers) re-evaluating the base has no
+                // observable side effects, so recover the receiver:
+                // `(/a/g)[Symbol.match](s)` must match on that RegExp.
+                const base_node: ?*ast.Node = switch (dc.callee.*) {
+                    .MemberAccess => |m| m.object,
+                    .ArrayIndex => |a| a.array,
+                    else => null,
+                };
+                if (base_node) |bn| {
+                    const pure = switch (bn.*) {
+                        .StringLiteral, .IntegerLiteral, .FloatLiteral, .BooleanLiteral, .NullLiteral, .VoidLiteral => true,
+                        .NewExpression => |ne| blk2: {
+                            if (ne.arguments.len != 2) break :blk2 false;
+                            if (ne.callee.* != .Identifier or !std.mem.eql(u8, ne.callee.Identifier.name, "RegExp")) break :blk2 false;
+                            break :blk2 ne.arguments[0].* == .StringLiteral and ne.arguments[1].* == .StringLiteral;
+                        },
+                        else => false,
+                    };
+                    if (pure) direct_this = try evaluate(bn, env);
+                }
+            }
             if (callee_val == .generator) {
                 // Evaluate args for side effects, then return the generator
                 for (dc.arguments) |arg| {
@@ -5999,7 +6341,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
             } else if (value == .iterator) {
                 return iteratorMod.getMember(env, value, m.property);
             } else if (value == .regexp) {
-                return regexpMod.getProperty(value.regexp, m.property);
+                return try regexpMod.getPropertyEnv(env, value.regexp, m.property);
             } else if (value == .symbol) {
                 if (std.mem.eql(u8, m.property, "description")) {
                     return if (value.symbol.description_defined)
@@ -6014,7 +6356,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 }
                 return .{ .void = {} };
             } else if (value == .string) {
-                if (std.mem.eql(u8, m.property, "length")) return .{ .integer = @intCast(value.string.len) };
+                if (std.mem.eql(u8, m.property, "length")) return .{ .integer = @as(i64, @intCast(builtinsTypes.utf16Length(value.string))) };
                 return try getWrapperProperty(env, value, "String", m.property);
             } else if (value == .integer or value == .float or value == .boolean or value == .big_int) {
                 const wrapper_name: []const u8 = switch (value) {
@@ -6119,9 +6461,9 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 if (std.mem.eql(u8, m.property, "length")) {
                     if (builtinsTypes.builtinConstructorLength(bObjPtr.name)) |declared| return .{ .integer = declared };
                 }
-                // Array[Symbol.species] === Array (species-aware result
-                // construction for subclasses is tracked separately).
-                if (std.mem.eql(u8, m.property, "@@species") and std.mem.eql(u8, bObjPtr.name, "Array")) return value;
+                // Array[Symbol.species] === Array and
+                // RegExp[Symbol.species] === RegExp (the getter returns this).
+                if (std.mem.eql(u8, m.property, "@@species") and (std.mem.eql(u8, bObjPtr.name, "Array") or std.mem.eql(u8, bObjPtr.name, "RegExp"))) return value;
                 if (bObjPtr.getStaticMethod(m.property) != null) {
                     return try createBuiltinMethodStub(env, bObjPtr.name, m.property);
                 }
@@ -6205,7 +6547,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             return try callFunctionValue(method_val, fn_decl_args.items, env, .{ .function = @ptrCast(@alignCast(fn_node)) });
                         }
                         const recv = ast.Value{ .function = @ptrCast(@alignCast(fn_node)) };
-                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "propertyIsEnumerable") or std.mem.eql(u8, m.method, "toString") or std.mem.eql(u8, m.method, "isPrototypeOf") or std.mem.eql(u8, m.method, "__defineGetter__") or std.mem.eql(u8, m.method, "__defineSetter__") or std.mem.eql(u8, m.method, "__lookupGetter__") or std.mem.eql(u8, m.method, "__lookupSetter__") or std.mem.eql(u8, m.method, "toLocaleString")) {
                             var op_args = try evaluateArgs(m.arguments, env);
                             defer op_args.deinit(env.allocator);
                             return try dispatchObjectPrototypeMethod(m.method, recv, op_args.items, env);
@@ -6240,7 +6582,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                         };
                     }
                     if (value == .array) {
-                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "propertyIsEnumerable") or std.mem.eql(u8, m.method, "toString") or std.mem.eql(u8, m.method, "isPrototypeOf") or std.mem.eql(u8, m.method, "__defineGetter__") or std.mem.eql(u8, m.method, "__defineSetter__") or std.mem.eql(u8, m.method, "__lookupGetter__") or std.mem.eql(u8, m.method, "__lookupSetter__")) {
                             var op_args = try evaluateArgs(m.arguments, env);
                             defer op_args.deinit(env.allocator);
                             return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
@@ -6454,6 +6796,28 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             .value => |val| val,
                             .void => .{ .void = {} },
                         };
+                    } else if (value == .boolean or value == .big_int or value == .symbol) {
+                        const wrapper_name: []const u8 = switch (value) {
+                            .boolean => "Boolean",
+                            .big_int => "BigInt",
+                            else => "Symbol",
+                        };
+                        const method_val = try getWrapperProperty(env, value, wrapper_name, m.method);
+                        if (method_val == .void) {
+                            const _msg = std.fmt.allocPrint(env.allocator, "{s} is not a function", .{m.method}) catch {
+                                _ = throwError(env, "TypeError", .{ .string = "is not a function" });
+                                return error.Thrown;
+                            };
+                            defer env.allocator.free(_msg);
+                            _ = throwError(env, "TypeError", .{ .string = _msg });
+                            return error.Thrown;
+                        }
+                        if (expanded_method_args) |ema| {
+                            return try callFunctionValue(method_val, ema.items, env, value);
+                        }
+                        var pargs = try evaluateArgs(m.arguments, env);
+                        defer pargs.deinit(env.allocator);
+                        return try callFunctionValue(method_val, pargs.items, env, value);
                     } else if (value == .iterator) {
                         if (std.mem.eql(u8, m.method, "next")) {
                             return value.iterator.next(env.allocator, &env.arrays, &env.objects);
@@ -6540,7 +6904,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             }
                             break :blk null;
                         };
-                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "toString")) {
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "propertyIsEnumerable") or std.mem.eql(u8, m.method, "toString") or std.mem.eql(u8, m.method, "isPrototypeOf") or std.mem.eql(u8, m.method, "__defineGetter__") or std.mem.eql(u8, m.method, "__defineSetter__") or std.mem.eql(u8, m.method, "__lookupGetter__") or std.mem.eql(u8, m.method, "__lookupSetter__") or std.mem.eql(u8, m.method, "toLocaleString") or std.mem.eql(u8, m.method, "toString")) {
                             if (findPropertyInChain(value.js_object, m.method) == null and brand_method_val == null) {
                                 var op_args = if (expanded_method_args) |ema| blk: {
                                     var list = try std.ArrayList(ast.Value).initCapacity(env.allocator, ema.items.len);
@@ -6604,7 +6968,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                             defer fn_args.deinit(env.allocator);
                             return try callFunctionValue(method_val, fn_args.items, env, value);
                         }
-                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                        if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "propertyIsEnumerable") or std.mem.eql(u8, m.method, "toString") or std.mem.eql(u8, m.method, "isPrototypeOf") or std.mem.eql(u8, m.method, "__defineGetter__") or std.mem.eql(u8, m.method, "__defineSetter__") or std.mem.eql(u8, m.method, "__lookupGetter__") or std.mem.eql(u8, m.method, "__lookupSetter__")) {
                             var op_args = try evaluateArgs(m.arguments, env);
                             defer op_args.deinit(env.allocator);
                             return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
@@ -6713,7 +7077,7 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                 return error.Thrown;
             }
             if (value == .array) {
-                if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf")) {
+                if (std.mem.eql(u8, m.method, "hasOwnProperty") or std.mem.eql(u8, m.method, "valueOf") or std.mem.eql(u8, m.method, "propertyIsEnumerable") or std.mem.eql(u8, m.method, "toString") or std.mem.eql(u8, m.method, "isPrototypeOf") or std.mem.eql(u8, m.method, "__defineGetter__") or std.mem.eql(u8, m.method, "__defineSetter__") or std.mem.eql(u8, m.method, "__lookupGetter__") or std.mem.eql(u8, m.method, "__lookupSetter__")) {
                     var op_args = try evaluateArgs(m.arguments, env);
                     defer op_args.deinit(env.allocator);
                     return try dispatchObjectPrototypeMethod(m.method, value, op_args.items, env);
@@ -6987,49 +7351,37 @@ pub fn evaluate(node: *ast.Node, env: *Environment) !ast.Value {
                     .value => |val| val,
                     .void => .void,
                 };
-            } else if (value == .closure) {
+            } else if (value == .closure or value == .function) {
+                // Method call on a function value: look the method up as
+                // an own property of the function first (e.g.
+                // `assert.deepEqual._compare(...)`), then
+                // Function.prototype methods. The receiver itself is
+                // never the method.
+                const fn_node: *ast.Node = switch (value) {
+                    .function => @ptrCast(@alignCast(value.function)),
+                    .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
+                    else => unreachable,
+                };
+                if (env.getFunctionProperty(fn_node, m.method)) |method_val| {
+                    if (accessorPart(method_val, "get")) |getter| {
+                        const actual = try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+                        if (env.throw_hit) return error.Thrown;
+                        if (!isCallableValue(actual)) return try throwNotAFunction(env, m);
+                        var getter_args = if (expanded_method_args) |ema| ema else try evaluateArgs(m.arguments, env);
+                        defer if (expanded_method_args == null) getter_args.deinit(env.allocator);
+                        return try callFunctionValue(actual, getter_args.items, env, value);
+                    }
+                    if (isAccessorValue(method_val)) return try throwNotAFunction(env, m);
+                    var own_args = if (expanded_method_args) |ema| ema else try evaluateArgs(m.arguments, env);
+                    defer if (expanded_method_args == null) own_args.deinit(env.allocator);
+                    return try callFunctionValue(method_val, own_args.items, env, value);
+                }
                 if (isFunctionProtoMethod(m.method)) {
-                    const fn_node: *ast.Node = @ptrCast(@alignCast(value.closure.func_node));
                     if (functionProtoHasMethod(env, fn_node, m.method)) {
                         return try evaluateFunctionPrototypeMethod(m.method, value, m.arguments, env);
                     }
-                    return try throwNotAFunction(env, m);
                 }
-                var closure_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, m.arguments.len);
-                defer closure_args.deinit(env.allocator);
-                for (m.arguments) |arg| try closure_args.append(env.allocator, try evaluate(arg, env));
-                return try callFunctionValue(value, closure_args.items, env, ast.Value{ .void = {} });
-            } else if (value == .function) {
-                const func_node: *ast.Node = @ptrCast(@alignCast(value.function));
-                if (isFunctionProtoMethod(m.method)) {
-                    if (functionProtoHasMethod(env, func_node, m.method)) {
-                        return try evaluateFunctionPrototypeMethod(m.method, value, m.arguments, env);
-                    }
-                    return try throwNotAFunction(env, m);
-                }
-
-                const has_spread = if (expanded_method_args) |ema| ema.items.len > 0 else false;
-                _ = has_spread;
-
-                if (expanded_method_args) |ema| {
-                    return try invokeFunctionNode(func_node, ema.items, env, value);
-                }
-                var mc_stack: [16]ast.Value = undefined;
-                const mc_total = m.arguments.len;
-                if (mc_total <= 16) {
-                    for (m.arguments, 0..) |arg, idx| {
-                        mc_stack[idx] = try evaluate(arg, env);
-                    }
-                    return try invokeFunctionNode(func_node, mc_stack[0..mc_total], env, value);
-                }
-                {
-                    var mc_args = try std.ArrayList(ast.Value).initCapacity(env.allocator, mc_total);
-                    defer mc_args.deinit(env.allocator);
-                    for (m.arguments) |arg| {
-                        try mc_args.append(env.allocator, try evaluate(arg, env));
-                    }
-                    return try invokeFunctionNode(func_node, mc_args.items, env, value);
-                }
+                return try throwNotAFunction(env, m);
             } else {
                 if (expanded_method_args == null) {
                     var discarded = try evaluateArgs(m.arguments, env);
@@ -7210,6 +7562,39 @@ const Lexer = @import("lexer.zig").Lexer;
 const Parser = @import("parser.zig").Parser;
 
 fn callRegExpMethod(recv: ast.Value, method: []const u8, arg_nodes: []*ast.Node, env: *Environment) anyerror!ast.Value {
+    // Own properties shadow prototype methods (including a user
+    // `exec`): GetMethod semantics.
+    if (regexpMod.hasOwn(recv.regexp, method)) {
+        const mv_opt = try regexpMod.getOwnPropertyEnv(env, recv.regexp, method);
+        const mv: ast.Value = mv_opt orelse .{ .void = {} };
+        if (!isCallableValue(mv)) {
+            _ = throwError(env, "TypeError", .{ .string = "RegExp method is not callable" });
+            return error.Thrown;
+        }
+        var own_args = try evaluateArgs(arg_nodes, env);
+        defer own_args.deinit(env.allocator);
+        return try callFunctionValue(mv, own_args.items, env, recv);
+    }
+    // Object.prototype helpers resolve through the prototype chain.
+    if (std.mem.eql(u8, method, "hasOwnProperty") or std.mem.eql(u8, method, "propertyIsEnumerable") or
+        std.mem.eql(u8, method, "isPrototypeOf") or std.mem.eql(u8, method, "valueOf") or std.mem.eql(u8, method, "toString") or
+        std.mem.eql(u8, method, "__defineGetter__") or std.mem.eql(u8, method, "__defineSetter__") or
+        std.mem.eql(u8, method, "__lookupGetter__") or std.mem.eql(u8, method, "__lookupSetter__") or std.mem.eql(u8, method, "toLocaleString"))
+    {
+        var op_args = try evaluateArgs(arg_nodes, env);
+        defer op_args.deinit(env.allocator);
+        return try dispatchObjectPrototypeMethod(method, recv, op_args.items, env);
+    }
+    // Prototype-chain methods (including subclass overrides and methods
+    // added to RegExp.prototype) shadow the intrinsic table: resolve
+    // through [[Get]] first and only dispatch builtin when the resolved
+    // value is the intrinsic stub itself.
+    const mv = try regexpMod.getPropertyEnv(env, recv.regexp, method);
+    if (isCallableValue(mv) and !regexpMod.isBuiltinMethodStub(mv, method)) {
+        var pargs = try evaluateArgs(arg_nodes, env);
+        defer pargs.deinit(env.allocator);
+        return try callFunctionValue(mv, pargs.items, env, recv);
+    }
     const builtin_obj = env.getBuiltinObject("RegExp") orelse return .{ .void = {} };
     const method_fn = builtin_obj.getMethod(method) orelse return .{ .void = {} };
     var args = try std.ArrayList(ast.Value).initCapacity(env.allocator, 1 + arg_nodes.len);
@@ -7219,6 +7604,7 @@ fn callRegExpMethod(recv: ast.Value, method: []const u8, arg_nodes: []*ast.Node,
         try args.append(env.allocator, try evaluate(arg, env));
     }
     const result = method_fn(args.items, env);
+    if (env.throw_hit) return error.Thrown;
     return switch (result) {
         .value => |val| val,
         .void => .{ .void = {} },
@@ -7432,14 +7818,17 @@ fn initClassFields(env: *Environment, class_val: ast.Value, instance: ast.Value)
     };
     if (fields.len == 0) return;
     const scope = classScopeOf(class_val) orelse env;
-    var field_env = try Environment.initBlock(env.allocator, scope);
-    defer field_env.deinit();
+    const field_env = try Environment.initBlockHeap(env.allocator, scope);
+    defer if (!field_env.captured) {
+        field_env.deinit();
+        env.allocator.destroy(field_env);
+    };
     field_env.in_field_initializer = true;
     try field_env.set("this", instance);
     for (fields) |field| {
         if (field.is_static) continue;
         const value: ast.Value = if (field.value) |expr| blk: {
-            const v = evaluate(expr, &field_env) catch |err| {
+            const v = evaluate(expr, field_env) catch |err| {
                 if (field_env.throw_hit) {
                     env.throw_hit = true;
                     env.throw_value = field_env.throw_value;
@@ -7538,6 +7927,10 @@ fn constructClass(env: *Environment, class_val: ast.Value, args: []ast.Value) an
                             arr.prototype_set = true;
                         },
                         .js_object => |o| o.prototype = proto,
+                        .regexp => |re| {
+                            re.prototype = proto;
+                            re.prototype_set = true;
+                        },
                         else => {},
                     }
                     return adopted;
@@ -7718,6 +8111,10 @@ fn invokeSuperConstructor(env: *Environment, args: []ast.Value) anyerror!ast.Val
                             arr.prototype_set = true;
                         },
                         .js_object => |o| o.prototype = derived_proto,
+                        .regexp => |re| {
+                            re.prototype = derived_proto;
+                            re.prototype_set = true;
+                        },
                         else => {},
                     }
                 }
@@ -7811,6 +8208,12 @@ pub fn toPrimitiveForAddition(value: ast.Value, env: *Environment) anyerror!ast.
 /// `Symbol.toPrimitive`, then OrdinaryToPrimitive (toString, valueOf).
 pub fn toPrimitiveStringHint(value: ast.Value, env: *Environment) anyerror!ast.Value {
     return toPrimitiveHint(value, env, "string");
+}
+
+/// `Symbol.toPrimitive` with the "number" hint, then OrdinaryToPrimitive
+/// (valueOf, toString).
+pub fn toPrimitiveNumberHint(value: ast.Value, env: *Environment) anyerror!ast.Value {
+    return toPrimitiveHint(value, env, "number");
 }
 
 fn toPrimitiveHint(value: ast.Value, env: *Environment, hint: []const u8) anyerror!ast.Value {
@@ -7966,7 +8369,29 @@ fn proxyMakeArgsArray(env: *Environment, args: []const ast.Value) anyerror!ast.V
     return .{ .array = arr };
 }
 
-fn proxyTrap(env: *Environment, proxy: ast.Value, name: []const u8, args: []ast.Value) anyerror!?ast.Value {
+/// Property key as passed to Proxy traps: well-known symbol keys
+/// ("@@iterator" etc.) become the actual Symbol value, other keys stay
+/// strings.
+pub fn trapKeyValue(env: *Environment, key: []const u8) ast.Value {
+    if (std.mem.startsWith(u8, key, "@@")) {
+        const fragment = key[2..];
+        for (env.root().symbols.items) |sym| {
+            if (std.mem.eql(u8, sym.property_key, fragment)) return .{ .symbol = sym };
+        }
+    }
+    return .{ .string = key };
+}
+
+pub fn proxyTrap(env: *Environment, proxy: ast.Value, name: []const u8, args: []ast.Value) anyerror!?ast.Value {
+    if (proxyMod.isRevokedProxy(proxy)) {
+        const msg = std.fmt.allocPrint(env.allocator, "Cannot perform '{s}' on a proxy that has been revoked", .{name}) catch {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot perform operation on a proxy that has been revoked" });
+            return error.Thrown;
+        };
+        env.owned_strings.append(env.allocator, msg) catch {};
+        _ = throwError(env, "TypeError", .{ .string = msg });
+        return error.Thrown;
+    }
     const handler = proxyMod.getHandler(proxy) orelse return null;
     const trap = try ocMember(handler, name, env);
     if (trap == .void) return null;
@@ -8011,7 +8436,7 @@ fn proxyGetFallback(env: *Environment, target: ast.Value, key: []const u8, recei
 
 fn proxyGet(env: *Environment, proxy: ast.Value, key: []const u8, receiver: ast.Value) anyerror!ast.Value {
     const target = proxyMod.getTarget(proxy) orelse return .{ .void = {} };
-    const key_val = ast.Value{ .string = key };
+    const key_val = trapKeyValue(env, key);
     var trap_args = [_]ast.Value{ target, key_val, receiver };
     if (try proxyTrap(env, proxy, "get", trap_args[0..])) |result| return result;
     return try proxyGetFallback(env, target, key, receiver);
@@ -8086,14 +8511,14 @@ fn proxySetFallback(env: *Environment, target: ast.Value, key: []const u8, value
             const index = std.fmt.parseInt(usize, key, 10) catch return;
             try arr.set(index, value);
         },
-        .regexp => |re| regexpMod.setProperty(re, key, value) catch {},
+        .regexp => |re| _ = try regexpMod.setPropertyEnv(env, re, key, value),
         else => {},
     }
 }
 
 fn proxySet(env: *Environment, proxy: ast.Value, key: []const u8, value: ast.Value, receiver: ast.Value) anyerror!void {
     const target = proxyMod.getTarget(proxy) orelse return;
-    const key_val = ast.Value{ .string = key };
+    const key_val = trapKeyValue(env, key);
     var trap_args = [_]ast.Value{ target, key_val, value, receiver };
     if (try proxyTrap(env, proxy, "set", trap_args[0..])) |result| {
         if (!valueTruthy(result)) return;
@@ -8123,15 +8548,165 @@ fn proxyHasFallback(env: *Environment, target: ast.Value, key: []const u8) anyer
     };
 }
 
+/// A `var` initializer inside a `with` block assigns through the with
+/// object when it has the property (the var binding itself is created
+/// in the enclosing variable environment by hoisting). Returns true
+/// when the with object handled the assignment.
+fn assignVarWithWith(env: *Environment, name: []const u8, value: ast.Value) !bool {
+    // Only a `with` between the current scope and the enclosing
+    // variable environment intercepts a var initializer; crossing a
+    // function boundary means the initializer initializes the nested
+    // function's own var binding instead.
+    var w: ?*ast.ObjectValue = null;
+    const had_throw_aw = env.throw_hit;
+    var cur: ?*Environment = env;
+    while (cur) |e| {
+        if (e.scope_kind == .function) break;
+        if (e.with_object) |obj| {
+            if (withHasHook(env, obj, name)) {
+                if (!had_throw_aw and env.throw_hit) return error.Thrown;
+                if (!Environment.withUnscopablesBlocked(env, e, obj, name)) {
+                    w = obj;
+                    break;
+                }
+                if (!had_throw_aw and env.throw_hit) return error.Thrown;
+            }
+        }
+        cur = e.outer;
+    }
+    const with_obj = w orelse return false;
+    if (try assignAccessorProperty(env, with_obj, name, value)) return true;
+    if (!canPutProperty(with_obj, name)) {
+        if (env.isStrict()) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot assign to read only property" });
+            return error.Thrown;
+        }
+        return true;
+    }
+    if (!try setAccessorProperty(env, with_obj, name, value)) {
+        try with_obj.properties.put(name, value);
+    }
+    return true;
+}
+
 fn withHasHook(env: *Environment, obj: *ast.ObjectValue, key: []const u8) bool {
     const value = ast.Value{ .js_object = obj };
-    if (!proxyMod.isProxy(value)) return obj.properties.contains(key);
+    if (!proxyMod.isProxy(value)) return obj.hasPropertyInChain(key);
     return proxyHas(env, value, key) catch false;
+}
+
+/// [[Get]] for a with binding object: Proxy get trap or ordinary get
+/// (getters invoked with the object as receiver). Null only on throw.
+fn withGetHook(env: *Environment, obj: *ast.ObjectValue, name: []const u8) ?ast.Value {
+    const value = ast.Value{ .js_object = obj };
+    if (proxyMod.isProxy(value)) {
+        return proxyGet(env, value, name, value) catch return null;
+    }
+    const r = getObjectProperty(env, obj, name) catch return null;
+    return r orelse .{ .void = {} };
+}
+
+/// [[Set]] for a with binding object: Proxy set trap or ordinary set
+/// (setter invocation, writability rules). False with throw_hit set
+/// means a thrown error; false without means silent failure.
+fn withSetHook(env: *Environment, obj: *ast.ObjectValue, name: []const u8, value: ast.Value) bool {
+    const v = ast.Value{ .js_object = obj };
+    if (proxyMod.isProxy(v)) {
+        proxySet(env, v, name, value, v) catch return false;
+        return !env.throw_hit;
+    }
+    if (assignAccessorProperty(env, obj, name, value) catch return false) return true;
+    if (!canPutProperty(obj, name)) {
+        if (env.isStrict()) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot assign to read only property" });
+            return false;
+        }
+        return true;
+    }
+    if (setAccessorProperty(env, obj, name, value) catch return false) return true;
+    obj.properties.put(name, value) catch return false;
+    return true;
+}
+
+/// ToObject for `with (expr)`: plain objects are used as-is; primitives
+/// are boxed (strings gain `length`/index properties) and other object
+/// kinds get a property snapshot so reads inside the block resolve.
+fn toObjectForWith(value: ast.Value, env: *Environment) !*ast.ObjectValue {
+    if (value == .js_object) return value.js_object;
+    const alloc = env.allocator;
+    const obj = try ast.ObjectValue.init(alloc);
+    errdefer obj.deinit();
+    try env.objects.append(alloc, obj);
+    switch (value) {
+        .string => |s| {
+            try obj.properties.put("length", .{ .integer = @as(i64, @intCast(builtinsTypes.utf16Length(s))) });
+            for (s, 0..) |ch, idx| {
+                const key = try std.fmt.allocPrint(alloc, "{d}", .{idx});
+                try env.owned_strings.append(alloc, key);
+                try obj.properties.put(key, .{ .string = s[idx .. idx + 1] });
+                _ = ch;
+            }
+            try obj.slotSet("@@primitive", value);
+            try obj.slotSet("@@type", .{ .string = "String" });
+        },
+        .integer, .float => {
+            try obj.slotSet("@@primitive", value);
+            try obj.slotSet("@@type", .{ .string = "Number" });
+        },
+        .boolean => {
+            try obj.slotSet("@@primitive", value);
+            try obj.slotSet("@@type", .{ .string = "Boolean" });
+        },
+        .big_int => {
+            try obj.slotSet("@@primitive", value);
+            try obj.slotSet("@@type", .{ .string = "BigInt" });
+        },
+        .symbol => {
+            try obj.slotSet("@@primitive", value);
+            try obj.slotSet("@@type", .{ .string = "Symbol" });
+        },
+        .array => |arr| {
+            try obj.properties.put("length", .{ .integer = @as(i64, @intCast(arr.elements.items.len)) });
+            for (arr.elements.items, 0..) |elem, idx| {
+                if (elem == .hole) continue;
+                const key = try std.fmt.allocPrint(alloc, "{d}", .{idx});
+                try env.owned_strings.append(alloc, key);
+                try obj.properties.put(key, elem);
+            }
+        },
+        .function, .closure => {
+            const fn_node: *ast.Node = switch (value) {
+                .function => @ptrCast(@alignCast(value.function)),
+                .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
+                else => unreachable,
+            };
+            for ([_][]const u8{ "name", "length", "prototype" }) |prop| {
+                if (env.getFunctionProperty(fn_node, prop)) |v| try obj.properties.put(prop, v);
+            }
+        },
+        .regexp => |re| {
+            for ([_][]const u8{ "source", "flags", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky", "hasIndices", "lastIndex" }) |prop| {
+                const v = regexpMod.getProperty(re, prop);
+                if (v != .void) try obj.properties.put(prop, v);
+            }
+            // Own properties shadow the slots in the snapshot.
+            if (re.extras) |extras| {
+                var kit = extras.properties.map.iterator();
+                while (kit.next()) |entry| {
+                    const key = entry.key_ptr.*;
+                    const v = (try regexpMod.getOwnPropertyEnv(env, re, key)) orelse continue;
+                    try obj.properties.put(key, v);
+                }
+            }
+        },
+        else => {},
+    }
+    return obj;
 }
 
 fn proxyHas(env: *Environment, proxy: ast.Value, key: []const u8) anyerror!bool {
     const target = proxyMod.getTarget(proxy) orelse return false;
-    const key_val = ast.Value{ .string = key };
+    const key_val = trapKeyValue(env, key);
     var trap_args = [_]ast.Value{ target, key_val };
     if (try proxyTrap(env, proxy, "has", trap_args[0..])) |result| return valueTruthy(result);
     return try proxyHasFallback(env, target, key);
@@ -8157,7 +8732,7 @@ fn proxyDeleteFallback(env: *Environment, target: ast.Value, key: []const u8) an
 
 fn proxyDelete(env: *Environment, proxy: ast.Value, key: []const u8) anyerror!bool {
     const target = proxyMod.getTarget(proxy) orelse return true;
-    const key_val = ast.Value{ .string = key };
+    const key_val = trapKeyValue(env, key);
     var trap_args = [_]ast.Value{ target, key_val };
     if (try proxyTrap(env, proxy, "deleteProperty", trap_args[0..])) |result| return valueTruthy(result);
     return try proxyDeleteFallback(env, target, key);
@@ -8540,7 +9115,51 @@ fn invokeFunctionNode(func_node: *ast.Node, args: []ast.Value, env: *Environment
     return invokeFunctionNodeWithTarget(func_node, args, env, this_val, null);
 }
 
+/// `Construct(ctor, args)` for use by builtins (RegExp species
+/// constructors in @@split/@@matchAll): JS functions get a fresh
+/// `this` from their .prototype and new.target set; builtin-object
+/// constructors dispatch to their constructor method.
+pub fn constructFunctionValue(env: *Environment, ctor_val: ast.Value, args: []ast.Value) anyerror!ast.Value {
+    if (proxyMod.isProxy(ctor_val)) return try proxyConstruct(env, ctor_val, args);
+    if (ctor_val == .js_object and ctor_val.js_object.slotGet("@@class") != null) {
+        return try constructClass(env, ctor_val, args);
+    }
+    if (ctor_val == .function or ctor_val == .closure) {
+        const fn_node: *ast.Node = switch (ctor_val) {
+            .function => @ptrCast(@alignCast(ctor_val.function)),
+            .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
+            else => unreachable,
+        };
+        const new_proto: ?*ast.ObjectValue = try env.getFunctionPrototype(fn_node);
+        const new_obj = try ast.ObjectValue.initWithProto(env.allocator, new_proto);
+        try env.objects.append(env.allocator, new_obj);
+        const ne_this = ast.Value{ .js_object = new_obj };
+        const result = try invokeFunctionNodeWithTarget(fn_node, args, env, ne_this, ctor_val);
+        return switch (result) {
+            .void, .null, .boolean, .integer, .float, .string => ne_this,
+            else => result,
+        };
+    }
+    if (ctor_val == .object) {
+        const ctor_impl: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(ctor_val.object));
+        if (ctor_impl.getMethod("constructor")) |ctor| {
+            const result = ctor(args, env);
+            if (env.throw_hit) return error.Thrown;
+            return switch (result) {
+                .value => |val| val,
+                .void => .{ .void = {} },
+            };
+        }
+    }
+    return try callFunctionValue(ctor_val, args, env, .{ .void = {} });
+}
+
 fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *Environment, this_val: ?ast.Value, new_target: ?ast.Value) anyerror!ast.Value {
+    if (!env.enterCall()) {
+        _ = throwError(env, "RangeError", .{ .string = "Maximum call stack size exceeded" });
+        return error.Thrown;
+    }
+    defer env.exitCall();
     if (func_node.* == .GeneratorDeclaration) {
         const gen_decl = func_node.GeneratorDeclaration;
         const gen_obj = try GeneratorObject.init(env.allocator, @ptrCast(func_node), gen_decl.parameters);
@@ -8626,9 +9245,9 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             }
             for (func.parameters) |param| try func_env.set(param, .{ .hole = {} });
             if (func.rest_param) |rest_name| try func_env.set(rest_name, .{ .hole = {} });
-            if (ast.bodyReferencesArguments(func.body)) {
-                try bindArgumentsObject(func_env, func.parameters, func.rest_param, call_args);
-            }
+            // Every non-arrow function has an `arguments` binding, whether
+            // or not the body mentions it (direct eval can observe it).
+            try bindArgumentsObject(func_env, func.parameters, func.rest_param, call_args);
             if (call_this) |tv| {
                 // Sloppy-mode `this` coercion: null/undefined become the global
                 // object. Strict functions keep the original null/undefined.
@@ -8722,6 +9341,9 @@ fn invokeFunctionNodeWithTarget(func_node: *ast.Node, args: []ast.Value, env: *E
             func_env.deinit();
             env.allocator.destroy(func_env);
         };
+        if (func.body.* == .BlockStatement and bodyHasUseStrict(func.body)) {
+            func_env.strict = true;
+        }
         // Inherit this and new.target from the outer lexical environment
         const lexical_this = env.get("this") orelse (ast.Value){ .void = {} };
         try func_env.set("this", lexical_this);
@@ -9154,7 +9776,20 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
         }
         if (this_val == .array) {
             if (std.fmt.parseInt(usize, key, 10) catch null) |index| {
-                if (index < this_val.array.elements.items.len) return .{ .boolean = this_val.array.elements.items[index] != .hole };
+                var num_buf: [32]u8 = undefined;
+                const canonical = std.fmt.bufPrint(&num_buf, "{d}", .{index}) catch "_";
+                if (std.mem.eql(u8, key, canonical) and index < this_val.array.elements.items.len) {
+                    return .{ .boolean = this_val.array.elements.items[index] != .hole };
+                }
+            }
+            if (this_val.array.extras) |extras| {
+                if (extras.properties.contains(key)) return .{ .boolean = extras.descriptorOf(key).enumerable };
+            }
+            return .{ .boolean = false };
+        }
+        if (this_val == .regexp) {
+            if (this_val.regexp.extras) |extras| {
+                if (extras.properties.contains(key)) return .{ .boolean = extras.descriptorOf(key).enumerable };
             }
             return .{ .boolean = false };
         }
@@ -9162,6 +9797,7 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
     }
     if (std.mem.eql(u8, stub_name, "hasOwnProperty")) {
         const key = if (args.len > 0) try ocKeyString(args[0], env) else return .{ .boolean = false };
+        if (this_val == .regexp) return .{ .boolean = regexpMod.hasOwn(this_val.regexp, key) };
         if (this_val == .js_object) return .{ .boolean = this_val.js_object.properties.contains(key) };
         if (this_val == .function or this_val == .closure) {
             const fn_node: *ast.Node = switch (this_val) {
@@ -9190,40 +9826,190 @@ fn dispatchObjectPrototypeMethod(stub_name: []const u8, this_val: ast.Value, arg
         }
         return .{ .boolean = false };
     }
+    if (std.mem.eql(u8, stub_name, "isPrototypeOf")) {
+        if (this_val == .null or this_val == .void) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.isPrototypeOf called on null or undefined" });
+            return error.Thrown;
+        }
+        if (args.len == 0 or this_val != .js_object) return .{ .boolean = false };
+        var cur = objectProtoChainHead(env, args[0]);
+        while (cur) |o| {
+            if (o == this_val.js_object) return .{ .boolean = true };
+            cur = o.prototype;
+        }
+        return .{ .boolean = false };
+    }
+    if (std.mem.eql(u8, stub_name, "__defineGetter__") or std.mem.eql(u8, stub_name, "__defineSetter__")) {
+        const is_getter = std.mem.eql(u8, stub_name, "__defineGetter__");
+        if (this_val == .null or this_val == .void) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.__defineGetter__ called on null or undefined" });
+            return error.Thrown;
+        }
+        if (this_val != .js_object) return .{ .void = {} };
+        if (args.len < 2) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.__defineGetter__ requires a getter function" });
+            return error.Thrown;
+        }
+        if (!isCallableValue(args[1])) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.__defineGetter__: getter must be a function" });
+            return error.Thrown;
+        }
+        const key = try ocKeyString(args[0], env);
+        const obj = this_val.js_object;
+        var accessor: *ast.ObjectValue = undefined;
+        if (obj.properties.get(key)) |existing| {
+            if (isAccessorValue(existing)) {
+                accessor = existing.js_object;
+            } else {
+                if (!obj.descriptorOf(key).configurable) {
+                    _ = throwError(env, "TypeError", .{ .string = "Cannot redefine property" });
+                    return error.Thrown;
+                }
+                accessor = try ast.ObjectValue.init(env.allocator);
+                errdefer accessor.deinit();
+                try env.objects.append(env.allocator, accessor);
+                try accessor.slotSet("@@native", .{ .string = "Accessor" });
+                try accessor.properties.put("get", .{ .void = {} });
+                try accessor.properties.put("set", .{ .void = {} });
+            }
+        } else {
+            accessor = try ast.ObjectValue.init(env.allocator);
+            errdefer accessor.deinit();
+            try env.objects.append(env.allocator, accessor);
+            try accessor.slotSet("@@native", .{ .string = "Accessor" });
+            try accessor.properties.put("get", .{ .void = {} });
+            try accessor.properties.put("set", .{ .void = {} });
+        }
+        try accessor.properties.put(if (is_getter) "get" else "set", args[1]);
+        try obj.properties.put(key, .{ .js_object = accessor });
+        try obj.setDescriptor(key, .{ .writable = false, .enumerable = true, .configurable = true });
+        return .{ .void = {} };
+    }
+    if (std.mem.eql(u8, stub_name, "__lookupGetter__") or std.mem.eql(u8, stub_name, "__lookupSetter__")) {
+        const part = if (std.mem.eql(u8, stub_name, "__lookupGetter__")) "get" else "set";
+        if (this_val == .null or this_val == .void) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.__lookupGetter__ called on null or undefined" });
+            return error.Thrown;
+        }
+        if (args.len == 0 or this_val != .js_object) return .{ .void = {} };
+        const key = try ocKeyString(args[0], env);
+        var cur: ?*ast.ObjectValue = this_val.js_object;
+        while (cur) |o| {
+            if (o.properties.get(key)) |v| {
+                if (accessorPart(v, part)) |f| {
+                    if (f == .void) return .{ .void = {} };
+                    return f;
+                }
+                return .{ .void = {} };
+            }
+            cur = o.prototype;
+        }
+        return .{ .void = {} };
+    }
+    if (std.mem.eql(u8, stub_name, "toLocaleString")) {
+        if (this_val == .null or this_val == .void) {
+            _ = throwError(env, "TypeError", .{ .string = "Object.prototype.toLocaleString called on null or undefined" });
+            return error.Thrown;
+        }
+        if (this_val == .js_object) {
+            var cur: ?*ast.ObjectValue = this_val.js_object;
+            while (cur) |o| {
+                if (o.properties.get("toString")) |f| {
+                    if (objectPrototypeMod.isObjectPrototypeMethodStub(f)) |n| {
+                        if (std.mem.eql(u8, n, "toString")) {
+                            return try dispatchObjectPrototypeMethod("toString", this_val, args, env);
+                        }
+                    }
+                    const call_args = try env.allocator.alloc(ast.Value, args.len);
+                    @memcpy(call_args, args);
+                    const r = try callFunctionValue(f, call_args, env, this_val);
+                    if (r == .string) return r;
+                    if (coercion.toStringValue(env.allocator, r)) |s| {
+                        env.owned_strings.append(env.allocator, s) catch {};
+                        return .{ .string = s };
+                    }
+                    return try dispatchObjectPrototypeMethod("toString", this_val, args, env);
+                }
+                cur = o.prototype;
+            }
+        }
+        return try dispatchObjectPrototypeMethod("toString", this_val, args, env);
+    }
     return .{ .void = {} };
 }
 
+/// First link of `value`'s prototype chain (the object `[[Prototype]]`
+/// reads would return), for `Object.prototype.isPrototypeOf`.
+fn objectProtoChainHead(env: *Environment, value: ast.Value) ?*ast.ObjectValue {
+    const object_proto = env.objectPrototype();
+    return switch (value) {
+        .js_object => |o| o.prototype,
+        .array => |arr| if (arr.prototype_set) arr.prototype else env.arrayPrototype(),
+        .function => |f| env.getFunctionObjectPrototype(@ptrCast(@alignCast(f))),
+        .closure => |cl| env.getFunctionObjectPrototype(@ptrCast(@alignCast(cl.func_node))),
+        .generator => |g| env.getFunctionObjectPrototype(@ptrCast(@alignCast(g.func_node))),
+        .object => env.functionPrototype() orelse object_proto,
+        .regexp => |re| regexpMod.effectivePrototype(env, re) orelse object_proto,
+        .symbol => env.getBuiltinPrototype("Symbol") orelse object_proto,
+        .big_int => env.getBuiltinPrototype("BigInt") orelse object_proto,
+        .string => env.getBuiltinPrototype("String") orelse object_proto,
+        .integer, .float => env.getBuiltinPrototype("Number") orelse object_proto,
+        .boolean => env.getBuiltinPrototype("Boolean") orelse object_proto,
+        else => null,
+    };
+}
+
 pub fn createBuiltinFunctionStub(env: *Environment, builtin_name: []const u8) !ast.Value {
+    const root = env.root();
+    if (root.builtin_stub_cache == null) {
+        root.builtin_stub_cache = std.StringHashMap(ast.Value).init(root.allocator);
+    }
+    if (root.builtin_stub_cache) |*cache| {
+        if (cache.get(builtin_name)) |cached| return cached;
+    }
     const stub = try ast.ObjectValue.init(env.allocator);
     errdefer stub.deinit();
     try env.objects.append(env.allocator, stub);
+    if (env.functionPrototype()) |fp| stub.prototype = fp;
     try stub.slotSet("@@native", .{ .string = "BuiltinFunction" });
     try stub.slotSet("@@callable", .{ .boolean = true });
     try stub.slotSet("@@builtin", .{ .string = builtin_name });
-    return .{ .js_object = stub };
+    const short_name = if (std.mem.lastIndexOfScalar(u8, builtin_name, '.')) |dot| builtin_name[dot + 1 ..] else builtin_name;
+    try stub.properties.put("name", .{ .string = short_name });
+    try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    const declared_length: i64 = builtinsTypes.builtinFunctionLength(builtin_name) orelse 0;
+    try stub.properties.put("length", .{ .integer = declared_length });
+    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+    const value: ast.Value = .{ .js_object = stub };
+    if (root.builtin_stub_cache) |*cache| cache.put(builtin_name, value) catch {};
+    return value;
 }
 
 pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, method_name: []const u8) !ast.Value {
     const stub = try ast.ObjectValue.init(env.allocator);
     errdefer stub.deinit();
     try env.objects.append(env.allocator, stub);
+    if (env.functionPrototype()) |fp| stub.prototype = fp;
     try stub.slotSet("@@native", .{ .string = "BuiltinMethod" });
     try stub.slotSet("@@callable", .{ .boolean = true });
     try stub.slotSet("@@builtin", .{ .string = builtin_name });
     try stub.slotSet("@@method", .{ .string = method_name });
     try stub.slotSet("@@static", .{ .boolean = true });
-    // Function-object metadata: `name` always, `length` when the
-    // registration declares it.
-    try stub.properties.put("name", .{ .string = method_name });
+    // Function-object metadata: `name` always, `length` always (the
+    // declared length, the central builtin table, or 0).
+    try stub.properties.put("name", .{ .string = builtinsTypes.builtinMethodDisplayName(builtin_name, method_name) });
     try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    var declared_length: i64 = 0;
     if (env.getBuiltinObject(builtin_name)) |impl| {
         if (impl.getMethodEntry(method_name)) |entry| {
-            if (entry.length) |declared| {
-                try stub.properties.put("length", .{ .integer = declared });
-                try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
-            }
+            if (entry.length) |declared| declared_length = declared;
         }
     }
+    if (declared_length == 0) {
+        if (builtinsTypes.builtinMethodLength(builtin_name, method_name)) |known| declared_length = known;
+    }
+    try stub.properties.put("length", .{ .integer = declared_length });
+    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
     // Namespace constructors (`Intl.NumberFormat`, `Temporal.PlainDate`):
     // the method itself is a constructor with an explicit prototype.
     // Resolve the prototype by method name, or by `builtin.method` for
@@ -9246,6 +10032,16 @@ pub fn createBuiltinMethodStub(env: *Environment, builtin_name: []const u8, meth
     if (proto_found) |proto_obj| {
         try stub.properties.put("prototype", .{ .js_object = proto_obj });
         try stub.setDescriptor("prototype", .{ .writable = true, .enumerable = false, .configurable = false });
+    }
+    // Namespace constructors also carry their own statics
+    // (`Intl.NumberFormat.supportedLocalesOf`): attach a stub per
+    // registered static of the constructor's impl.
+    if (env.getBuiltinObject(method_name)) |ctor_impl| {
+        for (ctor_impl.statics) |entry| {
+            const static_stub = try createBuiltinMethodStub(env, ctor_impl.name, entry.name);
+            try stub.properties.put(entry.name, static_stub);
+            try stub.setDescriptor(entry.name, .{ .writable = true, .enumerable = false, .configurable = true });
+        }
     }
     return .{ .js_object = stub };
 }
@@ -9436,6 +10232,11 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
         if (std.mem.eql(u8, property, "length")) {
             return .{ .integer = @intCast(value.array.elements.items.len) };
         }
+        // Own properties stored in extras (match results: index/input/
+        // groups, user-assigned props) shadow Array.prototype methods.
+        if (value.array.extras) |extras| {
+            if (extras.properties.get(property)) |v| return v;
+        }
         const builtin_obj = env.getBuiltinObject("Array") orelse return error.UndefinedObject;
         if (builtin_obj.getMethod(property)) |_| {
             return .{ .object = @ptrCast(builtin_obj) };
@@ -9443,7 +10244,13 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
         return .{ .void = {} };
     }
     if (value == .iterator) return .{ .void = {} };
-    if (value == .regexp) return regexpMod.getProperty(value.regexp, property);
+    if (value == .string) {
+        if (std.mem.eql(u8, property, "length")) {
+            return .{ .integer = @as(i64, @intCast(builtinsTypes.utf16Length(value.string))) };
+        }
+        return try getWrapperProperty(env, value, "String", property);
+    }
+    if (value == .regexp) return try regexpMod.getPropertyEnv(env, value.regexp, property);
     if (value == .js_object) {
         if (objectPrototypeMod.isBuiltinMethod(value) != null and std.mem.eql(u8, property, "toString")) {
             if (env.getBuiltinPrototype("Function")) |fp| {
@@ -9494,6 +10301,11 @@ fn ocMember(value: ast.Value, property: []const u8, env: *Environment) anyerror!
             } else if (std.mem.eql(u8, bObjPtr.name, "Function")) {
                 if (env.functionPrototype()) |proto| return .{ .js_object = proto };
             }
+        }
+        if (std.mem.eql(u8, bObjPtr.name, "RegExp") and std.mem.eql(u8, property, "@@species")) {
+            const getter = regexpMod.makeSpeciesGetterValue(env);
+            if (getter == .js_object) return try callFunctionValue(getter, &[_]ast.Value{}, env, value);
+            return value;
         }
         if (eventEmitterMod.staticProperty(env, value, property)) |prop_val| return prop_val;
         if (bObjPtr.getProperty(property)) |prop_val| return prop_val;
@@ -9668,6 +10480,15 @@ pub fn ocIndex(value: ast.Value, index_val: ast.Value, env: *Environment) anyerr
         }
         return .{ .void = {} };
     }
+    if (value == .object) {
+        const key = try ocKeyString(index_val, env);
+        const bObjPtr: *const builtinsTypes.BuiltinObjectImpl = @ptrCast(@alignCast(value.object));
+        if (index_val == .symbol and std.mem.eql(u8, key, "@@species") and (std.mem.eql(u8, bObjPtr.name, "RegExp") or std.mem.eql(u8, bObjPtr.name, "Array"))) {
+            return value;
+        }
+        if (bObjPtr.getProperty(key)) |prop_val| return prop_val;
+        return .{ .void = {} };
+    }
     return .{ .void = {} };
 }
 
@@ -9803,6 +10624,8 @@ pub fn bodyHasUseStrict(body: *const ast.Node) bool {
     if (body.* != .BlockStatement) return false;
     for (body.BlockStatement.statements) |stmt| {
         if (stmt.* != .StringLiteral) break;
+        // Template literals and parenthesized strings are not directives.
+        if (stmt.StringLiteral.from_template or stmt.StringLiteral.parenthesized or stmt.StringLiteral.has_escape) break;
         if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) return true;
     }
     return false;
@@ -9894,6 +10717,12 @@ pub fn callFunctionValue(val: ast.Value, args: []ast.Value, env: *Environment, t
             }
             if (objectPrototypeMod.isBuiltinMethod(.{ .js_object = obj })) |stub| {
                 return try invokeBuiltinMethodStub(stub, args, this_val, env);
+            }
+            if (obj.slotGet("@@native")) |native| {
+                if (native == .string and std.mem.eql(u8, native.string, "ProxyRevoke")) {
+                    if (obj.slotGet("@@proxy")) |proxy| proxyMod.revokeProxy(proxy);
+                    return .{ .void = {} };
+                }
             }
             _ = throwError(env, "TypeError", .{ .string = "value is not a function" });
             return error.Thrown;
@@ -10065,6 +10894,10 @@ fn evaluateGeneratorNextSync(gen: *GeneratorObject, caller_env: *Environment) an
     gen_env.yield_hit = false;
     if (gen.sent) |sent_value| {
         gen.sent = null;
+        if (gen.suspended_assign) |assign_name| {
+            gen.suspended_assign = null;
+            gen_env.values.put(assign_name, sent_value) catch {};
+        }
         if (gen_env.pattern_yield_suspended) {
             if (gen_env.pattern_yield_sent_len < gen_env.pattern_yield_sent.len) {
                 gen_env.pattern_yield_sent[gen_env.pattern_yield_sent_len] = sent_value;
@@ -10151,6 +10984,17 @@ fn evaluateGeneratorNextSync(gen: *GeneratorObject, caller_env: *Environment) an
             if (!yield_caught) {
                 // Simple yield not inside a loop — advance past this statement.
                 gen.ip += 1;
+                // `var v = yield e` / `v = yield e`: the statement already
+                // ran with the yielded value standing in for the yield
+                // expression; remember the binding so the next sent value
+                // can replace it on resume.
+                gen.suspended_assign = switch (stmt.*) {
+                    .VariableDeclaration => |v| if (v.value) |val| (if (val.* == .YieldExpression and !val.YieldExpression.is_star) v.name else null) else null,
+                    .LetDeclaration => |v| if (v.value) |val| (if (val.* == .YieldExpression and !val.YieldExpression.is_star) v.name else null) else null,
+                    .ConstantDeclaration => |v| if (v.value) |val| (if (val.* == .YieldExpression and !val.YieldExpression.is_star) v.name else null) else null,
+                    .Assignment => |a| if (a.value.* == .YieldExpression and !a.value.YieldExpression.is_star) a.name else null,
+                    else => null,
+                };
             }
             // else: loop caught the yield — gen.ip stays on the same statement
             // so the next next() re-enters the loop.
@@ -10508,6 +11352,94 @@ fn throwTdzValue(env: *Environment, name: []const u8) ast.Value {
     return .{ .void = {} };
 }
 
+/// Early error for eval code: `break`/`continue` may only target
+/// loops and labels inside the eval program itself.
+fn validateEvalBreakContinue(stmts: []const *ast.Node, allocator: std.mem.Allocator) bool {
+    const Ctx = struct {
+        alloc: std.mem.Allocator,
+        loop_depth: usize = 0,
+        break_depth: usize = 0,
+        break_labels: *std.ArrayList([]const u8),
+        loop_labels: *std.ArrayList([]const u8),
+    };
+    const contains = struct {
+        fn in(list: []const []const u8, label: []const u8) bool {
+            for (list) |existing| {
+                if (std.mem.eql(u8, existing, label)) return true;
+            }
+            return false;
+        }
+    }.in;
+    var break_labels = std.ArrayList([]const u8).empty;
+    defer break_labels.deinit(allocator);
+    var loop_labels = std.ArrayList([]const u8).empty;
+    defer loop_labels.deinit(allocator);
+    const walk: *const fn (*ast.Node, Ctx) bool = struct {
+        fn walk(node: *ast.Node, ctx: Ctx) bool {
+            return switch (node.*) {
+                .BlockStatement => |b| blk: {
+                    for (b.statements) |stmt| {
+                        if (!walk(stmt, ctx)) break :blk false;
+                    }
+                    break :blk true;
+                },
+                .BreakStatement => |b| if (b.label) |label| contains(ctx.break_labels.items, label) else ctx.break_depth > 0,
+                .ContinueStatement => |c| if (c.label) |label| contains(ctx.loop_labels.items, label) else ctx.loop_depth > 0,
+                .LabeledStatement => |ls| blk: {
+                    ctx.break_labels.append(ctx.alloc, ls.label) catch {};
+                    const body_is_loop = switch (ls.body.*) {
+                        .ForLoop, .WhileLoop, .DoWhileLoop, .ForOfLoop, .ForInLoop => true,
+                        else => false,
+                    };
+                    var added_loop: usize = 0;
+                    if (body_is_loop) {
+                        ctx.loop_labels.append(ctx.alloc, ls.label) catch {};
+                        added_loop += 1;
+                    }
+                    for (ls.extra_labels) |extra| {
+                        ctx.break_labels.append(ctx.alloc, extra) catch {};
+                        if (body_is_loop) {
+                            ctx.loop_labels.append(ctx.alloc, extra) catch {};
+                            added_loop += 1;
+                        }
+                    }
+                    const ok = walk(ls.body, ctx);
+                    for (0..added_loop) |_| {
+                        _ = ctx.loop_labels.pop();
+                    }
+                    _ = ctx.break_labels.pop();
+                    for (ls.extra_labels) |_| {
+                        _ = ctx.break_labels.pop();
+                    }
+                    break :blk ok;
+                },
+                .ForLoop => |f| walk(f.body, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth + 1, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels }),
+                .WhileLoop => |w| walk(w.body, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth + 1, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels }),
+                .DoWhileLoop => |d| walk(d.body, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth + 1, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels }),
+                .ForOfLoop => |f| walk(f.body, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth + 1, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels }),
+                .ForInLoop => |f| walk(f.body, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth + 1, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels }),
+                .IfStatement => |i| (walk(i.consequence, ctx) and (if (i.alternative) |alt| walk(alt, ctx) else true)),
+                .TryCatchFinally => |t| (walk(t.body, ctx) and (if (t.catch_body) |cb| walk(cb, ctx) else true) and (if (t.finally_body) |fb| walk(fb, ctx) else true)),
+                .SwitchStatement => |sw| blk: {
+                    for (sw.cases) |case_node| {
+                        if (case_node.* == .SwitchCase) {
+                            if (!walk(case_node.SwitchCase.consequent, .{ .alloc = ctx.alloc, .loop_depth = ctx.loop_depth, .break_depth = ctx.break_depth + 1, .break_labels = ctx.break_labels, .loop_labels = ctx.loop_labels })) break :blk false;
+                        }
+                    }
+                    break :blk true;
+                },
+                .WithStatement => |w| walk(w.body, ctx),
+                else => true,
+            };
+        }
+    }.walk;
+    const root_ctx = Ctx{ .alloc = allocator, .break_labels = &break_labels, .loop_labels = &loop_labels };
+    for (stmts) |stmt| {
+        if (!walk(stmt, root_ctx)) return false;
+    }
+    return true;
+}
+
 fn collectEvalVarNames(statements: []const *ast.Node, names: *std.ArrayList([]const u8), allocator: std.mem.Allocator) anyerror!void {
     for (statements) |stmt| {
         switch (stmt.*) {
@@ -10586,7 +11518,9 @@ fn containsSuperOrNewTarget(node: *const ast.Node) bool {
 }
 
 pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.BuiltinResult {
-    if (args.len == 0 or args[0] != .string) return .{ .value = .{ .void = {} } };
+    // PerformEval: a non-string argument is returned unchanged.
+    if (args.len == 0) return .{ .value = .{ .void = {} } };
+    if (args[0] != .string) return .{ .value = args[0] };
 
     const source = args[0].string;
     const caller = @as(*Environment, @ptrCast(env));
@@ -10619,6 +11553,12 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
                 return .{ .void = {} };
             }
         }
+    }
+
+    if (!validateEvalBreakContinue(program, env.allocator)) {
+        parser.deinit();
+        _ = throwError(env, "SyntaxError", .{ .string = "Illegal break or continue statement in eval code" });
+        return .{ .void = {} };
     }
 
     // Functions created by eval outlive the call, so the parser arena (and
@@ -10658,19 +11598,70 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
             }
         }
     }
-    var eval_env = Environment.initBlock(caller.allocator, scope_caller) catch {
-        return .{ .value = .{ .void = {} } };
+    // Heap eval env only when the evaluated code creates closures
+    // (they must share eval/caller bindings after eval returns);
+    // otherwise a stack env keeps tight eval loops fast.
+    var eval_contains_closure = false;
+    for (program) |stmt| {
+        if (ast.containsClosure(stmt)) {
+            eval_contains_closure = true;
+            break;
+        }
+    }
+    var eval_env_buf: Environment = undefined;
+    var heap_eval_env: ?*Environment = null;
+    const eval_env: *Environment = if (eval_contains_closure) blk: {
+        const he = Environment.initBlockHeap(caller.allocator, scope_caller) catch {
+            return .{ .value = .{ .void = {} } };
+        };
+        heap_eval_env = he;
+        break :blk he;
+    } else blk: {
+        eval_env_buf = Environment.initBlock(caller.allocator, scope_caller) catch {
+            return .{ .value = .{ .void = {} } };
+        };
+        break :blk &eval_env_buf;
     };
-    defer eval_env.deinit();
+    defer {
+        if (heap_eval_env) |he| {
+            if (!he.captured) {
+                he.deinit();
+                caller.allocator.destroy(he);
+            }
+        } else {
+            eval_env_buf.deinit();
+        }
+    }
     // A strict eval is a variable-environment boundary: its `var` bindings
     // stay inside the eval instead of hoisting to the caller.
     if (source_strict) eval_env.scope_kind = .function;
     eval_env.strict = source_strict;
 
+    // `var` bindings created by sloppy eval on the global object are
+    // configurable (deletable), unlike script-level vars. Remember which
+    // eval var names already existed as globals before this eval ran.
+    var pre_existing_global_vars: std.ArrayList([]const u8) = .empty;
+    defer pre_existing_global_vars.deinit(env.allocator);
+    if (!source_strict) {
+        if (root_env.global_this) |g| {
+            for (eval_vars.items) |name| {
+                if (g.properties.contains(name)) pre_existing_global_vars.append(env.allocator, name) catch {};
+            }
+        }
+    }
+
     var result: ast.Value = .{ .void = {} };
     @setEvalBranchQuota(2000);
     for (program) |stmt| {
-        result = evaluate(stmt, &eval_env) catch |err| {
+        // Declaration statements have an empty completion value: they do
+        // not replace the running result (eval("1; var q = 2;") === 1).
+        const is_declaration = switch (stmt.*) {
+            .VariableDeclaration, .LetDeclaration, .ConstantDeclaration, .ClassDeclaration => true,
+            .FunctionDeclaration => |f| !f.is_expression,
+            .GeneratorDeclaration => |g| !g.is_expression,
+            else => false,
+        };
+        const stmt_result = evaluate(stmt, eval_env) catch |err| {
             if (eval_env.throw_hit) {
                 caller.throw_hit = true;
                 caller.throw_value = eval_env.throw_value;
@@ -10680,6 +11671,40 @@ pub fn evalFn(args: []ast.Value, env: *builtinsTypes.Environment) builtinsTypes.
             }
             return .{ .value = .{ .void = {} } };
         };
+        // Sloppy eval function declarations create var-scope bindings in
+        // the caller (Annex B); strict eval keeps them inside the eval.
+        if (!source_strict) {
+            const fn_name: ?[]const u8 = switch (stmt.*) {
+                .FunctionDeclaration => |f| if (f.name.len > 0 and !f.is_expression) f.name else null,
+                .GeneratorDeclaration => |g| if (g.name.len > 0 and !g.is_expression) g.name else null,
+                else => null,
+            };
+            if (fn_name) |name| {
+                var var_scope = scope_caller;
+                while (var_scope.scope_kind == .block) {
+                    var_scope = var_scope.outer orelse break;
+                }
+                var_scope.setFunction(name, stmt) catch {};
+                var_scope.setVar(name, stmt_result) catch {};
+            }
+        }
+        // Empty completions (`.hole` from blocks/loops/ifs that produced
+        // no value) do not replace the running result.
+        if (!is_declaration and stmt_result != .hole) result = stmt_result;
+        if (eval_env.throw_hit) break;
+    }
+    if (!source_strict) {
+        if (root_env.global_this) |g| {
+            for (eval_vars.items) |name| {
+                var existed = false;
+                for (pre_existing_global_vars.items) |existing| {
+                    if (std.mem.eql(u8, existing, name)) existed = true;
+                }
+                if (!existed and g.properties.contains(name)) {
+                    g.setDescriptor(name, .{ .writable = true, .enumerable = true, .configurable = true }) catch {};
+                }
+            }
+        }
     }
     if (eval_env.throw_hit) {
         caller.throw_hit = true;
@@ -11265,14 +12290,13 @@ test "evaluate if else statement - false branch" {
     try std.testing.expectEqual(@as(i64, 200), result.integer);
 }
 
-test "evaluate if statement - no else returns 0" {
+test "evaluate if statement - no else returns empty completion" {
     const allocator = std.testing.allocator;
     var env_ = try Environment.init(allocator, null);
     defer env_.deinit();
 
     const result = try parseAndEvaluateProgram("if (false) { 100 }", &env_);
-    try std.testing.expect(result == .float);
-    try std.testing.expectApproxEqAbs(@as(f64, 0.0), result.float, 0.001);
+    try std.testing.expect(result == .hole);
 }
 
 // --- While loop tests ---

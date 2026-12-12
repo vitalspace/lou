@@ -134,6 +134,19 @@ pub const Node = union(NodeType) {
     },
     StringLiteral: struct {
         value: []const u8,
+        /// True when this literal came from a template literal; template
+        /// literals never count as directive prologue strings.
+        from_template: bool = false,
+        /// True when the literal was parenthesized; parenthesized strings
+        /// do not count as directives either.
+        parenthesized: bool = false,
+        /// True when the raw source used a legacy octal escape (`\101`,
+        /// `\0` followed by a digit, ...), an early error in strict code.
+        has_legacy_octal: bool = false,
+        /// True when the raw source contains any escape sequence; a
+        /// directive must be the exact raw text `"use strict"`, so
+        /// `'use\x20strict'` or a line continuation never counts.
+        has_escape: bool = false,
     },
     BooleanLiteral: struct {
         value: bool,
@@ -385,6 +398,9 @@ pub const Node = union(NodeType) {
     LabeledStatement: struct {
         label: []const u8,
         body: *Node,
+        /// Additional labels from stacked label statements merged by
+        /// the parser (`a: b: for (...)` carries both `a` and `b`).
+        extra_labels: []const []const u8 = &.{},
     },
     CommaExpression: struct {
         expressions: []*Node,
@@ -1228,6 +1244,8 @@ pub fn containsClosure(node: *const Node) bool {
             }
             break :blk containsClosure(sc.consequent);
         },
+        // Class methods/fields are closures over the defining scope.
+        .ClassExpression, .ClassDeclaration => true,
         else => false,
     };
 }

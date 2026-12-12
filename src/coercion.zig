@@ -107,7 +107,7 @@ pub fn appendToString(
     }
 }
 
-fn appendNumber(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), f: f64) !void {
+pub fn appendNumber(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), f: f64) !void {
     if (std.math.isNan(f)) {
         try buf.appendSlice(allocator, "NaN");
         return;
@@ -120,17 +120,56 @@ fn appendNumber(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), f: f64) !
         try buf.appendSlice(allocator, "0");
         return;
     }
+    // ECMAScript Number::toString: shortest digits via Zig's scientific
+    // format, then the spec notation rules (plain decimal for
+    // -6 < n <= 21, exponential otherwise). Formatting with {d} would
+    // expand 1e308 to 309 digits and overflow any fixed buffer.
+    const neg = f < 0;
+    const af = if (neg) -f else f;
     var tmp: [64]u8 = undefined;
-    const w = std.fmt.bufPrint(&tmp, "{d}", .{f}) catch return error.OutOfMemory;
-    var end = w.len;
-    if (std.mem.indexOfScalar(u8, tmp[0..end], '.') != null) {
-        while (end > 1) {
-            const candidate = std.fmt.parseFloat(f64, tmp[0 .. end - 1]) catch break;
-            if (candidate != f) break;
-            end -= 1;
-        }
+    const sci = std.fmt.bufPrint(&tmp, "{e}", .{af}) catch return error.OutOfMemory;
+    const epos = std.mem.indexOfScalar(u8, sci, 'e') orelse return error.OutOfMemory;
+    const exp10 = std.fmt.parseInt(i32, sci[epos + 1 ..], 10) catch return error.OutOfMemory;
+    var digits_buf: [32]u8 = undefined;
+    var k: usize = 0;
+    for (sci[0..epos]) |ch| {
+        if (ch == '.') continue;
+        digits_buf[k] = ch;
+        k += 1;
     }
-    try buf.appendSlice(allocator, tmp[0..end]);
+    while (k > 1 and digits_buf[k - 1] == '0') k -= 1;
+    const digits = digits_buf[0..k];
+    const n: i32 = exp10 + 1; // decimal point position: value = digits * 10^(n-k)
+    if (neg) try buf.append(allocator, '-');
+    if (n >= 0 and k <= @as(usize, @intCast(n)) and n <= 21) {
+        try buf.appendSlice(allocator, digits);
+        var zeros: i32 = n - @as(i32, @intCast(k));
+        while (zeros > 0) : (zeros -= 1) try buf.append(allocator, '0');
+    } else if (n > 0 and n <= 21) {
+        const ni: usize = @intCast(n);
+        try buf.appendSlice(allocator, digits[0..ni]);
+        try buf.append(allocator, '.');
+        try buf.appendSlice(allocator, digits[ni..]);
+    } else if (n > -6 and n <= 0) {
+        try buf.appendSlice(allocator, "0.");
+        var zeros: i32 = -n;
+        while (zeros > 0) : (zeros -= 1) try buf.append(allocator, '0');
+        try buf.appendSlice(allocator, digits);
+    } else {
+        if (k == 1) {
+            try buf.appendSlice(allocator, digits);
+        } else {
+            try buf.append(allocator, digits[0]);
+            try buf.append(allocator, '.');
+            try buf.appendSlice(allocator, digits[1..]);
+        }
+        try buf.append(allocator, 'e');
+        const e_exp = n - 1;
+        if (e_exp >= 0) try buf.append(allocator, '+');
+        var ebuf: [16]u8 = undefined;
+        const es = std.fmt.bufPrint(&ebuf, "{d}", .{e_exp}) catch return error.OutOfMemory;
+        try buf.appendSlice(allocator, es);
+    }
 }
 
 /// Owned ECMAScript `ToString` representation of a value. The caller owns

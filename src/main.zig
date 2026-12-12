@@ -22,6 +22,7 @@ const objectPrototypeMod = @import("builtins/object/prototype.zig");
 const typedarrayMod = @import("builtins/typedarray.zig");
 const setMod = @import("builtins/set/set.zig");
 const mapMod = @import("builtins/map/map.zig");
+const regexpMod = @import("builtins/regex/regexp.zig");
 const intlMod = @import("builtins/intl/intl.zig");
 const TypeChecker = @import("type_checker.zig").TypeChecker;
 const TsConfig = @import("tsconfig.zig");
@@ -169,10 +170,34 @@ fn bootstrapBuiltinPrototype(allocator: std.mem.Allocator, env_: anytype, name: 
     if (Types.errorPrototypeName(name)) |err_name| {
         try proto.properties.put("name", .{ .string = err_name });
         try proto.setDescriptor("name", .{ .writable = true, .enumerable = false, .configurable = true });
+        try proto.properties.put("message", .{ .string = "" });
+        try proto.setDescriptor("message", .{ .writable = true, .enumerable = false, .configurable = true });
     }
 }
 
+fn runMainWrapped(init: std.process.Init, result: *?anyerror) void {
+    runMain(init) catch |err| {
+        result.* = err;
+    };
+}
+
+/// Entry point: the tree-walking evaluator and VM recurse in proportion
+/// to JS call depth, so run the program on a thread with a large stack
+/// instead of overflowing the default main-thread stack on moderately
+/// deep (but legitimate) JS recursion.
 pub fn main(init: std.process.Init) !void {
+    var result: ?anyerror = null;
+    const sizes = [_]usize{ 1 << 30, 1 << 28, 1 << 26 };
+    for (sizes) |stack_size| {
+        var thread = std.Thread.spawn(.{ .stack_size = stack_size }, runMainWrapped, .{ init, &result }) catch continue;
+        thread.join();
+        if (result) |err| return err;
+        return;
+    }
+    return runMain(init);
+}
+
+fn runMain(init: std.process.Init) !void {
     const io = init.io;
 
     // Debug builds use the safety allocator with leak detection; release builds
@@ -286,7 +311,7 @@ pub fn main(init: std.process.Init) !void {
         "pop",        "push",      "reduce",     "reduceRight", "reverse",
         "shift",      "slice",     "some",       "sort",     "splice",
         "unshift",    "values",    "with",       "toReversed", "toSorted",
-        "toSpliced",  "toString",
+        "toSpliced",  "toString",   "toLocaleString",
     };
     try objectPrototypeMod.addMethodStubs(allocator, env_.array_prototype.?, &env_.objects, "Array", &array_proto_methods);
     if (env_.array_prototype.?.properties.get("values")) |array_values_stub| {
@@ -304,7 +329,44 @@ pub fn main(init: std.process.Init) !void {
         try fn_proto.slotSet("@@native", .{ .string = "BuiltinFunction" });
         try fn_proto.slotSet("@@callable", .{ .boolean = true });
         try fn_proto.slotSet("@@builtin", .{ .string = "EmptyFunction" });
+        try fn_proto.properties.put("name", .{ .string = "" });
+        try fn_proto.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+        try fn_proto.properties.put("length", .{ .integer = 0 });
+        try fn_proto.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
         try env_.builtins.put("EmptyFunction", emptyFunction);
+    }
+    // Object.prototype.__proto__ accessor (Annex B).
+    {
+        const obj_proto = env_.object_prototype.?;
+        const getter = try Ast.ObjectValue.init(allocator);
+        try env_.objects.append(allocator, getter);
+        getter.prototype = env_.function_prototype;
+        try getter.slotSet("@@native", .{ .string = "BuiltinMethod" });
+        try getter.slotSet("@@callable", .{ .boolean = true });
+        try getter.slotSet("@@builtin", .{ .string = "ObjectProtoAccessors" });
+        try getter.slotSet("@@method", .{ .string = "get __proto__" });
+        try getter.properties.put("name", .{ .string = "get __proto__" });
+        try getter.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+        try getter.properties.put("length", .{ .integer = 0 });
+        try getter.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+        const setter = try Ast.ObjectValue.init(allocator);
+        try env_.objects.append(allocator, setter);
+        setter.prototype = env_.function_prototype;
+        try setter.slotSet("@@native", .{ .string = "BuiltinMethod" });
+        try setter.slotSet("@@callable", .{ .boolean = true });
+        try setter.slotSet("@@builtin", .{ .string = "ObjectProtoAccessors" });
+        try setter.slotSet("@@method", .{ .string = "set __proto__" });
+        try setter.properties.put("name", .{ .string = "set __proto__" });
+        try setter.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+        try setter.properties.put("length", .{ .integer = 1 });
+        try setter.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+        const accessor = try Ast.ObjectValue.init(allocator);
+        try env_.objects.append(allocator, accessor);
+        try accessor.slotSet("@@native", .{ .string = "Accessor" });
+        try accessor.properties.put("get", .{ .js_object = getter });
+        try accessor.properties.put("set", .{ .js_object = setter });
+        try obj_proto.properties.put("__proto__", .{ .js_object = accessor });
+        try obj_proto.setDescriptor("__proto__", .{ .writable = false, .enumerable = false, .configurable = true });
     }
     const function_proto_methods = [_][]const u8{ "toString", "call", "apply", "bind" };
     try objectPrototypeMod.addMethodStubs(allocator, env_.function_prototype.?, &env_.objects, "Function", &function_proto_methods);
@@ -320,19 +382,27 @@ pub fn main(init: std.process.Init) !void {
         "Promise",      "Error",         "TypeError",    "RangeError",
         "ReferenceError", "SyntaxError", "EvalError",    "URIError",
         "WeakMap",      "WeakSet",       "WeakRef",      "FinalizationRegistry",
-        "AggregateError", "Iterator",
+        "AggregateError", "SuppressedError", "AsyncDisposableStack", "Iterator",
         "DisposableStack", "ArrayBuffer", "SharedArrayBuffer", "DataView",
         "Int8Array",    "Uint8Array",    "Uint8ClampedArray", "Int16Array",
         "Uint16Array",  "Int32Array",    "Uint32Array",  "Float32Array",
         "Float64Array", "Float16Array",  "BigInt64Array", "BigUint64Array",
     };
     for (extra_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
+    // Date.prototype.toGMTString is the very same function as toUTCString.
+    if (env_.getBuiltinPrototype("Date")) |date_proto| {
+        if (date_proto.properties.get("toUTCString")) |utc_stub| {
+            try date_proto.properties.put("toGMTString", utc_stub);
+            try date_proto.setDescriptor("toGMTString", .{ .writable = true, .enumerable = false, .configurable = true });
+        }
+    }
     // Intl / web / Temporal instances also resolve their methods through a
     // real prototype chain instead of the generic @@type dispatch.
     const platform_prototypes = [_][]const u8{
         "NumberFormat",         "DateTimeFormat",        "Collator",
         "PluralRules",          "Segmenter",             "RelativeTimeFormat",
         "ListFormat",           "DisplayNames",          "Locale",
+        "DurationFormat",
         "TextEncoder",
         "TextDecoder",          "AbortController",       "AbortSignal",
         "URL",                  "URLSearchParams",       "Blob",
@@ -349,7 +419,7 @@ pub fn main(init: std.process.Init) !void {
     for (platform_prototypes) |name| try bootstrapBuiltinPrototype(allocator, &env_, name);
     // Intl prototype objects carry their @@toStringTag (e.g.
     // Intl.NumberFormat.prototype[Symbol.toStringTag] === "Intl.NumberFormat").
-    for ([_][]const u8{ "NumberFormat", "DateTimeFormat", "Collator", "PluralRules", "Segmenter", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale" }) |name| {
+    for ([_][]const u8{ "NumberFormat", "DateTimeFormat", "Collator", "PluralRules", "Segmenter", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale", "DurationFormat" }) |name| {
         if (env_.getBuiltinPrototype(name)) |proto| {
             const tag = try std.fmt.allocPrint(allocator, "Intl.{s}", .{name});
             try env_.owned_strings.append(allocator, tag);
@@ -362,7 +432,7 @@ pub fn main(init: std.process.Init) !void {
     // Error subtypes inherit from Error.prototype so `e.toString()` resolves
     // to Error.prototype.toString instead of Object.prototype.toString.
     if (env_.getBuiltinPrototype("Error")) |error_proto| {
-        for ([_][]const u8{ "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError", "AggregateError" }) |name| {
+        for ([_][]const u8{ "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError", "AggregateError", "SuppressedError" }) |name| {
             if (env_.getBuiltinPrototype(name)) |proto| proto.prototype = error_proto;
         }
     }
@@ -375,9 +445,27 @@ pub fn main(init: std.process.Init) !void {
     if (env_.getBuiltinPrototype("Map")) |proto| {
         try installSizeAccessor(allocator, &env_, proto, "MapSizeGetter");
     }
+    // RegExp.prototype accessors (source/flags/global/...) backed by an
+    // internal method table; lexical values on real regexps still
+    // resolve through the regexp slot fast path.
+    try env_.builtin_objects.put("RegExpAccessors", &regexpMod.REGEXP_ACCESSORS);
+    if (env_.getBuiltinPrototype("RegExp")) |proto| {
+        for ([_][]const u8{ "source", "flags", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky", "hasIndices" }) |prop| {
+            const method_name = try std.fmt.allocPrint(allocator, "get {s}", .{prop});
+            try env_.owned_strings.append(allocator, method_name);
+            try installPrototypeAccessor(allocator, &env_, proto, prop, "RegExpAccessors", method_name);
+        }
+    }
     try env_.builtin_objects.put("LocaleGetter", &intlMod.LOCALE_GETTER_OBJECT);
     if (env_.getBuiltinPrototype("Locale")) |proto| {
         try installLocaleAccessors(allocator, &env_, proto);
+    }
+    // DisposableStack[/Async].prototype.disposed getters.
+    if (env_.getBuiltinPrototype("DisposableStack")) |proto| {
+        try installPrototypeAccessor(allocator, &env_, proto, "disposed", "DisposableStack", "getDisposed");
+    }
+    if (env_.getBuiltinPrototype("AsyncDisposableStack")) |proto| {
+        try installPrototypeAccessor(allocator, &env_, proto, "disposed", "AsyncDisposableStack", "getDisposed");
     }
     // ECMA-402 bound-format getters replace the plain method stubs for
     // NumberFormat.format, DateTimeFormat.format and Collator.compare.
@@ -440,7 +528,7 @@ pub fn main(init: std.process.Init) !void {
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);
     }
     if (env_.getBuiltinPrototype("SharedArrayBuffer")) |proto| {
-        const methods = [_][]const u8{"slice"};
+        const methods = [_][]const u8{ "slice", "grow" };
         try objectPrototypeMod.addMethodStubs(allocator, proto, &env_.objects, "ArrayBufferPrototype", &methods);
     }
     if (env_.getBuiltinPrototype("DataView")) |proto| {
@@ -480,9 +568,12 @@ pub fn main(init: std.process.Init) !void {
     // Register eval builtin
     try env_.builtins.put("eval", @import("evaluator.zig").evalFn);
 
-    // ES global constants
+    // ES global constants (sloppy assignment is a silent no-op, strict
+    // assignment throws — they are non-writable global data properties).
     try env_.setConstant("NaN", .{ .float = std.math.nan(f64) });
     try env_.setConstant("Infinity", .{ .float = std.math.inf(f64) });
+    try env_.sloppy_constants.put("NaN", {});
+    try env_.sloppy_constants.put("Infinity", {});
 
     // globalThis — the global object (js_object wrapper for the root environment).
     // Set a self-referencing "globalThis" property so globalThis.globalThis === globalThis.
@@ -505,6 +596,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     try global_this_obj.properties.put("fetch", try @import("evaluator.zig").createBuiltinFunctionStub(&env_, "fetch"));
+    // `globalThis.eval` is the intrinsic eval; calling it is indirect eval.
+    try global_this_obj.properties.put("eval", try @import("evaluator.zig").createBuiltinFunctionStub(&env_, "eval"));
+    try global_this_obj.setDescriptor("eval", .{ .writable = true, .enumerable = false, .configurable = true });
     try global_this_obj.properties.put("Symbol", .{ .js_object = symbol_obj });
     try env_.setConstant("globalThis", .{ .js_object = global_this_obj });
     try env_.set("this", .{ .js_object = global_this_obj });
@@ -517,9 +611,11 @@ pub fn main(init: std.process.Init) !void {
     try env_.builtins.put("require.resolve", @import("evaluator.zig").requireResolveFn);
     try @import("evaluator.zig").installRequire(&env_);
 
-    // Script-level strict mode directive (directive prologue).
+    // Script-level strict mode directive (directive prologue). Template
+    // literals and parenthesized strings do not count as directives.
     for (program) |stmt| {
         if (stmt.* != .StringLiteral) break;
+        if (stmt.StringLiteral.from_template or stmt.StringLiteral.parenthesized or stmt.StringLiteral.has_escape) break;
         if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) {
             env_.strict = true;
             break;
@@ -540,6 +636,10 @@ pub fn main(init: std.process.Init) !void {
         // Direct eval needs the evaluator frame environment; the VM cannot
         // yet carry a first-class reference across the RHS of an assignment.
         std.mem.indexOf(u8, content, "eval(") != null or
+        // `with` bodies run in the evaluator (object environment records
+        // and break/continue/return propagation across the with scope).
+        std.mem.indexOf(u8, content, "with (") != null or
+        std.mem.indexOf(u8, content, "with(") != null or
         std.mem.indexOf(u8, content, "import") != null or
         std.mem.indexOf(u8, content, "export") != null;
 
@@ -591,6 +691,7 @@ pub fn main(init: std.process.Init) !void {
     } else {
         for (program) |stmt| {
             _ = try evaluate(stmt, &env_);
+            if (env_.throw_hit) break;
         }
     }
     disposePendingDisposables(&env_);

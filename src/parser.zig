@@ -141,8 +141,16 @@ pub const Parser = struct {
         while (this.current_token.type != .EOF) {
             const stmt = try this.parseStatement();
             if (in_prologue) {
-                if (stmt.* == .StringLiteral) {
-                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) this.strict_mode = true;
+                if (stmt.* == .StringLiteral and !stmt.StringLiteral.from_template and !stmt.StringLiteral.parenthesized and !stmt.StringLiteral.has_escape) {
+                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) {
+                        // A prologue string parsed before strict mode was
+                        // known must not smuggle a legacy octal escape in.
+                        for (statements.items) |prev| {
+                            if (prev.* == .StringLiteral and prev.StringLiteral.has_legacy_octal) return error.InvalidOctalEscape;
+                        }
+                        if (stmt.StringLiteral.has_legacy_octal) return error.InvalidOctalEscape;
+                        this.strict_mode = true;
+                    }
                 } else {
                     in_prologue = false;
                 }
@@ -167,7 +175,16 @@ pub const Parser = struct {
                     break :stmt try this.parseConstantDeclaration();
                 },
                 .Var => break :stmt try this.parseVariableDeclaration(),
-                .Let => break :stmt try this.parseLetDeclaration(),
+                .Let => {
+                    // In sloppy code `let` is also usable as an ordinary
+                    // identifier (`let = 1`, `let.x`, `let++`). It starts a
+                    // lexical declaration only when the next token can
+                    // begin a binding; anything else is an expression.
+                    if (!this.strict_mode and !this.letStatementStartsDeclaration()) {
+                        break :stmt try this.parseCommaExpression();
+                    }
+                    break :stmt try this.parseLetDeclaration();
+                },
                 .For => break :stmt try this.parseForLoop(),
                 .While => break :stmt try this.parseWhileLoop(),
                 .With => break :stmt try this.parseWithStatement(),
@@ -230,15 +247,26 @@ pub const Parser = struct {
                     // Check for labeled statement: `identifier: statement`
                     if (this.peek_token.type == .Colon) {
                         const label = this.current_token.literal;
+                        if (this.strict_mode and isStrictReservedName(label)) return error.UnexpectedToken;
                         this.nextToken(); // consume identifier
                         this.nextToken(); // consume ':'
-                        const body = try this.parseStatement();
+                        const inner_body = try this.parseStatement();
                         const node = try this.allocator.create(ast.Node);
-                        node.* = .{ .LabeledStatement = .{ .label = label, .body = body } };
+                        if (inner_body.* == .LabeledStatement) {
+                            // Merge stacked labels: `a: b: stmt` carries
+                            // both labels for break/continue targeting.
+                            const inner = inner_body.LabeledStatement;
+                            const extras = try this.allocator.alloc([]const u8, inner.extra_labels.len + 1);
+                            extras[0] = inner.label;
+                            for (inner.extra_labels, 0..) |extra, idx| extras[idx + 1] = extra;
+                            node.* = .{ .LabeledStatement = .{ .label = label, .body = inner.body, .extra_labels = extras } };
+                        } else {
+                            node.* = .{ .LabeledStatement = .{ .label = label, .body = inner_body } };
+                        }
                         break :stmt node;
                     } else if (this.peek_token.type == .Assign) {
                         const name = this.current_token.literal;
-                        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+                        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments") or isStrictReservedName(name))) {
                             return error.InvalidAssignmentTarget;
                         }
                         const assignment_line = this.current_token.line;
@@ -1165,6 +1193,16 @@ pub const Parser = struct {
         return node;
     }
 
+    /// Whether the `let` starting the current statement begins a lexical
+    /// declaration (next token can start a binding) rather than being the
+    /// identifier `let` in an expression statement.
+    fn letStatementStartsDeclaration(this: *Parser) bool {
+        return switch (this.peek_token.type) {
+            .Identifier, .Let, .LBrace, .LBracket, .Async, .Yield, .Await, .Static, .From, .As, .Get, .Set, .Of, .Match, .Using => true,
+            else => false,
+        };
+    }
+
     fn parseLetDeclaration(this: *Parser) !*ast.Node {
         this.nextToken(); // consume 'let'
         return this.parseDeclarationList(.Let);
@@ -1194,11 +1232,16 @@ pub const Parser = struct {
             return this.parseDestructuredDecl(kind);
         }
         switch (this.current_token.type) {
-            .Identifier, .Async, .From, .As, .Get, .Set, .Of, .Static, .Yield, .Await => {},
+            .Identifier, .Async, .From, .As, .Get, .Set, .Of, .Static, .Yield, .Await, .Let, .Match, .Using => {},
             else => return error.ExpectedIdentifier,
         }
         const name = this.current_token.literal;
-        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+        if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments") or isStrictReservedName(name))) {
+            return error.InvalidBindingName;
+        }
+        // `let` as a binding name: lexical declarations may never use it;
+        // `var let` is allowed in sloppy code only.
+        if (std.mem.eql(u8, name, "let") and (kind != .Var or this.strict_mode)) {
             return error.InvalidBindingName;
         }
         this.nextToken(); // consume identifier
@@ -1242,8 +1285,14 @@ pub const Parser = struct {
         while (this.current_token.type != .RBrace and this.current_token.type != .EOF) {
             const stmt = try this.parseStatement();
             if (in_prologue) {
-                if (stmt.* == .StringLiteral) {
-                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) this.strict_mode = true;
+                if (stmt.* == .StringLiteral and !stmt.StringLiteral.from_template and !stmt.StringLiteral.parenthesized and !stmt.StringLiteral.has_escape) {
+                    if (std.mem.eql(u8, stmt.StringLiteral.value, "use strict")) {
+                        for (statements.items) |prev| {
+                            if (prev.* == .StringLiteral and prev.StringLiteral.has_legacy_octal) return error.InvalidOctalEscape;
+                        }
+                        if (stmt.StringLiteral.has_legacy_octal) return error.InvalidOctalEscape;
+                        this.strict_mode = true;
+                    }
                 } else {
                     in_prologue = false;
                 }
@@ -1414,8 +1463,13 @@ pub const Parser = struct {
                 node.* = .{ .NewExpression = .{ .callee = callee, .arguments = args, .line = pattern_token.line } };
                 base = node;
             },
-            .Identifier => {
+            .Identifier, .Let, .Match, .Using, .Get, .Set, .Static, .From, .As, .Of => {
+                // `let` is an identifier only in sloppy code; strict code
+                // reserves it, so a reference is an early SyntaxError.
+                if (this.current_token.type == .Let and this.strict_mode) return error.UnexpectedToken;
+                if (this.strict_mode and isStrictReservedName(this.current_token.literal)) return error.UnexpectedToken;
                 const ident_start = this.current_token.start;
+                const ident_line = this.current_token.line;
                 base = try this.parseIdentifier();
                 // Typed single-parameter arrow: `x: number => ...`.
                 if (this.current_token.type == .Colon) {
@@ -1444,9 +1498,11 @@ pub const Parser = struct {
                     this.peek_token = saved_peek;
                     this.last_token_line = saved_line;
                 }
-                // Detect single-param arrow: identifier followed immediately by `=>`.
-                if (this.current_token.type == .Arrow) {
+                // Detect single-param arrow: identifier followed immediately
+                // by `=>` on the same line (no LineTerminator allowed).
+                if (this.current_token.type == .Arrow and this.current_token.line == ident_line) {
                     const param_name = base.Identifier.name;
+                    if (this.strict_mode and isStrictReservedName(param_name)) return error.InvalidParameterName;
                     this.nextToken(); // consume '=>'
                     const body = if (this.current_token.type == .LBrace) try this.parseBlockStatement() else try this.parseExpression();
                     const node = try this.allocator.create(ast.Node);
@@ -1480,6 +1536,7 @@ pub const Parser = struct {
             },
             .Yield => {
                 if (this.generator_depth == 0) {
+                    if (this.strict_mode) return error.UnexpectedToken;
                     base = try this.makeIdentNode("yield");
                     this.nextToken(); // consume identifier-like 'yield'
                 } else {
@@ -1608,6 +1665,8 @@ pub const Parser = struct {
                         this.peek_token = saved_peek;
                         this.nextToken(); // consume '('
                         base = try this.parseCommaExpression();
+                        // A parenthesized string is not a directive.
+                        if (base.* == .StringLiteral) base.StringLiteral.parenthesized = true;
                         if (this.current_token.type != .RParen) {
                             return error.ExpectedRParen;
                         }
@@ -1620,6 +1679,7 @@ pub const Parser = struct {
                 // Handle pre-increment operator like ++i, ++obj.x, ++arr[0]
                 this.nextToken(); // consume '++'
                 const operand = try this.parsePrimary();
+                if (!isValidLhs(operand)) return error.InvalidAssignmentTarget;
                 if (this.isRestrictedStrictName(operand)) return error.InvalidAssignmentTarget;
                 const node = try this.allocator.create(ast.Node);
                 node.* = .{ .UpdateExpression = .{
@@ -1672,6 +1732,7 @@ pub const Parser = struct {
                 // Handle pre-decrement operator like --i, --obj.x, --arr[0]
                 this.nextToken(); // consume '--'
                 const operand = try this.parsePrimary();
+                if (!isValidLhs(operand)) return error.InvalidAssignmentTarget;
                 if (this.isRestrictedStrictName(operand)) return error.InvalidAssignmentTarget;
                 const node = try this.allocator.create(ast.Node);
                 node.* = .{ .UpdateExpression = .{
@@ -1849,6 +1910,21 @@ pub const Parser = struct {
         return base;
     }
 
+    /// FutureReservedWords that strict mode forbids as binding names
+    /// (in sloppy mode most of them are ordinary identifiers).
+    fn isStrictReservedName(name: []const u8) bool {
+        return std.mem.eql(u8, name, "implements") or
+            std.mem.eql(u8, name, "interface") or
+            std.mem.eql(u8, name, "let") or
+            std.mem.eql(u8, name, "package") or
+            std.mem.eql(u8, name, "private") or
+            std.mem.eql(u8, name, "protected") or
+            std.mem.eql(u8, name, "public") or
+            std.mem.eql(u8, name, "static") or
+            std.mem.eql(u8, name, "using") or
+            std.mem.eql(u8, name, "yield");
+    }
+
     /// `eval` and `arguments` may not be assigned to, updated, or used as
     /// binding names in strict mode.
     fn isRestrictedStrictName(this: *Parser, node: *ast.Node) bool {
@@ -1942,13 +2018,33 @@ pub const Parser = struct {
         };
     }
 
+    /// Whether the raw string source contains a legacy octal escape
+    /// (`\0` before a digit, or `\1`..`\7`): valid in sloppy strings,
+    /// an early SyntaxError in strict code (templates never allow them).
+    fn rawHasLegacyOctalEscape(raw: []const u8) bool {
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == '\\' and i + 1 < raw.len) {
+                const c = raw[i + 1];
+                if (c >= '1' and c <= '7') return true;
+                if (c == '0' and i + 2 < raw.len and raw[i + 2] >= '0' and raw[i + 2] <= '9') return true;
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
     fn parseStringLiteral(this: *Parser) !*ast.Node {
         const raw = this.current_token.literal;
+        const legacy_octal = rawHasLegacyOctalEscape(raw);
+        if (legacy_octal and this.strict_mode) return error.InvalidOctalEscape;
         const node = try this.allocator.create(ast.Node);
         node.* = if (std.mem.indexOfScalar(u8, raw, '\\')) |_|
-            .{ .StringLiteral = .{ .value = try this.processStringEscapes(raw) } }
+            .{ .StringLiteral = .{ .value = try this.processStringEscapes(raw), .has_legacy_octal = legacy_octal, .has_escape = true } }
         else
-            .{ .StringLiteral = .{ .value = raw } };
+            .{ .StringLiteral = .{ .value = raw, .has_legacy_octal = legacy_octal } };
         this.nextToken();
         return node;
     }
@@ -1960,9 +2056,9 @@ pub const Parser = struct {
         if (std.mem.indexOf(u8, raw, "${") == null) {
             const node = try this.allocator.create(ast.Node);
             node.* = if (std.mem.indexOfScalar(u8, raw, '\\')) |_|
-                .{ .StringLiteral = .{ .value = try this.templateCooked(raw) } }
+                .{ .StringLiteral = .{ .value = try this.templateCooked(raw), .from_template = true } }
             else
-                .{ .StringLiteral = .{ .value = raw } };
+                .{ .StringLiteral = .{ .value = raw, .from_template = true } };
             this.nextToken();
             return node;
         }
@@ -2096,9 +2192,9 @@ pub const Parser = struct {
     fn templateAppendString(this: *Parser, chain: ?*ast.Node, text: []const u8) !*ast.Node {
         const node = try this.allocator.create(ast.Node);
         node.* = if (std.mem.indexOfScalar(u8, text, '\\')) |_|
-            .{ .StringLiteral = .{ .value = try this.templateCooked(text) } }
+            .{ .StringLiteral = .{ .value = try this.templateCooked(text), .from_template = true } }
         else
-            .{ .StringLiteral = .{ .value = text } };
+            .{ .StringLiteral = .{ .value = text, .from_template = true } };
         if (chain) |left| return try this.templatePlus(left, node);
         return node;
     }
@@ -2201,7 +2297,34 @@ pub const Parser = struct {
                     '\\' => try buf.append(this.allocator, '\\'),
                     '\'' => try buf.append(this.allocator, '\''),
                     '"' => try buf.append(this.allocator, '"'),
-                    '0' => try buf.append(this.allocator, 0),
+                    '0'...'7' => {
+                        // Legacy octal escape: up to 3 digits when the
+                        // first is 0-3, up to 2 when it is 4-7. `\0`
+                        // before 8/9 is just NUL followed by the digit.
+                        const first = raw[i + 1] - '0';
+                        if (first == 0 and i + 2 < raw.len and raw[i + 2] >= '0' and raw[i + 2] <= '9' and !(raw[i + 2] >= '0' and raw[i + 2] <= '7')) {
+                            try buf.append(this.allocator, 0);
+                            i += 2;
+                            continue;
+                        }
+                        var value: u32 = first;
+                        var count: usize = 1;
+                        const max_total: usize = if (first <= 3) 3 else 2;
+                        while (count < max_total and i + 1 + count < raw.len and raw[i + 1 + count] >= '0' and raw[i + 1 + count] <= '7') {
+                            value = value * 8 + (raw[i + 1 + count] - '0');
+                            count += 1;
+                        }
+                        if (count > 1 or first != 0) {
+                            // `has_legacy_octal` only when more than the
+                            // single `\0` form; strict errors are raised
+                            // at parse time via rawHasLegacyOctalEscape.
+                            try buf.append(this.allocator, @as(u8, @intCast(value)));
+                        } else {
+                            try buf.append(this.allocator, 0);
+                        }
+                        i += 1 + count;
+                        continue;
+                    },
                     'x' => {
                         if (i + 3 < raw.len and isHexDigits(raw[i + 2 .. i + 4])) {
                             const val = std.fmt.parseInt(u8, raw[i + 2 .. i + 4], 16) catch unreachable;
@@ -2436,6 +2559,9 @@ pub const Parser = struct {
         this.nextToken(); // consume '{'
         var properties = try std.ArrayList(ast.Property).initCapacity(this.allocator, 8);
         defer properties.deinit(this.allocator);
+        // Two `__proto__: value` definitions are an early SyntaxError in
+        // both sloppy and strict code.
+        var seen_proto_data = false;
 
         while (this.current_token.type != .RBrace and this.current_token.type != .EOF) {
             // Async method shorthand: `async name() {}`. `async()` remains a
@@ -2614,6 +2740,7 @@ pub const Parser = struct {
 
             // ES2015 shorthand property: `{ x }` is `{ x: x }`.
             if (this.current_token.type == .Comma or this.current_token.type == .RBrace) {
+                if (this.strict_mode and isStrictReservedName(key)) return error.UnexpectedToken;
                 const ident = try this.allocator.create(ast.Node);
                 ident.* = .{ .Identifier = .{ .name = key } };
                 try properties.append(this.allocator, .{ .key = key, .value = ident });
@@ -2627,6 +2754,11 @@ pub const Parser = struct {
 
             if (this.current_token.type != .Colon) return error.ExpectedColon;
             this.nextToken(); // consume ':'
+
+            if (std.mem.eql(u8, key, "__proto__")) {
+                if (seen_proto_data) return error.DuplicateProtoProperty;
+                seen_proto_data = true;
+            }
 
             const value = try this.parseExpression();
 
@@ -2678,9 +2810,15 @@ pub const Parser = struct {
             const decl_kind = this.current_token.type;
             this.nextToken(); // consume const/var/let
 
-            if (this.current_token.type == .Identifier) {
+            if (this.current_token.type == .Identifier or this.current_token.type == .Let) {
                 const variable = this.current_token.literal;
                 this.nextToken(); // consume identifier
+
+                if (this.current_token.type == .Of or this.current_token.type == .In) {
+                    if (std.mem.eql(u8, variable, "let") and (decl_kind != .Var or this.strict_mode)) {
+                        return error.InvalidBindingName;
+                    }
+                }
 
                 if (this.current_token.type == .Of) {
                     this.nextToken(); // consume 'of'
@@ -3094,7 +3232,13 @@ pub const Parser = struct {
         const object = try this.parseCommaExpression();
         if (this.current_token.type != .RParen) return error.ExpectedRParen;
         this.nextToken(); // consume ')'
-        const body = try this.parseStatement();
+        // `with (o) let\n{}`: a lexical declaration cannot be the with
+        // body, and the line terminator after `let` makes it the
+        // identifier `let` as an expression statement (ASI).
+        const body = if (this.current_token.type == .Let and this.peek_token.type == .LBrace and this.peek_token.line != this.current_token.line)
+            try this.parseCommaExpression()
+        else
+            try this.parseStatement();
         const node = try this.allocator.create(ast.Node);
         node.* = .{ .WithStatement = .{ .object = object, .body = body } };
         return node;
@@ -3325,7 +3469,7 @@ pub const Parser = struct {
             this.nextToken(); // consume 'catch'
             if (this.current_token.type == .LParen) {
                 this.nextToken(); // consume '('
-                if (this.current_token.type == .Identifier) {
+                if (this.current_token.type == .Identifier or this.current_token.type == .Let or this.current_token.type == .Match or this.current_token.type == .Using) {
                     catch_param = this.current_token.literal;
                     this.nextToken(); // consume param name
                 } else if (this.current_token.type == .LBracket or this.current_token.type == .LBrace) {
@@ -3336,7 +3480,7 @@ pub const Parser = struct {
                 }
             }
             if (catch_param) |cp| {
-                if (this.strict_mode and (std.mem.eql(u8, cp, "eval") or std.mem.eql(u8, cp, "arguments"))) {
+                if (this.strict_mode and (std.mem.eql(u8, cp, "eval") or std.mem.eql(u8, cp, "arguments") or isStrictReservedName(cp))) {
                     return error.InvalidCatchParameter;
                 }
             }
@@ -3379,11 +3523,11 @@ pub const Parser = struct {
     /// names and duplicate parameter names.
     fn validateStrictParameters(this: *Parser, name: []const u8, params: [][]const u8, rest_param: ?[]const u8) !void {
         if (!(this.strict_mode or this.last_function_body_strict)) return;
-        if (name.len > 0 and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+        if (name.len > 0 and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments") or isStrictReservedName(name))) {
             return error.InvalidFunctionName;
         }
         for (params, 0..) |param, i| {
-            if (std.mem.eql(u8, param, "eval") or std.mem.eql(u8, param, "arguments")) {
+            if (std.mem.eql(u8, param, "eval") or std.mem.eql(u8, param, "arguments") or isStrictReservedName(param)) {
                 return error.InvalidParameterName;
             }
             for (params[i + 1 ..]) |other| {
@@ -3391,7 +3535,7 @@ pub const Parser = struct {
             }
         }
         if (rest_param) |rest| {
-            if (std.mem.eql(u8, rest, "eval") or std.mem.eql(u8, rest, "arguments")) {
+            if (std.mem.eql(u8, rest, "eval") or std.mem.eql(u8, rest, "arguments") or isStrictReservedName(rest)) {
                 return error.InvalidParameterName;
             }
             for (params) |param| {
@@ -3425,7 +3569,7 @@ pub const Parser = struct {
             // Rest parameter: ...restName
             if (this.current_token.type == .DotDotDot) {
                 this.nextToken(); // consume '...'
-                if (this.current_token.type == .Identifier or this.current_token.type == .Fn) {
+                if (this.current_token.type == .Identifier or this.current_token.type == .Fn or this.current_token.type == .Let or this.current_token.type == .Match or this.current_token.type == .Using) {
                     rest_param = this.current_token.literal;
                     this.nextToken(); // consume parameter name
                     if (this.current_token.type == .Question) this.nextToken();
@@ -3486,7 +3630,7 @@ pub const Parser = struct {
             // Plain identifier parameter
             else if (this.current_token.type == .Identifier or this.current_token.type == .Fn or
                 this.current_token.type == .Yield or this.current_token.type == .Await or
-                this.current_token.type == .Async)
+                this.current_token.type == .Async or this.current_token.type == .Let or this.current_token.type == .Match or this.current_token.type == .Using)
             {
                 // TypeScript parameter properties: `constructor(public x: T)`.
                 if ((std.mem.eql(u8, this.current_token.literal, "public") or
@@ -3813,10 +3957,12 @@ pub const Parser = struct {
         }
 
         // Single-parameter async arrow: async x => ...
-        if (this.current_token.type == .Identifier) {
+        if (this.current_token.type == .Identifier or this.current_token.type == .Let) {
+            if (this.current_token.type == .Let and this.strict_mode) return error.UnexpectedToken;
             const param_name = this.current_token.literal;
+            const param_line = this.current_token.line;
             this.nextToken();
-            if (this.current_token.type != .Arrow) return error.ExpectedArrow;
+            if (this.current_token.type != .Arrow or this.current_token.line != param_line) return error.ExpectedArrow;
             this.nextToken(); // consume '=>'
             const body = try this.parseFunctionBody();
             const node = try this.allocator.create(ast.Node);
@@ -3845,9 +3991,9 @@ pub const Parser = struct {
         }
 
         var name: []const u8 = "";
-        if (this.current_token.type == .Identifier or this.current_token.type == .Async or this.current_token.type == .Await) {
+        if (this.current_token.type == .Identifier or this.current_token.type == .Async or this.current_token.type == .Await or this.current_token.type == .Let or this.current_token.type == .Match or this.current_token.type == .Using) {
             name = this.current_token.literal;
-            if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments"))) {
+            if (this.strict_mode and (std.mem.eql(u8, name, "eval") or std.mem.eql(u8, name, "arguments") or isStrictReservedName(name))) {
                 return error.InvalidFunctionName;
             }
             this.nextToken(); // consume identifier
@@ -3951,10 +4097,12 @@ pub const Parser = struct {
         this.nextToken(); // consume '('
 
         const params = try this.parseFunctionParameters();
+        const params_end_line = this.current_token.line;
         this.nextToken(); // consume ')'
         const return_type: ?[]const u8 = if (this.current_token.type == .Colon) try this.parseTypeAnnotation() else null;
 
-        if (this.current_token.type != .Arrow) {
+        // No LineTerminator is allowed between the parameters and `=>`.
+        if (this.current_token.type != .Arrow or (return_type == null and this.current_token.line != params_end_line)) {
             return error.ExpectedArrow;
         }
         this.nextToken(); // consume '=>'
@@ -4154,17 +4302,21 @@ pub const Parser = struct {
     }
 
     fn parseYieldExpression(this: *Parser) !*ast.Node {
+        const yield_line = this.current_token.line;
         this.nextToken(); // consume 'yield'
 
+        // No LineTerminator is allowed after `yield` (or before its `*`):
+        // `yield\n42` is `yield; 42;`, like `return`.
+        const same_line = this.current_token.line == yield_line;
         var is_star = false;
-        if (this.current_token.type == .Multiply) {
+        if (same_line and this.current_token.type == .Multiply) {
             is_star = true;
             this.nextToken(); // consume '*'
         }
 
         var value: ?*ast.Node = null;
         // Check if there's an expression after yield
-        if (this.current_token.type != .Semicolon and
+        if (same_line and this.current_token.type != .Semicolon and
             this.current_token.type != .RBrace and
             this.current_token.type != .EOF and
             this.current_token.type != .RParen and
@@ -5352,11 +5504,13 @@ test "declarations may omit initializers and list declarators" {
 }
 
 test "let declaration requires a binding identifier" {
+    // In sloppy code `let =` starts an assignment to the identifier
+    // `let`, so the failure is the missing right-hand side instead.
     const allocator = std.testing.allocator;
     var lexer = Lexer.init("let =");
     var parser = try Parser.init(&lexer, allocator);
     defer parser.deinit();
-    try std.testing.expectError(error.ExpectedIdentifier, parser.parseStatement());
+    try std.testing.expectError(error.UnexpectedToken, parser.parseStatement());
 }
 
 test "async generator declarations are marked async" {
