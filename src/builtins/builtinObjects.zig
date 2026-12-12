@@ -13,6 +13,7 @@ const BOOLEAN_OBJECT = @import("./boolean/boolean.zig").BOOLEAN_OBJECT;
 const BIGINT_OBJECT = @import("./bigint/bigint.zig").BIGINT_OBJECT;
 const DATE_OBJECT = @import("./date/date.zig").DATE_OBJECT;
 const DISPOSABLE_STACK_OBJECT = @import("./disposable/disposable.zig").DISPOSABLE_STACK_OBJECT;
+const ASYNC_DISPOSABLE_STACK_OBJECT = @import("./disposable/disposable.zig").ASYNC_DISPOSABLE_STACK_OBJECT;
 const ERROR_OBJECT = @import("./error.zig").ERROR_OBJECT;
 const SYNTAX_ERROR_OBJECT = @import("./error.zig").SYNTAX_ERROR_OBJECT;
 const TYPE_ERROR_OBJECT = @import("./error.zig").TYPE_ERROR_OBJECT;
@@ -21,6 +22,7 @@ const REFERENCE_ERROR_OBJECT = @import("./error.zig").REFERENCE_ERROR_OBJECT;
 const EVAL_ERROR_OBJECT = @import("./error.zig").EVAL_ERROR_OBJECT;
 const URI_ERROR_OBJECT = @import("./error.zig").URI_ERROR_OBJECT;
 const AGGREGATE_ERROR_OBJECT = @import("./error.zig").AGGREGATE_ERROR_OBJECT;
+const SUPPRESSED_ERROR_OBJECT = @import("./error.zig").SUPPRESSED_ERROR_OBJECT;
 const FINALIZATION_REGISTRY_OBJECT = @import("./finalization-registry.zig").FINALIZATION_REGISTRY_OBJECT;
 const WEAKREF_OBJECT = @import("./weakref.zig").WEAKREF_OBJECT;
 const WEAKMAP_OBJECT = @import("./weak/weakmap.zig").WEAKMAP_OBJECT;
@@ -40,6 +42,7 @@ const NUMBER_OBJECT = @import("./number/number_object.zig").NUMBER_OBJECT;
 const REGEXP_OBJECT = @import("./regex/regexp.zig").REGEXP_OBJECT;
 const PROXY_OBJECT = @import("./proxy.zig").PROXY_OBJECT;
 const SYMBOL_OBJECT = @import("./symbol.zig").SYMBOL_OBJECT;
+const OBJECT_PROTO_ACCESSORS = @import("./object/prototype.zig").OBJECT_PROTO_ACCESSORS;
 const typed = @import("./typedarray.zig");
 const temporal = @import("./temporal.zig");
 const platform = @import("../platform.zig");
@@ -69,6 +72,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &BIGINT_OBJECT,
     &DATE_OBJECT,
     &DISPOSABLE_STACK_OBJECT,
+    &ASYNC_DISPOSABLE_STACK_OBJECT,
     &ERROR_OBJECT,
     &SYNTAX_ERROR_OBJECT,
     &TYPE_ERROR_OBJECT,
@@ -77,6 +81,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &EVAL_ERROR_OBJECT,
     &URI_ERROR_OBJECT,
     &AGGREGATE_ERROR_OBJECT,
+    &SUPPRESSED_ERROR_OBJECT,
     &FINALIZATION_REGISTRY_OBJECT,
     &WEAKREF_OBJECT,
     &WEAKMAP_OBJECT,
@@ -94,6 +99,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &intl.LISTFORMAT_OBJECT,
     &intl.DISPLAYNAMES_OBJECT,
     &intl.LOCALE_OBJECT,
+    &intl.DURATIONFORMAT_OBJECT,
     &stream.STREAM_OBJECT,
     &stream.READABLE_OBJECT,
     &stream.WRITABLE_OBJECT,
@@ -118,6 +124,7 @@ pub const BUILTIN_OBJECTS = [_]*const Types.BuiltinObjectImpl{
     &REGEXP_OBJECT,
     &PROXY_OBJECT,
     &SYMBOL_OBJECT,
+    &OBJECT_PROTO_ACCESSORS,
     &typed.ARRAYBUFFER_OBJECT,
     &typed.SHARED_ARRAYBUFFER_OBJECT,
     &typed.DATAVIEW_OBJECT,

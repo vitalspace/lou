@@ -186,6 +186,12 @@ fn valueToJson(
             try buf.append(allocator, ']');
         },
         .js_object => |obj| {
+            if (obj.slotGet("@@rawJSON")) |raw| {
+                if (raw == .string) {
+                    try buf.appendSlice(allocator, raw.string);
+                    return;
+                }
+            }
             const ordered = try obj.getForInKeys(env.allocator, &env.arrays);
             var keys = ordered.elements.items;
             if (allowed_keys) |allowed| {
@@ -315,6 +321,7 @@ fn resolveSpace(allocator: std.mem.Allocator, space_val: Types.Value) ?[]const u
 fn getFunctionNode(val: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (val) {
         .function => |f| @as(*Ast.Node, @ptrCast(@alignCast(f))),
+        .closure => |c| @as(*Ast.Node, @ptrCast(@alignCast(c.func_node))),
         .string => |s| env.getFunction(s),
         else => null,
     };

@@ -4,6 +4,66 @@ const Ast = @import("../../ast.zig");
 const species = @import("species.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 
+fn truthy(v: Types.Value) bool {
+    return switch (v) {
+        .void, .null => false,
+        .boolean => |b| b,
+        .integer => |i| i != 0,
+        .float => |f| f != 0 and !std.math.isNan(f),
+        .string => |s| s.len > 0,
+        else => true,
+    };
+}
+
+fn getConcatSpreadable(env: *Types.Environment, arg: Types.Value) ?Types.Value {
+    _ = env;
+    switch (arg) {
+        .js_object => |obj| {
+            var cur: ?*Types.ObjectValue = obj;
+            while (cur) |o| {
+                if (o.properties.get("@@isConcatSpreadable")) |v| return v;
+                cur = o.prototype;
+            }
+            return null;
+        },
+        .array => |arr| {
+            if (arr.extras) |extras| {
+                if (extras.properties.get("@@isConcatSpreadable")) |v| return v;
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
+/// `IsConcatSpreadable`: arrays spread unless @@isConcatSpreadable is
+/// defined and falsy; other objects spread only when it is truthy.
+fn isSpreadable(env: *Types.Environment, arg: Types.Value) bool {
+    const flag = getConcatSpreadable(env, arg);
+    if (arg == .array) {
+        if (flag) |f| return truthy(f);
+        return true;
+    }
+    if (flag) |f| return truthy(f);
+    return false;
+}
+
+fn spreadLength(env: *Types.Environment, arg: Types.Value) usize {
+    _ = env;
+    return switch (arg) {
+        .array => |arr| arr.elements.items.len,
+        .js_object => |obj| blk: {
+            const v = obj.properties.get("length") orelse break :blk 0;
+            break :blk switch (v) {
+                .integer => |i| if (i > 0) @intCast(i) else 0,
+                .float => |f| if (f > 0 and !std.math.isNan(f)) @intFromFloat(f) else 0,
+                else => 0,
+            };
+        },
+        else => 1,
+    };
+}
+
 pub fn Concat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) {
         return .{ .value = .{ .void = {} } };
@@ -17,7 +77,7 @@ pub fn Concat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
 
     var total_len: usize = source.elements.items.len;
     for (args[1..]) |arg| {
-        total_len += if (arg == .array) arg.array.elements.items.len else 1;
+        total_len += if (isSpreadable(env, arg)) spreadLength(env, arg) else 1;
     }
 
     var new_array = Ast.ArrayObject.init(source.allocator) catch {
@@ -33,8 +93,21 @@ pub fn Concat(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult 
     new_array.elements.appendSliceAssumeCapacity(source.elements.items);
 
     for (args[1..]) |arg| {
-        if (arg == .array) {
-            new_array.elements.appendSliceAssumeCapacity(arg.array.elements.items);
+        if (isSpreadable(env, arg)) {
+            switch (arg) {
+                .array => new_array.elements.appendSliceAssumeCapacity(arg.array.elements.items),
+                .js_object => {
+                    const len = spreadLength(env, arg);
+                    var i: usize = 0;
+                    while (i < len) : (i += 1) {
+                        var buf: [32]u8 = undefined;
+                        const key = std.fmt.bufPrint(&buf, "{d}", .{i}) catch "";
+                        const v: Types.Value = arg.js_object.properties.get(key) orelse .{ .void = {} };
+                        new_array.elements.append(env.allocator, v) catch {};
+                    }
+                },
+                else => new_array.elements.appendAssumeCapacity(arg),
+            }
         } else {
             new_array.elements.appendAssumeCapacity(arg);
         }

@@ -17,6 +17,7 @@ const Exp = @import("exp.zig").Exp;
 const Expm1 = @import("expm1.zig").Expm1;
 const Floor = @import("floor.zig").Floor;
 const Fround = @import("fround.zig").Fround;
+const F16round = @import("f16round.zig").F16round;
 const Hypot = @import("hypot.zig").Hypot;
 const Imul = @import("imul.zig").Imul;
 const Log = @import("log.zig").Log;
@@ -54,6 +55,7 @@ const MATH_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "expm1", .func = Expm1 },
     .{ .name = "floor", .func = Floor },
     .{ .name = "fround", .func = Fround },
+    .{ .name = "f16round", .func = F16round },
     .{ .name = "hypot", .func = Hypot },
     .{ .name = "imul", .func = Imul },
     .{ .name = "log", .func = Log },

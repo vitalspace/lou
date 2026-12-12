@@ -3,14 +3,22 @@ const Types = @import("../../types/types.zig");
 const ast = @import("../../ast.zig");
 const cleanup = @import("cleanup.zig");
 
-/// Validate args[0] is a DisposableStack js_object, returning the object or null.
+/// Validate args[0] is a DisposableStack/AsyncDisposableStack js_object.
 pub fn requireStack(args: []Types.Value) ?*Types.ObjectValue {
     if (args.len < 1) return null;
     if (args[0] != .js_object) return null;
     const obj = args[0].js_object;
     const tag = obj.slotGet("@@type");
-    if (tag == null or tag.? != .string or !std.mem.eql(u8, tag.?.string, "DisposableStack")) return null;
+    if (tag == null or tag.? != .string) return null;
+    if (!std.mem.eql(u8, tag.?.string, "DisposableStack") and !std.mem.eql(u8, tag.?.string, "AsyncDisposableStack")) return null;
     return obj;
+}
+
+fn stackTag(obj: *Types.ObjectValue) []const u8 {
+    if (obj.slotGet("@@type")) |tag| {
+        if (tag == .string) return tag.string;
+    }
+    return "DisposableStack";
 }
 
 /// Get or create the internal callbacks array.
@@ -93,8 +101,9 @@ pub fn Move(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         new_obj.deinit();
         return .{ .value = .{ .void = {} } };
     };
-    new_obj.prototype = env.getBuiltinPrototype("DisposableStack");
-    new_obj.slotSet("@@type", .{ .string = "DisposableStack" }) catch {};
+    const tag = stackTag(stack);
+    new_obj.prototype = env.getBuiltinPrototype(tag);
+    new_obj.slotSet("@@type", .{ .string = tag }) catch {};
 
     // Move callbacks array from old to new.
     var moved_callbacks = false;
@@ -123,4 +132,93 @@ pub fn GetDisposed(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
     _ = env;
     const stack = requireStack(args) orelse return .{ .value = .{ .boolean = false } };
     return .{ .value = .{ .boolean = isDisposed(stack) } };
+}
+
+const evaluator = @import("../../evaluator.zig");
+const promiseMod = @import("../promise/promise.zig");
+
+fn lookupDisposeMethod(value: Types.Value, key: []const u8) ?Types.Value {
+    if (value != .js_object) return null;
+    var cur: ?*Types.ObjectValue = value.js_object;
+    while (cur) |o| {
+        if (o.properties.get(key)) |v| return v;
+        cur = o.prototype;
+    }
+    return null;
+}
+
+/// Call `f(arg)` with receiver `this`, capturing (not propagating) any
+/// throw into `errors` so disposal continues with the remaining entries.
+fn tryCallCapturing(env: *Types.Environment, f: Types.Value, arg: Types.Value, this: Types.Value, errors: *std.ArrayList(Types.Value)) void {
+    env.throw_hit = false;
+    var call_args = [_]Types.Value{arg};
+    _ = evaluator.callFunctionValue(f, call_args[0..], env, this) catch {};
+    if (env.throw_hit) {
+        errors.append(env.allocator, env.throw_value) catch {};
+        env.throw_hit = false;
+        env.throw_value = .{ .void = {} };
+    }
+}
+
+/// AsyncDisposableStack.prototype.disposeAsync() — runs every registered
+/// cleanup in LIFO order (awaiting @@asyncDispose where present) and
+/// returns a promise fulfilled with undefined, or rejected with the
+/// first error (wrapped in SuppressedError when several fail). Cleanup
+/// callbacks run synchronously here; promises they return are not
+/// awaited one-by-one (same execution model as DisposableStack).
+pub fn DisposeAsync(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const stack = requireStack(args) orelse return .{ .value = .{ .void = {} } };
+    if (!std.mem.eql(u8, stackTag(stack), "AsyncDisposableStack")) {
+        const throwError = @import("../error.zig").throwError;
+        _ = throwError(env, "TypeError", .{ .string = "AsyncDisposableStack.prototype.disposeAsync called on incompatible receiver" });
+        return .{ .value = .{ .void = {} } };
+    }
+    var errors = std.ArrayList(Types.Value).empty;
+    defer errors.deinit(env.allocator);
+    if (!isDisposed(stack)) {
+        stack.properties.put("_disposed", .{ .boolean = true }) catch {};
+        if (stack.properties.get("_callbacks")) |cbs_val| {
+            if (cbs_val == .array) {
+                const cbs = cbs_val.array;
+                var i: usize = cbs.elements.items.len;
+                while (i > 0) {
+                    i -= 1;
+                    const elem = cbs.elements.items[i];
+                    if (elem != .js_object) continue;
+                    const record = elem.js_object;
+                    const kind_val = record.properties.get("kind") orelse continue;
+                    if (kind_val != .string) continue;
+                    const kind = kind_val.string;
+                    if (std.mem.eql(u8, kind, "use")) {
+                        const val = record.properties.get("value") orelse continue;
+                        var method = lookupDisposeMethod(val, "@@asyncDispose");
+                        if (method == null) method = lookupDisposeMethod(val, "@@dispose");
+                        if (method == null) method = lookupDisposeMethod(val, "disposeAsync");
+                        if (method == null) method = lookupDisposeMethod(val, "dispose");
+                        if (method) |m| tryCallCapturing(env, m, .{ .void = {} }, val, &errors);
+                    } else if (std.mem.eql(u8, kind, "adopt")) {
+                        const cb = record.properties.get("callback") orelse continue;
+                        const val: Types.Value = record.properties.get("value") orelse .{ .void = {} };
+                        tryCallCapturing(env, cb, val, .{ .void = {} }, &errors);
+                    } else if (std.mem.eql(u8, kind, "defer")) {
+                        const cb = record.properties.get("callback") orelse continue;
+                        tryCallCapturing(env, cb, .{ .void = {} }, .{ .void = {} }, &errors);
+                    }
+                }
+            }
+        }
+    }
+    if (errors.items.len == 0) {
+        return .{ .value = promiseMod.createResolved(env, .{ .void = {} }) };
+    }
+    var acc = errors.items[0];
+    if (errors.items.len > 1) {
+        const errorMod = @import("../error.zig");
+        for (errors.items[1..]) |other| {
+            var serr_args = [_]Types.Value{ other, acc, .{ .string = "" } };
+            const wrapped = errorMod.SuppressedErrorConstructor(serr_args[0..], env);
+            if (wrapped == .value) acc = wrapped.value;
+        }
+    }
+    return .{ .value = promiseMod.createRejected(env, acc) };
 }

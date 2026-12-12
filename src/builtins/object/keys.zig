@@ -30,9 +30,31 @@ pub fn Keys(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
         if (obj.array.extras) |extras| {
             var it = extras.properties.iterator();
             while (it.next()) |entry| {
-                const owned = env.allocator.dupe(u8, entry.key_ptr.*) catch return .{ .value = .{ .void = {} } };
+                const key = entry.key_ptr.*;
+                if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+                if (!extras.descriptorOf(key).enumerable) continue;
+                const owned = env.allocator.dupe(u8, key) catch return .{ .value = .{ .void = {} } };
                 env.owned_strings.append(env.allocator, owned) catch {};
                 arr.elements.append(env.allocator, .{ .string = owned }) catch return .{ .value = .{ .void = {} } };
+            }
+        }
+        return .{ .value = .{ .array = arr } };
+    }
+    if (obj == .regexp) {
+        const arr = Ast.ArrayObject.init(env.allocator) catch return .{ .value = .{ .void = {} } };
+        env.arrays.append(env.allocator, arr) catch {
+            arr.deinit();
+            return .{ .value = .{ .void = {} } };
+        };
+        // Own enumerable extras only (`lastIndex` is non-enumerable).
+        if (obj.regexp.extras) |extras| {
+            const ordered = extras.getOwnKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .array = arr } };
+            for (ordered.elements.items) |kv| {
+                if (kv != .string) continue;
+                if (!extras.descriptorOf(kv.string).enumerable) continue;
+                const owned = env.allocator.dupe(u8, kv.string) catch continue;
+                env.owned_strings.append(env.allocator, owned) catch {};
+                arr.elements.append(env.allocator, .{ .string = owned }) catch {};
             }
         }
         return .{ .value = .{ .array = arr } };

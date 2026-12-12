@@ -29,9 +29,9 @@ fn valueToString(val: Types.Value, allocator: std.mem.Allocator) ?[]const u8 {
 
 pub fn Match(args: []const Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2) return .{ .value = .{ .null = {} } };
-    if (args[1] == .regexp) {
-        var re_args = [_]Types.Value{ args[1], args[0] };
-        return regexpMod.RegExpMatch(re_args[0..], env);
+    if (regexpMod.isObjectValue(args[1])) {
+        var call_args = [_]Types.Value{args[0]};
+        if (regexpMod.callSymbolMethodIfPresent(env, args[1], "@@match", call_args[0..])) |r| return r;
     }
     const s = switch (args[0]) {
         .string => |ss| ss,

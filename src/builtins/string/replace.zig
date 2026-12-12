@@ -10,11 +10,11 @@ pub fn Replace(args: []const Types.Value, env: *Types.Environment) Types.Builtin
         else => return .{ .value = .{ .string = "" } },
     };
 
-    // Regex patterns are delegated to the RegExp engine (`@@replace`).
-    if (args.len >= 2 and args[1] == .regexp) {
-        const repl: Types.Value = if (args.len >= 3) args[2] else .{ .string = "undefined" };
-        var re_args = [_]Types.Value{ args[1], args[0], repl };
-        return regexpMod.RegExpReplace(re_args[0..], env);
+    // Object patterns dispatch through their `@@replace` method.
+    if (args.len >= 2 and regexpMod.isObjectValue(args[1])) {
+        const repl: Types.Value = if (args.len >= 3) args[2] else .{ .void = {} };
+        var call_args = [_]Types.Value{ args[0], repl };
+        if (regexpMod.callSymbolMethodIfPresent(env, args[1], "@@replace", call_args[0..])) |r| return r;
     }
 
     if (args.len < 2) {

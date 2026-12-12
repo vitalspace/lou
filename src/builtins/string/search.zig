@@ -9,9 +9,9 @@ pub fn Search(args: []const Types.Value, env: *Types.Environment) Types.BuiltinR
         else => return .{ .value = .{ .integer = -1 } },
     };
     if (args.len < 2) return .{ .value = .{ .integer = -1 } };
-    if (args[1] == .regexp) {
-        var re_args = [_]Types.Value{ args[1], args[0] };
-        return regexpMod.RegExpSearch(re_args[0..], env);
+    if (regexpMod.isObjectValue(args[1])) {
+        var call_args = [_]Types.Value{args[0]};
+        if (regexpMod.callSymbolMethodIfPresent(env, args[1], "@@search", call_args[0..])) |r| return r;
     }
 
     const searchStr = switch (args[1]) {

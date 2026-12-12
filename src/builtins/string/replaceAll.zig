@@ -1,5 +1,6 @@
 const std = @import("std");
 const Types = @import("../../types/types.zig");
+const regexpMod = @import("../regex/regexp.zig");
 
 pub fn ReplaceAll(args: []const Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 1) return .{ .value = .{ .string = "" } };
@@ -14,6 +15,21 @@ pub fn ReplaceAll(args: []const Types.Value, env: *Types.Environment) Types.Buil
         };
         env.owned_strings.append(env.allocator, result) catch {};
         return .{ .value = .{ .string = result } };
+    }
+
+    // Object patterns: a genuine non-global RegExp throws before the
+    // @@replace lookup; otherwise dispatch through @@replace.
+    if (regexpMod.isObjectValue(args[1])) {
+        if (args[1] == .regexp) {
+            const flags = regexpMod.flagsStringOf(env, args[1]) orelse return .{ .value = .{ .string = "" } };
+            if (std.mem.indexOfScalar(u8, flags, 'g') == null) {
+                _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "String.prototype.replaceAll called with a non-global RegExp argument" });
+                return .{ .value = .{ .string = "" } };
+            }
+        }
+        const repl: Types.Value = if (args.len >= 3) args[2] else .{ .void = {} };
+        var call_args = [_]Types.Value{ args[0], repl };
+        if (regexpMod.callSymbolMethodIfPresent(env, args[1], "@@replace", call_args[0..])) |r| return r;
     }
 
     const pattern = switch (args[1]) {

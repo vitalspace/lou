@@ -3,6 +3,35 @@ const std = @import("std");
 pub const BuiltinObject = opaque {};
 pub const AstNode = opaque {};
 
+/// Decode one UTF-8 code point at `pos` by kind bits (CESU-8 encoded
+/// surrogate halves decode to their own code unit). Invalid bytes
+/// decode as themselves with length 1.
+pub fn decodeUtf8At(s: []const u8, pos: usize) struct { cp: u32, len: usize } {
+    const b = s[pos];
+    if (b < 0x80) return .{ .cp = b, .len = 1 };
+    const len: usize = if (b >= 0xF0) 4 else if (b >= 0xE0) 3 else if (b >= 0xC0) 2 else return .{ .cp = b, .len = 1 };
+    if (pos + len > s.len) return .{ .cp = b, .len = 1 };
+    var cp: u32 = b & (if (len == 4) @as(u32, 0x07) else if (len == 3) @as(u32, 0x0F) else @as(u32, 0x1F));
+    for (s[pos + 1 .. pos + len]) |cont| {
+        if (cont & 0xC0 != 0x80) return .{ .cp = b, .len = 1 };
+        cp = (cp << 6) | (cont & 0x3F);
+    }
+    return .{ .cp = cp, .len = len };
+}
+
+/// JS string length: number of UTF-16 code units (astral code
+/// points count 2, everything else 1) for a UTF-8 encoded string.
+pub fn utf16Length(s: []const u8) usize {
+    var units: usize = 0;
+    var pos: usize = 0;
+    while (pos < s.len) {
+        const d = decodeUtf8At(s, pos);
+        units += if (d.cp > 0xFFFF) @as(usize, 2) else 1;
+        pos += d.len;
+    }
+    return units;
+}
+
 pub const ArrayObject = struct {
     allocator: std.mem.Allocator,
     elements: std.ArrayListAligned(Value, null),
@@ -43,6 +72,46 @@ pub const ArrayObject = struct {
             }
         }
         this.elements.items[index] = value;
+    }
+
+    /// Enumerable own keys for for-in enumeration: present element indices
+    /// ascending, then enumerable string keys from `extras` in insertion
+    /// order (@@ internals skipped; canonical indices already covered by
+    /// elements are not repeated). Registers the result in `arrays`;
+    /// duped key strings are registered in `owned_strings` for teardown.
+    pub fn collectForInKeys(this: *ArrayObject, env_allocator: std.mem.Allocator, arrays: *std.ArrayList(*ArrayObject), owned_strings: *std.ArrayList([]const u8)) !*ArrayObject {
+        const keys_arr = try ArrayObject.init(env_allocator);
+        errdefer keys_arr.deinit();
+
+        for (this.elements.items, 0..) |element, i| {
+            if (element == .hole) continue;
+            var buf: [32]u8 = undefined;
+            const key = std.fmt.bufPrint(&buf, "{d}", .{i}) catch continue;
+            const owned = try env_allocator.dupe(u8, key);
+            try owned_strings.append(env_allocator, owned);
+            try keys_arr.elements.append(env_allocator, .{ .string = owned });
+        }
+        if (this.extras) |extras| {
+            var it = extras.properties.iterator();
+            while (it.next()) |entry| {
+                const key = entry.key_ptr.*;
+                if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+                if (!extras.descriptorOf(key).enumerable) continue;
+                if (std.fmt.parseInt(usize, key, 10)) |num| {
+                    var buf: [32]u8 = undefined;
+                    const canonical = std.fmt.bufPrint(&buf, "{d}", .{num}) catch "_";
+                    if (num < 4294967295 and std.mem.eql(u8, key, canonical)) {
+                        // Covered by the element slot when present.
+                        if (num < this.elements.items.len and this.elements.items[num] != .hole) continue;
+                    }
+                } else |_| {}
+                const owned = try env_allocator.dupe(u8, key);
+                try owned_strings.append(env_allocator, owned);
+                try keys_arr.elements.append(env_allocator, .{ .string = owned });
+            }
+        }
+        try arrays.append(env_allocator, keys_arr);
+        return keys_arr;
     }
 };
 
@@ -467,6 +536,7 @@ pub const WellKnownSymbol = enum(u64) {
     asyncIterator = 11,
     unscopables = 12,
     matchAll = 13,
+    isConcatSpreadable = 14,
 };
 
 pub fn symbolPropertyName(allocator: std.mem.Allocator, description: []const u8) ![]const u8 {
@@ -533,7 +603,29 @@ pub const RegExpValue = struct {
     unicode_sets: bool,
     sticky: bool,
     has_indices: bool,
-    last_index: u32,
+    /// Raw `lastIndex` property value as assigned by user code (the
+    /// property is a plain writable data property; only exec/test
+    /// convert it via ToLength).
+    last_index: f64,
+    /// Whether `lastIndex` is still writable (it becomes non-writable
+    /// only via a legal Object.defineProperty). Internal exec writes
+    /// bypass this flag via setLastIndexValue.
+    last_index_writable: bool = true,
+    /// The raw user-visible `lastIndex` value (whatever was assigned,
+    /// object/string/etc.); exec converts it with ToLength on each use
+    /// and internal writes replace it with the new numeric index.
+    last_index_raw: Value = .{ .integer = 0 },
+    /// Own properties beyond the internal slots (user assignments that
+    /// OrdinarySet allows, and anything Object.defineProperty creates).
+    /// `lastIndex` never lives here: it is a non-configurable own data
+    /// property backed by the slot above. Owned by this value (freed in
+    /// deinit), mirroring ArrayObject.extras.
+    extras: ?*ObjectValue = null,
+    /// Custom [[Prototype]] installed by subclassing (super() with a
+    /// derived new.target) or Object.setPrototypeOf. When
+    /// `prototype_set` is false the value inherits RegExp.prototype.
+    prototype: ?*ObjectValue = null,
+    prototype_set: bool = false,
     /// Root-environment compile cache. Null for standalone values and for
     /// values created before the cache exists; those compile privately.
     cache: ?*anyopaque = null,
@@ -581,6 +673,7 @@ pub const RegExpValue = struct {
     }
 
     pub fn deinit(this: *RegExpValue) void {
+        if (this.extras) |e| e.deinit();
         this.allocator.free(this.pattern);
         this.allocator.free(this.source);
         this.allocator.free(this.flags);
@@ -592,12 +685,30 @@ pub const RegExpValue = struct {
         this.allocator.destroy(this);
     }
 
+    /// Effective search start for exec/test: trunc(lastIndex) clamped
+    /// to [0, max u32] (ToLength; NaN and negatives become 0).
     pub fn lastIndex(this: *const RegExpValue) u32 {
+        const v = this.last_index;
+        if (std.math.isNan(v) or v <= 0) return 0;
+        if (v >= @as(f64, std.math.maxInt(u32))) return std.math.maxInt(u32);
+        return @intFromFloat(v);
+    }
+
+    pub fn lastIndexValue(this: *const RegExpValue) f64 {
         return this.last_index;
     }
 
     pub fn setLastIndex(this: *RegExpValue, idx: u32) void {
-        this.last_index = idx;
+        this.last_index = @floatFromInt(idx);
+        this.last_index_raw = .{ .integer = @intCast(idx) };
+    }
+
+    pub fn setLastIndexValue(this: *RegExpValue, value: f64) void {
+        this.last_index = value;
+        this.last_index_raw = if (!std.math.isNan(value) and @trunc(value) == value and value >= -9.0e15 and value <= 9.0e15)
+            .{ .integer = @as(i64, @intFromFloat(value)) }
+        else
+            .{ .float = value };
     }
 };
 
@@ -725,6 +836,10 @@ pub const GeneratorObject = struct {
     is_async: bool = false,
     /// Value supplied to the pending `.next(value)` call, if any.
     sent: ?Value = null,
+    /// Name of the binding assigned from a just-suspended simple
+    /// `x = yield ...` statement; the next sent value replaces the
+    /// placeholder the yield expression returned while suspending.
+    suspended_assign: ?[]const u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, func_node: *AstNode, params: []const []const u8) !*GeneratorObject {
         const obj = try allocator.create(GeneratorObject);

@@ -7,6 +7,7 @@ const MapConstructor = @import("./map/map.zig").MapConstructor;
 const BooleanConstructor = @import("./boolean/boolean.zig").BooleanConstructor;
 const DateConstructor = @import("./date/constructor.zig").DateConstructor;
 const DisposableStackConstructor = @import("./disposable/constructor.zig").DisposableStackConstructor;
+const AsyncDisposableStackConstructor = @import("./disposable/constructor.zig").AsyncDisposableStackConstructor;
 const iteratorConstructor = @import("./iterator.zig").iteratorConstructor;
 const encodeUri = @import("./uri.zig").encodeUri;
 const decodeUri = @import("./uri.zig").decodeUri;
@@ -20,6 +21,7 @@ const SyntaxErrorConstructor = @import("./error.zig").SyntaxErrorConstructor;
 const EvalErrorConstructor = @import("./error.zig").EvalErrorConstructor;
 const URIErrorConstructor = @import("./error.zig").URIErrorConstructor;
 const AggregateErrorConstructor = @import("./error.zig").AggregateErrorConstructor;
+const SuppressedErrorConstructor = @import("./error.zig").SuppressedErrorConstructor;
 const DestructureToArray = @import("./destructure.zig").DestructureToArray;
 const DestructureOpen = @import("./destructure_runtime.zig").DestructureOpen;
 const DestructureNext = @import("./destructure_runtime.zig").DestructureNext;
@@ -111,6 +113,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "Boolean", .func = BooleanConstructor },
     .{ .name = "Date", .func = DateConstructor },
     .{ .name = "DisposableStack", .func = DisposableStackConstructor },
+    .{ .name = "AsyncDisposableStack", .func = AsyncDisposableStackConstructor },
     .{ .name = "encodeURI", .func = encodeUri },
     .{ .name = "decodeURI", .func = decodeUri },
     .{ .name = "encodeURIComponent", .func = encodeUriComponent },
@@ -123,6 +126,7 @@ const BUILTIN_FUNCTIONS = [_]struct { name: []const u8, func: Types.BuiltinFn }{
     .{ .name = "EvalError", .func = EvalErrorConstructor },
     .{ .name = "URIError", .func = URIErrorConstructor },
     .{ .name = "AggregateError", .func = AggregateErrorConstructor },
+    .{ .name = "SuppressedError", .func = SuppressedErrorConstructor },
     .{ .name = "FinalizationRegistry", .func = FinalizationRegistryConstructor },
     .{ .name = "WeakRef", .func = WeakRefConstructor },
     .{ .name = "WeakMap", .func = WeakMapConstructor },

@@ -58,7 +58,12 @@ pub fn FunctionConstructor(args: []Types.Value, env: *Types.Environment) Types.B
     };
 
     for (program) |stmt| {
-        if (stmt.* == .FunctionDeclaration) return .{ .value = .{ .function = @ptrCast(stmt) } };
+        if (stmt.* == .FunctionDeclaration) {
+            // Created functions capture the global environment, not the
+            // caller's scope or strictness.
+            const closure = ast.ClosureValue.init(env.allocator, @ptrCast(@as(*anyopaque, stmt)), @ptrCast(root)) catch return .{ .value = .{ .void = {} } };
+            return .{ .value = .{ .closure = closure } };
+        }
     }
     _ = throwError(env, "SyntaxError", .{ .string = "Invalid function body" });
     return .{ .value = .{ .void = {} } };

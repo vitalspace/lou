@@ -669,7 +669,78 @@ pub fn SharedArrayBufferConstructor(args: []Types.Value, env: *Environment) Type
         return fail;
     });
     const obj = allocateBuffer(env, len, true) catch return fail;
+    if (args.len > 1 and args[1] == .js_object) {
+        if (args[1].js_object.properties.get("maxByteLength")) |max_raw| {
+            const max = toIndex(max_raw) orelse {
+                _ = throwError(env, "RangeError", .{ .string = "Invalid maxByteLength" });
+                return fail;
+            };
+            if (max < len) {
+                _ = throwError(env, "RangeError", .{ .string = "maxByteLength must be greater than or equal to byteLength" });
+                return fail;
+            }
+            obj.slotSet(BUFFER_MAX_KEY, .{ .integer = @intCast(max) }) catch {};
+        }
+    }
     return .{ .value = .{ .js_object = obj } };
+}
+
+/// `SharedArrayBuffer.prototype.grow(newLength)` — extends a growable
+/// (maxByteLength-bearing) buffer; fixed buffers and other receivers
+/// reject with the incompatible-receiver TypeError, like Node.
+fn sharedBufferGrow(args: []Types.Value, env: *Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    const incompatible = struct {
+        fn f(env2: *Environment) void {
+            _ = throwError(env2, "TypeError", .{ .string = "Method SharedArrayBuffer.prototype.grow called on incompatible receiver" });
+        }
+    }.f;
+    if (args.len < 1 or args[0] != .js_object) {
+        incompatible(env);
+        return fail;
+    }
+    const tag = tagOf(args[0]) orelse {
+        incompatible(env);
+        return fail;
+    };
+    if (!std.mem.eql(u8, tag, "SharedArrayBuffer")) {
+        incompatible(env);
+        return fail;
+    }
+    const max_slot = args[0].js_object.slotGet(BUFFER_MAX_KEY) orelse {
+        incompatible(env);
+        return fail;
+    };
+    const max_len: usize = switch (max_slot) {
+        .integer => |i| if (i >= 0) @intCast(i) else 0,
+        else => {
+            incompatible(env);
+            return fail;
+        },
+    };
+    const new_len = if (args.len > 1) (toIndex(args[1]) orelse {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid SharedArrayBuffer length" });
+        return fail;
+    }) else {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid SharedArrayBuffer length" });
+        return fail;
+    };
+    const old = getBytesFromBuffer(args[0]) orelse return fail;
+    if (new_len < old.len) {
+        _ = throwError(env, "RangeError", .{ .string = "Cannot grow a SharedArrayBuffer to a smaller length" });
+        return fail;
+    }
+    if (new_len > max_len) {
+        _ = throwError(env, "RangeError", .{ .string = "Invalid SharedArrayBuffer length" });
+        return fail;
+    }
+    if (new_len == old.len) return .{ .value = .{ .void = {} } };
+    const bytes = env.allocator.alloc(u8, new_len) catch return fail;
+    @memset(bytes, 0);
+    if (old.len > 0) @memcpy(bytes[0..old.len], old);
+    env.owned_strings.append(env.allocator, bytes) catch {};
+    args[0].js_object.slotSet(BUFFER_BYTES_KEY, .{ .string = bytes }) catch {};
+    return .{ .value = .{ .void = {} } };
 }
 
 pub fn DataViewConstructor(args: []Types.Value, env: *Environment) Types.BuiltinResult {
@@ -1939,6 +2010,7 @@ pub const BUFFER_METHODS_OBJECT = Types.BuiltinObjectImpl{
         .{ .name = "transfer", .func = bufferTransfer },
         .{ .name = "transferToFixedLength", .func = bufferTransferToFixed },
         .{ .name = "resize", .func = bufferResize },
+        .{ .name = "grow", .func = sharedBufferGrow },
     },
 };
 

@@ -50,7 +50,7 @@ pub fn makeStringWrapper(env: *Types.Environment, v: Types.Value) !?Types.Value 
     errdefer obj.deinit();
     try obj.slotSet("@@type", .{ .string = "String" });
     try obj.slotSet("@@primitive", v);
-    try obj.properties.put("length", .{ .integer = @intCast(v.string.len) });
+    try obj.properties.put("length", .{ .integer = @as(i64, @intCast(Types.utf16Length(v.string))) });
     try env.objects.append(env.allocator, obj);
     return Types.Value{ .js_object = obj };
 }
@@ -82,9 +82,10 @@ fn valueToString(env: *Types.Environment, v: Types.Value) Types.Value {
         .float => |f| {
             if (std.math.isNan(f)) return .{ .string = "NaN" };
             if (std.math.isInf(f)) return .{ .string = if (f > 0) "Infinity" else "-Infinity" };
-            var buf: [64]u8 = undefined;
-            const w = std.fmt.bufPrint(&buf, "{d}", .{f}) catch return .{ .void = {} };
-            const s = env.allocator.dupe(u8, buf[0..w.len]) catch return .{ .void = {} };
+            var buf = std.ArrayList(u8).empty;
+            defer buf.deinit(env.allocator);
+            coercion.appendNumber(env.allocator, &buf, f) catch return .{ .void = {} };
+            const s = buf.toOwnedSlice(env.allocator) catch return .{ .void = {} };
             env.owned_strings.append(env.allocator, s) catch {};
             return .{ .string = s };
         },
@@ -202,6 +203,21 @@ pub const STRING_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "trim", .func = Trim },
     .{ .name = "trimEnd", .func = TrimEnd },
     .{ .name = "trimStart", .func = TrimStart },
+    .{ .name = "trimLeft", .func = TrimStart },
+    .{ .name = "trimRight", .func = TrimEnd },
+    .{ .name = "anchor", .func = Anchor },
+    .{ .name = "big", .func = Big },
+    .{ .name = "blink", .func = Blink },
+    .{ .name = "bold", .func = Bold },
+    .{ .name = "fixed", .func = Fixed },
+    .{ .name = "italics", .func = Italics },
+    .{ .name = "small", .func = Small },
+    .{ .name = "strike", .func = Strike },
+    .{ .name = "sub", .func = Sub },
+    .{ .name = "sup", .func = Sup },
+    .{ .name = "fontcolor", .func = Fontcolor },
+    .{ .name = "fontsize", .func = Fontsize },
+    .{ .name = "link", .func = Link },
     .{ .name = "valueOf", .func = ValueOf },
     .{ .name = "substr", .func = Substr },
     .{ .name = "substring", .func = Substring },
@@ -319,6 +335,101 @@ pub fn FromCharCode(args: []Types.Value, env: *Types.Environment) Types.BuiltinR
     const result = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .void = {} } };
     env.owned_strings.append(env.allocator, result) catch {};
     return .{ .value = .{ .string = result } };
+}
+
+/// Receiver string for the Annex B HTML wrapper methods: ToString(this)
+/// with RequireObjectCoercible. Returns null (after throwing) on
+/// null/undefined/symbol receivers.
+fn htmlReceiver(env: *Types.Environment, args: []Types.Value, method: []const u8) ?[]const u8 {
+    if (args.len < 1 or args[0] == .null or args[0] == .void) {
+        const msg = std.fmt.allocPrint(env.allocator, "String.prototype.{s} called on null or undefined", .{method}) catch {
+            _ = throwError(env, "TypeError", .{ .string = "called on null or undefined" });
+            return null;
+        };
+        env.owned_strings.append(env.allocator, msg) catch {};
+        _ = throwError(env, "TypeError", .{ .string = msg });
+        return null;
+    }
+    if (args[0] == .symbol) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+        return null;
+    }
+    const v = valueToString(env, args[0]);
+    return if (v == .string) v.string else null;
+}
+
+fn htmlWrap(env: *Types.Environment, args: []Types.Value, method: []const u8, open: []const u8, close: []const u8) Types.BuiltinResult {
+    const s = htmlReceiver(env, args, method) orelse return .{ .value = .{ .void = {} } };
+    const buf = std.fmt.allocPrint(env.allocator, "{s}{s}{s}", .{ open, s, close }) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, buf) catch {};
+    return .{ .value = .{ .string = buf } };
+}
+
+fn htmlWrapAttr(env: *Types.Environment, args: []Types.Value, method: []const u8, tag: []const u8, attr: []const u8) Types.BuiltinResult {
+    const s = htmlReceiver(env, args, method) orelse return .{ .value = .{ .void = {} } };
+    const raw_attr: []const u8 = blk: {
+        if (args.len < 2) break :blk "undefined";
+        if (args[1] == .symbol) {
+            _ = throwError(env, "TypeError", .{ .string = "Cannot convert a Symbol value to a string" });
+            return .{ .value = .{ .void = {} } };
+        }
+        const v = valueToString(env, args[1]);
+        break :blk if (v == .string) v.string else "undefined";
+    };
+    var escaped = std.ArrayList(u8).empty;
+    defer escaped.deinit(env.allocator);
+    var i: usize = 0;
+    while (i < raw_attr.len) {
+        if (raw_attr[i] == '"') {
+            escaped.appendSlice(env.allocator, "&quot;") catch {};
+        } else {
+            escaped.append(env.allocator, raw_attr[i]) catch {};
+        }
+        i += 1;
+    }
+    const buf = std.fmt.allocPrint(env.allocator, "<{s} {s}=\"{s}\">{s}</{s}>", .{ tag, attr, escaped.items, s, tag }) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, buf) catch {};
+    return .{ .value = .{ .string = buf } };
+}
+
+pub fn Anchor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrapAttr(env, args, "anchor", "a", "name");
+}
+pub fn Big(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "big", "<big>", "</big>");
+}
+pub fn Blink(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "blink", "<blink>", "</blink>");
+}
+pub fn Bold(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "bold", "<b>", "</b>");
+}
+pub fn Fixed(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "fixed", "<tt>", "</tt>");
+}
+pub fn Italics(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "italics", "<i>", "</i>");
+}
+pub fn Small(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "small", "<small>", "</small>");
+}
+pub fn Strike(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "strike", "<strike>", "</strike>");
+}
+pub fn Sub(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "sub", "<sub>", "</sub>");
+}
+pub fn Sup(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrap(env, args, "sup", "<sup>", "</sup>");
+}
+pub fn Fontcolor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrapAttr(env, args, "fontcolor", "font", "color");
+}
+pub fn Fontsize(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrapAttr(env, args, "fontsize", "font", "size");
+}
+pub fn Link(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    return htmlWrapAttr(env, args, "link", "a", "href");
 }
 
 pub const STRING_OBJECT = Types.BuiltinObjectImpl{

@@ -37,6 +37,7 @@ const ToReversed = @import("toReversed.zig").ToReversed;
 const ToSorted = @import("toSorted.zig").ToSorted;
 const ToSpliced = @import("toSpliced.zig").ToSpliced;
 const ToString = @import("toString.zig").ToString;
+const ToLocaleString = @import("toLocaleString.zig").ToLocaleString;
 const Unshift = @import("unshift.zig").Unshift;
 const Values = @import("values.zig").Values;
 const With = @import("with.zig").With;
@@ -78,6 +79,7 @@ pub const ARRAY_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "toSorted", .func = ToSorted },
     .{ .name = "toSpliced", .func = ToSpliced },
     .{ .name = "toString", .func = ToString },
+    .{ .name = "toLocaleString", .func = ToLocaleString },
     .{ .name = "unshift", .func = Unshift },
     .{ .name = "values", .func = Values },
     .{ .name = "with", .func = With },

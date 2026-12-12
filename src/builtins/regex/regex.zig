@@ -17,6 +17,7 @@ pub const Regex = struct {
     pub fn compile(allocator: std.mem.Allocator, pattern: []const u8, flags: vm.Flags) !Regex {
         var parser = Parser.init(allocator, pattern);
         parser.unicode_sets = flags.unicode_sets;
+        parser.unicode = flags.unicode;
         var ast = Ast.init(allocator);
         defer ast.deinit();
 

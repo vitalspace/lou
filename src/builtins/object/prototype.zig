@@ -5,6 +5,7 @@
 // native implementation (passing `this` as the receiver).
 const std = @import("std");
 const runtime = @import("../../types/runtime.zig");
+const builtinsTypes = @import("../../types/types.zig");
 const ObjectValue = runtime.ObjectValue;
 const Value = runtime.Value;
 
@@ -20,36 +21,66 @@ pub fn createObjectPrototype(allocator: std.mem.Allocator, objects_list: *std.Ar
 
     // toString(): returns "[object Object]" for plain objects.
     {
-        const stub = try makeStub(allocator, "toString");
+        const stub = try makeStub(allocator, "toString", 0);
         try objects_list.append(allocator, stub);
         try proto.properties.put("toString", .{ .js_object = stub });
     }
     // valueOf(): returns the receiver (`this`).
     {
-        const stub = try makeStub(allocator, "valueOf");
+        const stub = try makeStub(allocator, "valueOf", 0);
         try objects_list.append(allocator, stub);
         try proto.properties.put("valueOf", .{ .js_object = stub });
     }
     // hasOwnProperty(name): returns true if `name` is a direct property.
     {
-        const stub = try makeStub(allocator, "hasOwnProperty");
+        const stub = try makeStub(allocator, "hasOwnProperty", 1);
         try objects_list.append(allocator, stub);
         try proto.properties.put("hasOwnProperty", .{ .js_object = stub });
     }
     // propertyIsEnumerable(name): true for own enumerable properties.
     {
-        const stub = try makeStub(allocator, "propertyIsEnumerable");
+        const stub = try makeStub(allocator, "propertyIsEnumerable", 1);
         try objects_list.append(allocator, stub);
         try proto.properties.put("propertyIsEnumerable", .{ .js_object = stub });
+    }
+    // isPrototypeOf(other): true when this object is in other's chain.
+    {
+        const stub = try makeStub(allocator, "isPrototypeOf", 1);
+        try objects_list.append(allocator, stub);
+        try proto.properties.put("isPrototypeOf", .{ .js_object = stub });
+        try proto.setDescriptor("isPrototypeOf", .{ .writable = true, .enumerable = false, .configurable = true });
+    }
+    // __defineGetter__/__defineSetter__/__lookupGetter__/__lookupSetter__.
+    for ([_]struct { name: []const u8, len: u8 }{
+        .{ .name = "__defineGetter__", .len = 2 },
+        .{ .name = "__defineSetter__", .len = 2 },
+        .{ .name = "__lookupGetter__", .len = 1 },
+        .{ .name = "__lookupSetter__", .len = 1 },
+    }) |row| {
+        const stub = try makeStub(allocator, row.name, row.len);
+        try objects_list.append(allocator, stub);
+        try proto.properties.put(row.name, .{ .js_object = stub });
+        try proto.setDescriptor(row.name, .{ .writable = true, .enumerable = false, .configurable = true });
+    }
+    // toLocaleString(): delegates to the receiver's toString.
+    {
+        const stub = try makeStub(allocator, "toLocaleString", 0);
+        try objects_list.append(allocator, stub);
+        try proto.properties.put("toLocaleString", .{ .js_object = stub });
+        try proto.setDescriptor("toLocaleString", .{ .writable = true, .enumerable = false, .configurable = true });
     }
 
     return proto;
 }
 
-fn makeStub(allocator: std.mem.Allocator, name: []const u8) !*ObjectValue {
+fn makeStub(allocator: std.mem.Allocator, name: []const u8, length: u8) !*ObjectValue {
     const stub = try ObjectValue.init(allocator);
     try stub.slotSet("@@native", .{ .string = PROTOTYPE_TAG });
     try stub.slotSet("@@name", .{ .string = name });
+    try stub.properties.put("name", .{ .string = name });
+    try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    try stub.properties.put("length", .{ .integer = length });
+    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
     return stub;
 }
 
@@ -89,6 +120,29 @@ pub fn addMethodStubs(
 /// Same as `addMethodStubs`, but `lengths[i]` (when non-null) is installed
 /// as the stub's `length` property. Every stub gets a non-enumerable
 /// `name` property per ECMA-262 function-object requirements.
+fn symbolDisplayName(method: []const u8) []const u8 {
+    const table = [_][2][]const u8{
+        .{ "@@match", "[Symbol.match]" },
+        .{ "@@matchAll", "[Symbol.matchAll]" },
+        .{ "@@replace", "[Symbol.replace]" },
+        .{ "@@search", "[Symbol.search]" },
+        .{ "@@split", "[Symbol.split]" },
+        .{ "@@species", "[Symbol.species]" },
+        .{ "@@iterator", "[Symbol.iterator]" },
+        .{ "@@asyncIterator", "[Symbol.asyncIterator]" },
+        .{ "@@toStringTag", "[Symbol.toStringTag]" },
+        .{ "@@toPrimitive", "[Symbol.toPrimitive]" },
+        .{ "@@hasInstance", "[Symbol.hasInstance]" },
+        .{ "@@unscopables", "[Symbol.unscopables]" },
+        .{ "@@dispose", "[Symbol.dispose]" },
+        .{ "@@asyncDispose", "[Symbol.asyncDispose]" },
+    };
+    for (table) |row| {
+        if (std.mem.eql(u8, method, row[0])) return row[1];
+    }
+    return method;
+}
+
 pub fn addMethodStubsWithLengths(
     allocator: std.mem.Allocator,
     proto: *ObjectValue,
@@ -114,20 +168,31 @@ pub fn addMethodStubsWithLengths(
         try stub.slotSet("@@callable", .{ .boolean = true });
         try stub.slotSet("@@builtin", .{ .string = builtin_name });
         try stub.slotSet("@@method", .{ .string = method });
-        try stub.properties.put("name", .{ .string = method });
+        // Symbol-keyed methods are named "[Symbol.x]" per spec. Static
+        // strings only: allocating here would leak (no owner frees them).
+        const display_name: []const u8 = blk: {
+            const named = builtinsTypes.builtinMethodDisplayName(builtin_name, method);
+            if (!std.mem.eql(u8, named, method)) break :blk named;
+            break :blk symbolDisplayName(method);
+        };
+        try stub.properties.put("name", .{ .string = display_name });
         try stub.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
-        if (lengths) |ls| {
-            if (mi < ls.len) {
-                if (ls[mi]) |declared| {
-                    try stub.properties.put("length", .{ .integer = declared });
-                    try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
+        const declared_length: i64 = blk: {
+            if (lengths) |ls| {
+                if (mi < ls.len) {
+                    if (ls[mi]) |declared| break :blk declared;
                 }
             }
-        }
+            if (builtinsTypes.builtinMethodLength(builtin_name, method)) |known| break :blk known;
+            break :blk 0;
+        };
+        try stub.properties.put("length", .{ .integer = declared_length });
+        try stub.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
         try stub.properties.put("call", .{ .js_object = call_helper });
         try stub.properties.put("apply", .{ .js_object = apply_helper });
         try stub.properties.put("bind", .{ .js_object = bind_helper });
         try proto.properties.put(method, .{ .js_object = stub });
+        try proto.setDescriptor(method, .{ .writable = true, .enumerable = false, .configurable = true });
     }
 }
 
@@ -137,6 +202,11 @@ fn makeFunctionHelper(allocator: std.mem.Allocator, kind: []const u8) !*ObjectVa
     try helper.slotSet("@@native", .{ .string = "FunctionHelper" });
     try helper.slotSet("@@callable", .{ .boolean = true });
     try helper.slotSet("@@helper", .{ .string = kind });
+    try helper.properties.put("name", .{ .string = kind });
+    try helper.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    const helper_length: i64 = if (std.mem.eql(u8, kind, "apply")) 2 else 1;
+    try helper.properties.put("length", .{ .integer = helper_length });
+    try helper.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
     return helper;
 }
 
@@ -182,3 +252,77 @@ pub fn isObjectPrototypeMethodStub(v: Value) ?[]const u8 {
 }
 
 pub const TAG = PROTOTYPE_TAG;
+
+/// `Object.prototype.__proto__` getter (Annex B): the receiver's
+/// [[Prototype]], or null. The receiver arrives as args[0].
+fn protoAccessorGet(args: []Value, env: *builtinsTypes.Environment) builtinsTypes.BuiltinResult {
+    if (args.len == 0) return .{ .value = .{ .null = {} } };
+    const receiver = args[0];
+    const proto: ?*ObjectValue = switch (receiver) {
+        .js_object => |obj| obj.prototype,
+        .array => |arr| if (arr.prototype_set) arr.prototype else env.arrayPrototype(),
+        .function => |f| env.getFunctionObjectPrototype(@ptrCast(@alignCast(f))),
+        .closure => |c| env.getFunctionObjectPrototype(@ptrCast(@alignCast(c.func_node))),
+        .generator => |g| env.getFunctionObjectPrototype(@ptrCast(@alignCast(g.func_node))),
+        else => env.objectPrototype(),
+    };
+    // Values whose prototype field defaults to null (plain literals link
+    // to Object.prototype at creation) report that link; only an explicit
+    // null link reports null.
+    return .{ .value = if (proto) |p| .{ .js_object = p } else .{ .null = {} } };
+}
+
+/// `Object.prototype.__proto__` setter (Annex B): silently ignores
+/// non-object receivers and non-object values; throws only on cycles.
+fn protoAccessorSet(args: []Value, env: *builtinsTypes.Environment) builtinsTypes.BuiltinResult {
+    const fail: builtinsTypes.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 2) return fail;
+    const receiver = args[0];
+    const proto: ?*ObjectValue = switch (args[1]) {
+        .null => null,
+        .js_object => |p| p,
+        else => return fail,
+    };
+    switch (receiver) {
+        .js_object => |target| {
+            if (!target.extensible) return fail;
+            var cursor = proto;
+            while (cursor) |p| {
+                if (p == target) {
+                    const throwError = @import("../error.zig").throwError;
+                    _ = throwError(env, "TypeError", .{ .string = "Cyclic __proto__ value" });
+                    return fail;
+                }
+                cursor = p.prototype;
+            }
+            target.prototype = proto;
+            return fail;
+        },
+        .array => |target| {
+            target.prototype = proto;
+            target.prototype_set = true;
+            return fail;
+        },
+        .function => |f| {
+            env.setFunctionObjectPrototype(@ptrCast(@alignCast(f)), proto) catch return fail;
+            return fail;
+        },
+        .closure => |c| {
+            env.setFunctionObjectPrototype(@ptrCast(@alignCast(c.func_node)), proto) catch return fail;
+            return fail;
+        },
+        .generator => |g| {
+            env.setFunctionObjectPrototype(@ptrCast(@alignCast(g.func_node)), proto) catch return fail;
+            return fail;
+        },
+        else => return fail,
+    }
+}
+
+pub const OBJECT_PROTO_ACCESSORS = builtinsTypes.BuiltinObjectImpl{
+    .name = "ObjectProtoAccessors",
+    .methods = &.{
+        .{ .name = "get __proto__", .func = protoAccessorGet },
+        .{ .name = "set __proto__", .func = protoAccessorSet },
+    },
+};

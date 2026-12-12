@@ -10,16 +10,14 @@ pub fn Split(args: []const Types.Value, env: *Types.Environment) Types.BuiltinRe
         else => return .{ .value = .{ .void = {} } },
     };
 
-    // Regex separators are delegated to the RegExp engine (`@@split`).
-    if (args.len >= 2 and args[1] == .regexp) {
-        var re_args: [3]Types.Value = undefined;
-        re_args[0] = args[1];
-        re_args[1] = args[0];
-        if (args.len >= 3) {
-            re_args[2] = args[2];
-            return regexpMod.RegExpSplit(re_args[0..3], env);
-        }
-        return regexpMod.RegExpSplit(re_args[0..2], env);
+    // Object separators dispatch through their `@@split` method; the
+    // limit argument passes through unconverted (ToUint32 happens
+    // inside @@split).
+    if (args.len >= 2 and regexpMod.isObjectValue(args[1])) {
+        var call_args: [2]Types.Value = undefined;
+        call_args[0] = args[0];
+        call_args[1] = if (args.len >= 3) args[2] else .{ .void = {} };
+        if (regexpMod.callSymbolMethodIfPresent(env, args[1], "@@split", call_args[0..])) |r| return r;
     }
 
     const separator: ?[]const u8 = if (args.len < 2) null else switch (args[1]) {

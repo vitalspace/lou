@@ -24,6 +24,17 @@ pub fn getEntries(obj: Types.Value) ?*Ast.ArrayObject {
 /// Structural equality on key/value pairs. Mirrors the SameValueZero algorithm
 /// used by Map and Set for key comparison.
 pub fn valuesEqual(a: Types.Value, b: Types.Value) bool {
+    // SameValueZero: NaN equals NaN, +0 equals -0, objects compare by identity.
+    if (a == .float and b == .float and std.math.isNan(a.float) and std.math.isNan(b.float)) return true;
+    if (a == .big_int and b == .big_int) return a.big_int.value.eql(b.big_int.value);
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) {
+        if ((a == .integer or a == .float) and (b == .integer or b == .float)) {
+            const af: f64 = if (a == .integer) @floatFromInt(a.integer) else a.float;
+            const bf: f64 = if (b == .integer) @floatFromInt(b.integer) else b.float;
+            return af == bf;
+        }
+        return false;
+    }
     return switch (a) {
         .integer => |ai| switch (b) {
             .integer => |bi| ai == bi,
@@ -32,7 +43,6 @@ pub fn valuesEqual(a: Types.Value, b: Types.Value) bool {
         },
         .float => |af| switch (b) {
             .float => |bf| af == bf,
-            .integer => |bi| af == @as(f64, @floatFromInt(bi)),
             else => false,
         },
         .string => |as_| switch (b) {
@@ -43,9 +53,9 @@ pub fn valuesEqual(a: Types.Value, b: Types.Value) bool {
             .boolean => |bb| ab == bb,
             else => false,
         },
-        .void => b == .void,
-        .null => b == .null,
-        else => false,
+        .void => true,
+        .null => true,
+        else => std.meta.eql(a, b),
     };
 }
 

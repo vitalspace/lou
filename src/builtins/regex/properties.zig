@@ -30,7 +30,7 @@ pub fn resolveProperty(prop_name: []const u8, regexp: *const Types.RegExpValue) 
     if (std.mem.eql(u8, prop_name, "unicode")) return .{ .boolean = regexp.unicode };
     if (std.mem.eql(u8, prop_name, "sticky")) return .{ .boolean = regexp.sticky };
     if (std.mem.eql(u8, prop_name, "hasIndices")) return .{ .boolean = regexp.has_indices };
-    if (std.mem.eql(u8, prop_name, "lastIndex")) return .{ .integer = @intCast(regexp.last_index) };
+    if (std.mem.eql(u8, prop_name, "lastIndex")) return regexp.last_index_raw;
     return null;
 }
 

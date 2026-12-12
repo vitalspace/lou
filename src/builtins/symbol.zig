@@ -24,6 +24,7 @@ const WELL_KNOWN = [_]Types.WellKnownSymbol{
     .asyncIterator,
     .unscopables,
     .matchAll,
+    .isConcatSpreadable,
 };
 
 pub fn isSymbolNamespace(obj: *Types.ObjectValue) bool {
@@ -150,6 +151,10 @@ pub fn initSymbolObject(env: *Environment) !*Types.ObjectValue {
 
     try symbol_obj.slotSet("@@native", .{ .string = NAMESPACE_TAG });
     try symbol_obj.slotSet("@@callable", .{ .boolean = true });
+    try symbol_obj.properties.put("name", .{ .string = "Symbol" });
+    try symbol_obj.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true });
+    try symbol_obj.properties.put("length", .{ .integer = 0 });
+    try symbol_obj.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true });
 
     inline for (WELL_KNOWN) |wk| {
         const name = @tagName(wk);

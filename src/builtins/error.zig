@@ -1,7 +1,7 @@
 const std = @import("std");
 const Types = @import("../types/types.zig");
 
-/// List of all 8 Error class names used by the hierarchy check
+/// List of all 9 Error class names used by the hierarchy check
 /// for `e instanceof Error` (which must match ALL error subclasses).
 pub const ERROR_SUBTYPES = [_][]const u8{
     "Error",
@@ -12,6 +12,7 @@ pub const ERROR_SUBTYPES = [_][]const u8{
     "EvalError",
     "URIError",
     "AggregateError",
+    "SuppressedError",
 };
 
 /// Build an Error class instance as a `.js_object` with:
@@ -324,6 +325,21 @@ pub fn AggregateErrorConstructor(args: []Types.Value, env: *Types.Environment) T
     return result;
 }
 
+/// `SuppressedError(error, suppressed, message)` — Error subclass whose
+/// instances also carry own non-enumerable `error` and `suppressed`
+/// properties (ES2025 explicit resource management).
+pub fn SuppressedErrorConstructor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const result = makeErrorObject(env, "SuppressedError", if (args.len > 2) args[2] else null, null);
+    if (result == .value and result.value == .js_object) {
+        const obj = result.value.js_object;
+        obj.properties.put("error", if (args.len > 0) args[0] else .{ .void = {} }) catch {};
+        obj.properties.put("suppressed", if (args.len > 1) args[1] else .{ .void = {} }) catch {};
+        obj.setDescriptor("error", .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+        obj.setDescriptor("suppressed", .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+    }
+    return result;
+}
+
 /// `Error.isError(arg)` — true when `arg` carries the Error internal
 /// brand (@@type "Error" in Lou's representation).
 pub fn ErrorIsError(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
@@ -374,6 +390,74 @@ pub fn ErrorToString(args: []Types.Value, env: *Types.Environment) Types.Builtin
     return .{ .value = .{ .string = owned } };
 }
 
+/// `Error.captureStackTrace(target, constructorOpt)` — installs an own
+/// `stack` string on `target` captured from the current trace frames
+/// (Node API), formatted like an Error stack.
+pub fn ErrorCaptureStackTrace(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len == 0 or args[0] != .js_object) {
+        _ = throwError(env, "TypeError", .{ .string = "captureStackTrace requires an object" });
+        return fail;
+    }
+    const target = args[0].js_object;
+    const alloc = env.allocator;
+    const root = env.root();
+    const file: []const u8 = if (root.source_name.len > 0) root.source_name else "<anonymous>";
+    var name: []const u8 = "Error";
+    {
+        var cur: ?*Types.ObjectValue = target;
+        while (cur) |o| {
+            if (o.properties.get("name")) |n| {
+                if (n == .string and n.string.len > 0) {
+                    name = n.string;
+                    break;
+                }
+            }
+            cur = o.prototype;
+        }
+    }
+    var buf = std.ArrayList(u8).empty;
+    defer buf.deinit(alloc);
+    buf.appendSlice(alloc, name) catch {};
+    if (target.properties.get("message")) |m| {
+        if (m == .string and m.string.len > 0) {
+            buf.appendSlice(alloc, ": ") catch {};
+            buf.appendSlice(alloc, m.string) catch {};
+        }
+    }
+    if (root.trace_frames.items.len == 0) {
+        const line: u32 = @max(root.current_call_line, 1);
+        if (std.fmt.allocPrint(alloc, "\n    at {s}:{d}:1", .{ file, line })) |piece| {
+            buf.appendSlice(alloc, piece) catch {};
+            alloc.free(piece);
+        } else |_| {}
+    } else {
+        var idx: usize = root.trace_frames.items.len;
+        while (idx > 0) {
+            idx -= 1;
+            const frame = root.trace_frames.items[idx];
+            const line: u32 = @max(frame.line, 1);
+            const piece = if (frame.name.len > 0 and !std.mem.eql(u8, frame.name, "<anonymous>"))
+                std.fmt.allocPrint(alloc, "\n    at {s} ({s}:{d}:1)", .{ frame.name, file, line })
+            else
+                std.fmt.allocPrint(alloc, "\n    at {s}:{d}:1", .{ file, line });
+            if (piece) |p| {
+                buf.appendSlice(alloc, p) catch {};
+                alloc.free(p);
+            } else |_| {}
+        }
+    }
+    if (buf.toOwnedSlice(alloc)) |stack_owned| {
+        env.owned_strings.append(alloc, stack_owned) catch {
+            alloc.free(stack_owned);
+            return fail;
+        };
+        target.properties.put("stack", .{ .string = stack_owned }) catch {};
+        target.setDescriptor("stack", .{ .writable = true, .enumerable = false, .configurable = true }) catch {};
+    } else |_| {}
+    return fail;
+}
+
 pub const ERROR_METHODS = [_]Types.BuiltinMethod{
     .{ .name = "toString", .func = ErrorToString },
 };
@@ -381,7 +465,13 @@ pub const ERROR_METHODS = [_]Types.BuiltinMethod{
 pub const ERROR_OBJECT = Types.BuiltinObjectImpl{
     .name = "Error",
     .methods = &ERROR_METHODS,
-    .statics = &.{.{ .name = "isError", .func = ErrorIsError, .length = 1 }},
+    .statics = &.{
+        .{ .name = "isError", .func = ErrorIsError, .length = 1 },
+        .{ .name = "captureStackTrace", .func = ErrorCaptureStackTrace, .length = 2 },
+    },
+    .properties = &.{
+        .{ .name = "stackTraceLimit", .value = .{ .integer = 10 } },
+    },
 };
 
 /// BuiltinObject entries for each Error subtype so `instanceof` works
@@ -413,6 +503,10 @@ pub const URI_ERROR_OBJECT = Types.BuiltinObjectImpl{
 };
 pub const AGGREGATE_ERROR_OBJECT = Types.BuiltinObjectImpl{
     .name = "AggregateError",
+    .methods = &.{},
+};
+pub const SUPPRESSED_ERROR_OBJECT = Types.BuiltinObjectImpl{
+    .name = "SuppressedError",
     .methods = &.{},
 };
 
@@ -622,12 +716,12 @@ test "ErrorObject is registered with single toString method" {
     try testing.expectEqualStrings("toString", ERROR_METHODS[0].name);
 }
 
-test "ERROR_SUBTYPES lists the 8 ES2025 Error subclasses in canonical order" {
-    try testing.expect(ERROR_SUBTYPES.len == 8);
+test "ERROR_SUBTYPES lists the ES2025 Error subclasses in canonical order" {
+    try testing.expect(ERROR_SUBTYPES.len == 9);
     const expected = [_][]const u8{
-        "Error",          "TypeError",      "RangeError",
-        "ReferenceError", "SyntaxError",    "EvalError",
-        "URIError",       "AggregateError",
+        "Error",          "TypeError",       "RangeError",
+        "ReferenceError", "SyntaxError",     "EvalError",
+        "URIError",       "AggregateError",  "SuppressedError",
     };
     for (expected, 0..) |name, i| try testing.expectEqualStrings(name, ERROR_SUBTYPES[i]);
 }

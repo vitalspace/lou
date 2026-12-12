@@ -6,6 +6,7 @@ const isNaNFn = @import("../isfinite-isnan.zig").isNaN;
 const parseIntFn = @import("../parseint-parsefloat.zig").parseInt;
 const parseFloatFn = @import("../parseint-parsefloat.zig").parseFloat;
 const intl = @import("../intl/intl.zig");
+const coercion = @import("../../coercion.zig");
 
 // ============================================================================
 // Wrapper helpers for `new Number(value)` and prototype method dispatch
@@ -183,9 +184,10 @@ pub fn numberToString(args: []Types.Value, env: *Types.Environment) Types.Builti
     }
 
     if (radix == 10) {
-        var buf: [64]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "{d}", .{num}) catch "0";
-        const result = env.allocator.dupe(u8, s) catch return .{ .value = .{ .void = {} } };
+        var buf = std.ArrayList(u8).empty;
+        defer buf.deinit(env.allocator);
+        coercion.appendNumber(env.allocator, &buf, num) catch return .{ .value = .{ .void = {} } };
+        const result = buf.toOwnedSlice(env.allocator) catch return .{ .value = .{ .void = {} } };
         env.owned_strings.append(env.allocator, result) catch {};
         return .{ .value = .{ .string = result } };
     }
@@ -402,7 +404,26 @@ pub fn numberToLocaleString(args: []Types.Value, env: *Types.Environment) Types.
     };
     if (std.math.isNan(n)) return .{ .value = .{ .string = "NaN" } };
     if (std.math.isInf(n)) return .{ .value = .{ .string = if (n < 0) "-Infinity" else "Infinity" } };
-    const locale: []const u8 = if (args.len > 1 and args[1] == .string) args[1].string else "en-US";
+    const locale: []const u8 = blk: {
+        if (args.len > 1) {
+            switch (args[1]) {
+                .string => |s| break :blk s,
+                .array => |arr| {
+                    if (arr.elements.items.len > 0 and arr.elements.items[0] == .string) break :blk arr.elements.items[0].string;
+                },
+                else => {},
+            }
+        }
+        break :blk @as([]const u8, "en-US");
+    };
+    if (args.len > 1 and (args[1] == .string or args[1] == .array)) {
+        // Validate (and canonicalize) the locale like Node: invalid tags
+        // throw RangeError "Invalid language tag: {tag}".
+        var canon_args = [_]Types.Value{args[1]};
+        const canon = intl.IntlGetCanonicalLocales(canon_args[0..], env);
+        if (env.throw_hit) return .{ .value = .{ .void = {} } };
+        _ = canon;
+    }
     const formatted = intl.formatNumberLocale(env.allocator, n, locale) catch return .{ .value = .{ .void = {} } };
     env.owned_strings.append(env.allocator, formatted) catch {};
     return .{ .value = .{ .string = formatted } };

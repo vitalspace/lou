@@ -390,6 +390,7 @@ const Parser = struct {
 fn getFunctionNode(val: Types.Value, env: *Types.Environment) ?*Ast.Node {
     return switch (val) {
         .function => |f| @as(*Ast.Node, @ptrCast(@alignCast(f))),
+        .closure => |c| @as(*Ast.Node, @ptrCast(@alignCast(c.func_node))),
         .string => |s| env.getFunction(s),
         else => null,
     };

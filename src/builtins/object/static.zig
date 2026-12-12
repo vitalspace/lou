@@ -3,8 +3,10 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const callFunctionValue = @import("../../evaluator.zig").callFunctionValue;
+const evaluatorMod = @import("../../evaluator.zig");
 const errorMod = @import("../error.zig");
 const proxyMod = @import("../proxy.zig");
+const regexpMod = @import("../regex/regexp.zig");
 
 fn isObject(v: Types.Value) bool {
     return switch (v) {
@@ -252,7 +254,44 @@ pub fn FromEntries(args: []Types.Value, env: *Types.Environment) Types.BuiltinRe
 
 /// `Object.getOwnPropertyNames(obj)` — own keys, integer indices first.
 pub fn GetOwnPropertyNames(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
-    if (args.len == 0 or args[0] != .js_object) {
+    if (args.len == 0) {
+        const empty = newArray(env) orelse return .{ .value = .{ .void = {} } };
+        return .{ .value = .{ .array = empty } };
+    }
+    if (args[0] == .regexp) {
+        const arr = newArray(env) orelse return .{ .value = .{ .void = {} } };
+        const re = args[0].regexp;
+        // Own-key order: integer indices first, then lastIndex, then the
+        // remaining extras keys in insertion order.
+        var ordered: ?*Ast.ArrayObject = null;
+        if (re.extras) |extras| {
+            ordered = extras.getOwnKeys(env.allocator, &env.arrays) catch null;
+        }
+        const is_index_key = struct {
+            fn f(key: []const u8) bool {
+                const idx = std.fmt.parseInt(u64, key, 10) catch return false;
+                if (idx >= 4294967295) return false;
+                var buf: [32]u8 = undefined;
+                const canon = std.fmt.bufPrint(&buf, "{d}", .{idx}) catch return false;
+                return std.mem.eql(u8, canon, key);
+            }
+        }.f;
+        if (ordered) |o| {
+            for (o.elements.items) |kv| {
+                if (kv != .string) continue;
+                if (is_index_key(kv.string)) arr.elements.append(env.allocator, kv) catch {};
+            }
+        }
+        arr.elements.append(env.allocator, .{ .string = "lastIndex" }) catch {};
+        if (ordered) |o| {
+            for (o.elements.items) |kv| {
+                if (kv != .string) continue;
+                if (!is_index_key(kv.string)) arr.elements.append(env.allocator, kv) catch {};
+            }
+        }
+        return .{ .value = .{ .array = arr } };
+    }
+    if (args[0] != .js_object) {
         const empty = newArray(env) orelse return .{ .value = .{ .void = {} } };
         return .{ .value = .{ .array = empty } };
     }
@@ -277,6 +316,238 @@ fn descriptorFor(env: *Types.Environment, obj: *Ast.ObjectValue, key: []const u8
     desc.properties.put("enumerable", .{ .boolean = attrs.enumerable }) catch {};
     desc.properties.put("configurable", .{ .boolean = attrs.configurable }) catch {};
     return desc;
+}
+
+/// Internal [[GetOwnProperty]] result used by the Proxy descriptor
+/// operations and Reflect.set's OrdinarySetWithOwnDescriptor.
+const OwnDesc = struct {
+    is_accessor: bool,
+    value: Types.Value = .{ .void = {} },
+    get: ?Types.Value = null,
+    set: ?Types.Value = null,
+    writable: bool = false,
+    enumerable: bool = false,
+    configurable: bool = false,
+};
+
+fn ownDescOf(env: *Types.Environment, target: Types.Value, key: []const u8) ?OwnDesc {
+    _ = env;
+    return switch (target) {
+        .js_object => |obj| blk: {
+            const v = obj.properties.get(key) orelse break :blk null;
+            const attrs = obj.descriptorOf(key);
+            if (isAccessorValue(v)) |acc| {
+                break :blk OwnDesc{
+                    .is_accessor = true,
+                    .get = acc.properties.get("get"),
+                    .set = acc.properties.get("set"),
+                    .enumerable = attrs.enumerable,
+                    .configurable = attrs.configurable,
+                };
+            }
+            break :blk OwnDesc{
+                .is_accessor = false,
+                .value = v,
+                .writable = attrs.writable,
+                .enumerable = attrs.enumerable,
+                .configurable = attrs.configurable,
+            };
+        },
+        .array => |arr| blk: {
+            if (std.mem.eql(u8, key, "length")) {
+                break :blk OwnDesc{ .is_accessor = false, .value = .{ .integer = @intCast(arr.elements.items.len) }, .writable = true, .enumerable = false, .configurable = false };
+            }
+            if (arr.extras) |extras| {
+                if (extras.properties.get(key)) |v| {
+                    const attrs = extras.descriptorOf(key);
+                    if (isAccessorValue(v)) |acc| {
+                        break :blk OwnDesc{ .is_accessor = true, .get = acc.properties.get("get"), .set = acc.properties.get("set"), .enumerable = attrs.enumerable, .configurable = attrs.configurable };
+                    }
+                    break :blk OwnDesc{ .is_accessor = false, .value = v, .writable = attrs.writable, .enumerable = attrs.enumerable, .configurable = attrs.configurable };
+                }
+            }
+            if (std.fmt.parseInt(usize, key, 10) catch null) |idx| {
+                if (idx < arr.elements.items.len and arr.elements.items[idx] != .hole) {
+                    break :blk OwnDesc{ .is_accessor = false, .value = arr.elements.items[idx], .writable = true, .enumerable = true, .configurable = true };
+                }
+            }
+            break :blk null;
+        },
+        else => null,
+    };
+}
+
+fn ownDescToObject(env: *Types.Environment, desc: OwnDesc) ?*Ast.ObjectValue {
+    const obj = newObject(env) orelse return null;
+    if (desc.is_accessor) {
+        obj.properties.put("get", desc.get orelse Types.Value{ .void = {} }) catch {};
+        obj.properties.put("set", desc.set orelse Types.Value{ .void = {} }) catch {};
+    } else {
+        obj.properties.put("value", desc.value) catch {};
+        obj.properties.put("writable", .{ .boolean = desc.writable }) catch {};
+    }
+    obj.properties.put("enumerable", .{ .boolean = desc.enumerable }) catch {};
+    obj.properties.put("configurable", .{ .boolean = desc.configurable }) catch {};
+    return obj;
+}
+
+fn descFromObject(obj: *Ast.ObjectValue) OwnDesc {
+    const has_get = obj.properties.contains("get");
+    const has_set = obj.properties.contains("set");
+    if (has_get or has_set) {
+        return .{
+            .is_accessor = true,
+            .get = obj.properties.get("get"),
+            .set = obj.properties.get("set"),
+            .enumerable = boolField(obj, "enumerable") orelse false,
+            .configurable = boolField(obj, "configurable") orelse false,
+        };
+    }
+    return .{
+        .is_accessor = false,
+        .value = obj.properties.get("value") orelse .{ .void = {} },
+        .writable = boolField(obj, "writable") orelse false,
+        .enumerable = boolField(obj, "enumerable") orelse false,
+        .configurable = boolField(obj, "configurable") orelse false,
+    };
+}
+
+fn truthyVal(v: Types.Value) bool {
+    return switch (v) {
+        .boolean => |b| b,
+        .void, .null => false,
+        .integer => |i| i != 0,
+        .float => |f| f != 0 and !std.math.isNan(f),
+        .string => |s| s.len > 0,
+        .big_int => |b| !b.value.eqlZero(),
+        else => true,
+    };
+}
+
+/// Proxy [[GetOwnProperty]]: trap result (descriptor object) or the
+/// target's own descriptor; null for undefined. Throws go to throw_hit.
+pub fn proxyGetOwnPropertyDescriptor(env: *Types.Environment, proxy: Types.Value, key: []const u8) ?*Ast.ObjectValue {
+    const target = proxyMod.getTarget(proxy) orelse return null;
+    var trap_args = [_]Types.Value{ target, evaluatorMod.trapKeyValue(env, key) };
+    if (evaluatorMod.proxyTrap(env, proxy, "getOwnPropertyDescriptor", trap_args[0..]) catch return null) |result| {
+        if (result == .void or result == .null) return null;
+        if (result != .js_object) {
+            throwTypeError(env, "Proxy trap returned non-object for getOwnPropertyDescriptor");
+            return null;
+        }
+        return result.js_object;
+    }
+    if (env.throw_hit) return null;
+    const desc = ownDescOf(env, target, key) orelse return null;
+    return ownDescToObject(env, desc);
+}
+
+/// Proxy [[DefineOwnProperty]]: trap result, or define on the target.
+pub fn proxyDefineOwnProperty(env: *Types.Environment, proxy: Types.Value, key: []const u8, desc: *Ast.ObjectValue) bool {
+    const target = proxyMod.getTarget(proxy) orelse return false;
+    var trap_args = [_]Types.Value{ target, evaluatorMod.trapKeyValue(env, key), .{ .js_object = desc } };
+    if (evaluatorMod.proxyTrap(env, proxy, "defineProperty", trap_args[0..]) catch return false) |result| {
+        return truthyVal(result);
+    }
+    if (env.throw_hit) return false;
+    return defineOnPlainTarget(env, target, key, desc);
+}
+
+fn defineOnPlainTarget(env: *Types.Environment, target: Types.Value, key: []const u8, desc: *Ast.ObjectValue) bool {
+    return switch (target) {
+        .js_object => |obj| definePropertyValue(env, obj, key, desc),
+        .array => |arr| blk: {
+            if (arr.extras == null) {
+                arr.extras = Ast.ObjectValue.init(env.allocator) catch break :blk false;
+            }
+            break :blk definePropertyValue(env, arr.extras.?, key, desc);
+        },
+        else => false,
+    };
+}
+
+fn protoOfValue(env: *Types.Environment, v: Types.Value) ?Types.Value {
+    if (proxyMod.isProxy(v)) {
+        const target = proxyMod.getTarget(v) orelse return null;
+        var trap_args = [_]Types.Value{target};
+        if (evaluatorMod.proxyTrap(env, v, "getPrototypeOf", trap_args[0..]) catch return null) |result| {
+            if (result == .null) return null;
+            if (result == .js_object) return result;
+            return null;
+        }
+        if (env.throw_hit) return null;
+        return protoOfValue(env, target);
+    }
+    return switch (v) {
+        .js_object => |o| if (o.prototype) |p| .{ .js_object = p } else null,
+        .array => |arr| blk: {
+            if (arr.prototype_set) {
+                break :blk if (arr.prototype) |p| Types.Value{ .js_object = p } else null;
+            }
+            break :blk if (env.arrayPrototype()) |p| Types.Value{ .js_object = p } else null;
+        },
+        .regexp => |re| if (regexpMod.effectivePrototype(env, re)) |p| .{ .js_object = p } else null,
+        else => if (env.objectPrototype()) |p| .{ .js_object = p } else null,
+    };
+}
+
+fn makeDataDescObject(env: *Types.Environment, value: Types.Value, writable: ?bool, enumerable: ?bool, configurable: ?bool) ?*Ast.ObjectValue {
+    const obj = newObject(env) orelse return null;
+    obj.properties.put("value", value) catch {};
+    if (writable) |w| obj.properties.put("writable", .{ .boolean = w }) catch {};
+    if (enumerable) |e| obj.properties.put("enumerable", .{ .boolean = e }) catch {};
+    if (configurable) |c| obj.properties.put("configurable", .{ .boolean = c }) catch {};
+    return obj;
+}
+
+fn receiverOwnDesc(env: *Types.Environment, receiver: Types.Value, key: []const u8) ?OwnDesc {
+    if (proxyMod.isProxy(receiver)) {
+        const dobj = proxyGetOwnPropertyDescriptor(env, receiver, key) orelse return null;
+        return descFromObject(dobj);
+    }
+    return ownDescOf(env, receiver, key);
+}
+
+fn defineOnReceiver(env: *Types.Environment, receiver: Types.Value, key: []const u8, desc: *Ast.ObjectValue) bool {
+    if (proxyMod.isProxy(receiver)) return proxyDefineOwnProperty(env, receiver, key, desc);
+    return defineOnPlainTarget(env, receiver, key, desc);
+}
+
+fn ordinarySetWithOwnDesc(env: *Types.Environment, o: Types.Value, receiver: Types.Value, key: []const u8, value: Types.Value, own_desc_in: ?OwnDesc) bool {
+    var own_desc = own_desc_in;
+    if (own_desc == null) {
+        if (protoOfValue(env, o)) |parent| {
+            if (env.throw_hit) return false;
+            return ordinarySetWithOwnDesc(env, parent, receiver, key, value, ownDescOf(env, parent, key));
+        }
+        if (env.throw_hit) return false;
+        own_desc = .{ .is_accessor = false, .value = .{ .void = {} }, .writable = true, .enumerable = true, .configurable = true };
+    }
+    const desc = own_desc.?;
+    if (desc.is_accessor) {
+        const setter = desc.set orelse return false;
+        var setter_args = [_]Types.Value{value};
+        _ = callFunctionValue(setter, setter_args[0..], env, receiver) catch return false;
+        return !env.throw_hit;
+    }
+    if (!desc.writable) return false;
+    const existing = receiverOwnDesc(env, receiver, key);
+    if (env.throw_hit) return false;
+    if (existing) |ex| {
+        if (ex.is_accessor) return false;
+        if (!ex.writable) return false;
+        const dobj = makeDataDescObject(env, value, null, null, null) orelse return false;
+        return defineOnReceiver(env, receiver, key, dobj);
+    }
+    const dobj = makeDataDescObject(env, value, true, true, true) orelse return false;
+    return defineOnReceiver(env, receiver, key, dobj);
+}
+
+/// OrdinarySet(target, key, value, receiver) for Reflect.set when the
+/// receiver differs from the target (receiver [[GetOwnProperty]] /
+/// [[DefineOwnProperty]] traps fire for Proxy receivers).
+pub fn reflectOrdinarySet(env: *Types.Environment, target: Types.Value, key: []const u8, value: Types.Value, receiver: Types.Value) bool {
+    return ordinarySetWithOwnDesc(env, target, receiver, key, value, ownDescOf(env, target, key));
 }
 
 fn functionLengthOf(node: *Ast.Node) Types.Value {
@@ -307,6 +578,10 @@ fn functionNodeOf(v: Types.Value) ?*Ast.Node {
 pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2) return .{ .value = .{ .void = {} } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .void = {} } };
+    if (proxyMod.isProxy(args[0])) {
+        const desc = proxyGetOwnPropertyDescriptor(env, args[0], key);
+        return .{ .value = if (desc) |d| Types.Value{ .js_object = d } else Types.Value{ .void = {} } };
+    }
     if (functionNodeOf(args[0])) |fn_node| {
         if (env.isFunctionPropertyDeleted(fn_node, key)) return .{ .value = .{ .void = {} } };
         const bag = env.getFunctionProperties(fn_node) catch null;
@@ -380,6 +655,36 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
         }
         return .{ .value = .{ .void = {} } };
     }
+    if (args[0] == .regexp) {
+        // Own properties in extras shadow everything; `lastIndex` is
+        // the slot-backed non-configurable own property; the other
+        // named properties are accessors on RegExp.prototype.
+        if (args[0].regexp.extras) |extras| {
+            if (extras.properties.get(key)) |value| {
+                const desc = descriptorFor(env, extras, key, value) orelse return .{ .value = .{ .void = {} } };
+                return .{ .value = .{ .js_object = desc } };
+            }
+        }
+        if (!std.mem.eql(u8, key, "lastIndex")) return .{ .value = .{ .void = {} } };
+        const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+        desc.properties.put("value", @import("../regex/regexp.zig").getProperty(args[0].regexp, key)) catch {};
+        desc.properties.put("writable", .{ .boolean = args[0].regexp.last_index_writable }) catch {};
+        desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+        desc.properties.put("configurable", .{ .boolean = false }) catch {};
+        return .{ .value = .{ .js_object = desc } };
+    }
+    if (args[0] == .object) {
+        const impl: *const Types.BuiltinObjectImpl = @ptrCast(@alignCast(args[0].object));
+        if (std.mem.eql(u8, impl.name, "RegExp") and std.mem.eql(u8, key, "@@species")) {
+            const desc = newObject(env) orelse return .{ .value = .{ .void = {} } };
+            desc.properties.put("get", regexpMod.makeSpeciesGetterValue(env)) catch {};
+            desc.properties.put("set", .{ .void = {} }) catch {};
+            desc.properties.put("enumerable", .{ .boolean = false }) catch {};
+            desc.properties.put("configurable", .{ .boolean = true }) catch {};
+            return .{ .value = .{ .js_object = desc } };
+        }
+        return .{ .value = .{ .void = {} } };
+    }
     if (args[0] != .js_object) return .{ .value = .{ .void = {} } };
     if (args[0].js_object.slotGet("@@type")) |tag| {
         if (tag == .string and std.mem.eql(u8, tag.string, "TypedArray")) {
@@ -416,7 +721,23 @@ pub fn GetOwnPropertyDescriptor(args: []Types.Value, env: *Types.Environment) Ty
 /// `Object.getOwnPropertyDescriptors(obj)`.
 pub fn GetOwnPropertyDescriptors(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     const result = newObject(env) orelse return .{ .value = .{ .void = {} } };
-    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .js_object = result } };
+    if (args.len == 0) return .{ .value = .{ .js_object = result } };
+    if (args[0] == .regexp) {
+        var desc_args = [_]Types.Value{ args[0], .{ .string = "lastIndex" } };
+        const desc = GetOwnPropertyDescriptor(desc_args[0..], env);
+        if (desc == .value and desc.value == .js_object) {
+            result.properties.put("lastIndex", desc.value) catch {};
+        }
+        if (args[0].regexp.extras) |extras| {
+            var it = extras.properties.iterator();
+            while (it.next()) |entry| {
+                const d = descriptorFor(env, extras, entry.key_ptr.*, entry.value_ptr.*) orelse continue;
+                result.properties.put(entry.key_ptr.*, .{ .js_object = d }) catch {};
+            }
+        }
+        return .{ .value = .{ .js_object = result } };
+    }
+    if (args[0] != .js_object) return .{ .value = .{ .js_object = result } };
     const ordered = args[0].js_object.getOwnKeys(env.allocator, &env.arrays) catch return .{ .value = .{ .js_object = result } };
     for (ordered.elements.items) |key_val| {
         const key = key_val.string;
@@ -455,6 +776,24 @@ pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.Builti
         throwTypeError(env, "Invalid property key");
         return .{ .value = .{ .void = {} } };
     };
+    if (proxyMod.isProxy(args[0])) {
+        if (args[2] != .js_object) {
+            throwTypeError(env, "Property descriptor must be an object");
+            return .{ .value = .{ .void = {} } };
+        }
+        if (!proxyDefineOwnProperty(env, args[0], key, args[2].js_object)) {
+            if (!env.throw_hit) {
+                const msg = std.fmt.allocPrint(env.allocator, "Cannot define property {s}", .{key}) catch {
+                    throwTypeError(env, "Cannot define property");
+                    return .{ .value = .{ .void = {} } };
+                };
+                defer env.allocator.free(msg);
+                throwTypeError(env, msg);
+            }
+            return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
     if (args[0] == .array) {
         // Arrays: define on the extras object (shadow storage).
         if (args[2] != .js_object) {
@@ -488,6 +827,59 @@ pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.Builti
         }
         return .{ .value = args[0] };
     }
+    if (args[0] == .regexp) {
+        if (args[2] != .js_object) {
+            throwTypeError(env, "Property descriptor must be an object");
+            return .{ .value = .{ .void = {} } };
+        }
+        const re = args[0].regexp;
+        const desc = args[2].js_object;
+        if (std.mem.eql(u8, key, "lastIndex")) {
+            // Non-configurable writable data property: only a value
+            // change (while writable) and clearing `writable` are legal.
+            const has_accessor = desc.properties.get("get") != null or desc.properties.get("set") != null;
+            if (has_accessor or boolField(desc, "enumerable") == true or boolField(desc, "configurable") == true) {
+                throwTypeError(env, "Cannot redefine property: lastIndex");
+                return .{ .value = .{ .void = {} } };
+            }
+            if (desc.properties.get("value")) |v| {
+                if (!re.last_index_writable) {
+                    throwTypeError(env, "Cannot redefine property: lastIndex");
+                    return .{ .value = .{ .void = {} } };
+                }
+                regexpMod.setProperty(re, "lastIndex", v) catch {};
+            }
+            if (boolField(desc, "writable")) |w| {
+                if (!re.last_index_writable and w) {
+                    throwTypeError(env, "Cannot redefine property: lastIndex");
+                    return .{ .value = .{ .void = {} } };
+                }
+                re.last_index_writable = w;
+            }
+            return .{ .value = args[0] };
+        }
+        const extras = regexpMod.ensureExtras(env, re) orelse return .{ .value = .{ .void = {} } };
+        if (!definePropertyValue(env, extras, key, desc)) {
+            return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
+    if (args[0] == .function or args[0] == .closure) {
+        if (args[2] != .js_object) {
+            throwTypeError(env, "Property descriptor must be an object");
+            return .{ .value = .{ .void = {} } };
+        }
+        const node: *Ast.Node = switch (args[0]) {
+            .function => @ptrCast(@alignCast(args[0].function)),
+            .closure => |cl| @ptrCast(@alignCast(cl.func_node)),
+            else => unreachable,
+        };
+        const bag = env.getFunctionProperties(node) catch return .{ .value = .{ .void = {} } };
+        if (!definePropertyValue(env, bag, key, args[2].js_object)) {
+            return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
     if (args[0] != .js_object) {
         throwTypeError(env, "Object.defineProperty called on non-object");
         return .{ .value = .{ .void = {} } };
@@ -500,6 +892,36 @@ pub fn DefineProperty(args: []Types.Value, env: *Types.Environment) Types.Builti
 
 /// `Object.defineProperties(obj, descriptors)`.
 pub fn DefineProperties(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len >= 2 and (args[0] == .function or args[0] == .closure) and args[1] == .js_object) {
+        var it = args[1].js_object.properties.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+            if (entry.value_ptr.* != .js_object) {
+                throwTypeError(env, "Property descriptor must be an object");
+                return .{ .value = .{ .void = {} } };
+            }
+            var one = [_]Types.Value{ args[0], .{ .string = key }, entry.value_ptr.* };
+            _ = DefineProperty(one[0..], env);
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
+    if (args.len >= 2 and args[0] == .regexp and args[1] == .js_object) {
+        var it = args[1].js_object.properties.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            if (key.len >= 2 and std.mem.eql(u8, key[0..2], "@@")) continue;
+            if (entry.value_ptr.* != .js_object) {
+                throwTypeError(env, "Property descriptor must be an object");
+                return .{ .value = .{ .void = {} } };
+            }
+            var one = [_]Types.Value{ args[0], .{ .string = key }, entry.value_ptr.* };
+            _ = DefineProperty(one[0..], env);
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+        }
+        return .{ .value = args[0] };
+    }
     if (args.len < 2 or args[0] != .js_object or args[1] != .js_object) {
         throwTypeError(env, "Object.defineProperties called on non-object");
         return .{ .value = .{ .void = {} } };
@@ -543,7 +965,7 @@ pub fn GetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.Builti
         .array => |arr| if (arr.prototype_set) arr.prototype else env.arrayPrototype(),
         .function, .closure, .generator => if (callableNode(args[0])) |node| env.getFunctionObjectPrototype(node) else env.functionPrototype(),
         .object => env.functionPrototype() orelse object_proto,
-        .regexp => env.getBuiltinPrototype("RegExp") orelse object_proto,
+        .regexp => |re| @import("../regex/regexp.zig").effectivePrototype(env, re) orelse object_proto,
         .symbol => env.getBuiltinPrototype("Symbol") orelse object_proto,
         .big_int => env.getBuiltinPrototype("BigInt") orelse object_proto,
         else => object_proto,
@@ -613,6 +1035,11 @@ pub fn SetPrototypeOf(args: []Types.Value, env: *Types.Environment) Types.Builti
             target.prototype_set = true;
             return .{ .value = args[0] };
         },
+        .regexp => |target| {
+            target.prototype = proto;
+            target.prototype_set = true;
+            return .{ .value = args[0] };
+        },
         .function, .closure, .generator => {
             const node = callableNode(args[0]) orelse {
                 throwTypeError(env, "Object.setPrototypeOf called on non-object");
@@ -642,33 +1069,54 @@ fn callableNode(value: Types.Value) ?*Ast.Node {
     };
 }
 
-pub fn Freeze(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
+pub fn Freeze(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) return .{ .value = .{ .void = {} } };
     if (args[0] == .js_object) {
         args[0].js_object.frozen = true;
         args[0].js_object.sealed = true;
         args[0].js_object.extensible = false;
     }
+    if (args[0] == .regexp) {
+        if (regexpMod.ensureExtras(env, args[0].regexp)) |extras| {
+            extras.frozen = true;
+            extras.sealed = true;
+            extras.extensible = false;
+        }
+        args[0].regexp.last_index_writable = false;
+    }
     return .{ .value = args[0] };
 }
 
-pub fn Seal(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
+pub fn Seal(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) return .{ .value = .{ .void = {} } };
     if (args[0] == .js_object) {
         args[0].js_object.sealed = true;
         args[0].js_object.extensible = false;
     }
+    if (args[0] == .regexp) {
+        if (regexpMod.ensureExtras(env, args[0].regexp)) |extras| {
+            extras.sealed = true;
+            extras.extensible = false;
+        }
+    }
     return .{ .value = args[0] };
 }
 
-pub fn PreventExtensions(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
+pub fn PreventExtensions(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len == 0) return .{ .value = .{ .void = {} } };
     if (args[0] == .js_object) args[0].js_object.extensible = false;
+    if (args[0] == .regexp) {
+        if (regexpMod.ensureExtras(env, args[0].regexp)) |extras| extras.extensible = false;
+    }
     return .{ .value = args[0] };
 }
 
 pub fn IsExtensible(args: []Types.Value, _: *Types.Environment) Types.BuiltinResult {
-    if (args.len == 0 or args[0] != .js_object) return .{ .value = .{ .boolean = false } };
+    if (args.len == 0) return .{ .value = .{ .boolean = false } };
+    if (args[0] == .regexp) {
+        return .{ .value = .{ .boolean = if (args[0].regexp.extras) |extras| extras.extensible else true } };
+    }
+    if (args[0] != .js_object) return .{ .value = .{ .boolean = false } };
     return .{ .value = .{ .boolean = args[0].js_object.extensible } };
 }
 

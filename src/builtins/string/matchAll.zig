@@ -33,11 +33,29 @@ pub fn MatchAll(args: []const Types.Value, env: *Types.Environment) Types.Builti
         .string => |ss| ss,
         else => return .{ .value = .{ .void = {} } },
     };
-    // String.prototype.matchAll delegates to RegExp.prototype[@@matchAll]
-    // when the argument is a RegExp (ES 22.2.5.8).
-    if (args[1] == .regexp) {
-        var call_args = [_]Types.Value{ args[1], args[0] };
-        return regexpMod.RegExpMatchAll(&call_args, env);
+    // String.prototype.matchAll delegates to searchValue[@@matchAll]
+    // (ES 22.2.5.8): GetMethod first, TypeError when undefined. A
+    // genuine RegExp additionally requires the global flag.
+    if (regexpMod.isObjectValue(args[1])) {
+        if (regexpMod.getSymbolMethod(env, args[1], "@@matchAll")) |method| {
+            if (env.throw_hit) return .{ .value = .{ .void = {} } };
+            if (!@import("../../evaluator.zig").isCallableValue(method)) {
+                _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "Symbol method is not callable" });
+                return .{ .value = .{ .void = {} } };
+            }
+            if (args[1] == .regexp) {
+                const flags = regexpMod.flagsStringOf(env, args[1]) orelse return .{ .value = .{ .void = {} } };
+                if (std.mem.indexOfScalar(u8, flags, 'g') == null) {
+                    _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "String.prototype.matchAll called with a non-global RegExp argument" });
+                    return .{ .value = .{ .void = {} } };
+                }
+            }
+            var call_args = [_]Types.Value{args[0]};
+            const r = @import("../../evaluator.zig").callFunctionValue(method, call_args[0..], env, args[1]) catch return .{ .value = .{ .void = {} } };
+            return .{ .value = r };
+        }
+        _ = @import("../error.zig").throwError(env, "TypeError", .{ .string = "String.prototype.matchAll called with a non-RegExp argument" });
+        return .{ .value = .{ .void = {} } };
     }
     const searchStr = valueToString(args[1], env.allocator) orelse {
         return .{ .value = .{ .void = {} } };

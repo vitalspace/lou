@@ -3,6 +3,7 @@ const Types = @import("../../types/types.zig");
 const Ast = @import("../../ast.zig");
 const Environment = @import("../../evaluator.zig").Environment;
 const throwError = @import("../error.zig").throwError;
+const staticMod = @import("../object/static.zig");
 
 fn newObject(env: *Types.Environment) ?*Ast.ObjectValue {
     const obj = Ast.ObjectValue.init(env.allocator) catch return null;
@@ -160,10 +161,37 @@ pub fn Get(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     return .{ .value = getProperty(args[0], key, env) };
 }
 
+fn sameValue(a: Types.Value, b: Types.Value) bool {
+    if (@intFromEnum(a) != @intFromEnum(b)) return false;
+    return switch (a) {
+        .js_object => a.js_object == b.js_object,
+        .array => a.array == b.array,
+        .regexp => a.regexp == b.regexp,
+        .function => a.function == b.function,
+        .closure => a.closure == b.closure,
+        .integer => a.integer == b.integer,
+        .float => a.float == b.float,
+        .string => std.mem.eql(u8, a.string, b.string),
+        .boolean => a.boolean == b.boolean,
+        .null => true,
+        .void => true,
+        else => false,
+    };
+}
+
 /// `Reflect.set(target, key, value)` — returns whether the write succeeded.
 pub fn Set(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 3 or !requireObject(env, args[0], "set")) return .{ .value = .{ .boolean = false } };
     const key = keyString(env, args[1]) orelse return .{ .value = .{ .boolean = false } };
+    const receiver: Types.Value = if (args.len >= 4) args[3] else args[0];
+    if (args.len >= 4 and !sameValue(args[0], receiver)) {
+        if (!isObjectValue(receiver)) {
+            _ = throwError(env, "TypeError", .{ .string = "Reflect.set called on non-object receiver" });
+            return .{ .value = .{ .boolean = false } };
+        }
+        const ok = staticMod.reflectOrdinarySet(env, args[0], key, args[2], receiver);
+        return .{ .value = .{ .boolean = ok } };
+    }
     return .{ .value = .{ .boolean = setProperty(args[0], key, args[2]) } };
 }
 
@@ -229,6 +257,33 @@ pub fn Apply(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
 /// `Reflect.construct(target, argsArray)` — minimal constructor call.
 pub fn Construct(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
     if (args.len < 2 or args[1] != .array) return .{ .value = .{ .void = {} } };
+    // Only actual constructors may be constructed: function
+    // declarations/expressions (not arrows/generators), builtin
+    // constructor objects, and bound functions wrapping those.
+    const is_ctor: bool = switch (args[0]) {
+        .function => |f| @as(*Ast.Node, @ptrCast(@alignCast(f))).* == .FunctionDeclaration,
+        .closure => |cl| @as(*Ast.Node, @ptrCast(@alignCast(cl.func_node))).* == .FunctionDeclaration,
+        .object => true,
+        .js_object => |o| @import("../function/function.zig").isBoundFunction(o),
+        else => false,
+    };
+    if (!is_ctor) {
+        _ = throwError(env, "TypeError", .{ .string = "Target is not a constructor" });
+        return .{ .void = {} };
+    }
+    if (args.len >= 3 and args[2] != .void) {
+        const nt_is_ctor: bool = switch (args[2]) {
+            .function => |f| @as(*Ast.Node, @ptrCast(@alignCast(f))).* == .FunctionDeclaration,
+            .closure => |cl| @as(*Ast.Node, @ptrCast(@alignCast(cl.func_node))).* == .FunctionDeclaration,
+            .object => true,
+            .js_object => |o| @import("../function/function.zig").isBoundFunction(o),
+            else => false,
+        };
+        if (!nt_is_ctor) {
+            _ = throwError(env, "TypeError", .{ .string = "newTarget is not a constructor" });
+            return .{ .void = {} };
+        }
+    }
     const obj = newObject(env) orelse return .{ .value = .{ .void = {} } };
     const this_val = Types.Value{ .js_object = obj };
     const callFn = @import("../../evaluator.zig").callFunctionValue;

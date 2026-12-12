@@ -59,6 +59,10 @@ pub const Node = struct {
     lookbehind: LookbehindNode,
     word_boundary_value: bool,
     backref_index: u32,
+    /// For a named backreference whose name is shared by several groups
+    /// (duplicate named captures in disjoint alternatives), all group
+    /// indices bearing the name. Empty for ordinary backreferences.
+    backref_indices: []const u32 = &.{},
     /// Inline flag modifiers: bit 0 = i, bit 1 = m, bit 2 = s.
     modifier_set: u8 = 0,
     modifier_clear: u8 = 0,
@@ -99,6 +103,9 @@ pub const Ast = struct {
             if (node.node_type == .char_class and node.char_class.ranges.len > 0) {
                 self.allocator.free(node.char_class.ranges);
             }
+            if (node.backref_indices.len > 0) {
+                self.allocator.free(node.backref_indices);
+            }
         }
         self.nodes.deinit(self.allocator);
     }
@@ -112,6 +119,7 @@ pub const Ast = struct {
         lookbehind: LookbehindNode = .{ .positive = true },
         word_boundary_value: bool = true,
         backref_index: u32 = 0,
+        backref_indices: []const u32 = &.{},
         modifier_set: u8 = 0,
         modifier_clear: u8 = 0,
         children: []u32 = &.{},
@@ -128,6 +136,7 @@ pub const Ast = struct {
             .lookbehind = options.lookbehind,
             .word_boundary_value = options.word_boundary_value,
             .backref_index = options.backref_index,
+            .backref_indices = options.backref_indices,
             .modifier_set = options.modifier_set,
             .modifier_clear = options.modifier_clear,
             .children = options.children,

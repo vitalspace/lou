@@ -466,6 +466,63 @@ pub fn DateToJSON(args: []Types.Value, env: *Types.Environment) Types.BuiltinRes
     return DateToISOString(args, env);
 }
 
+/// `Date.prototype.toUTCString()` — `Day Mon DD YYYY HH:MM:SS GMT` in UTC.
+pub fn DateToUTCString(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const ts = requireDate(args) orelse {
+        // Invalid Date still formats (only non-Date receivers are rejected).
+        if (args.len > 0 and args[0] == .js_object) {
+            const tag = args[0].js_object.slotGet("@@type");
+            if (tag != null and tag.?.string.len >= 4 and std.mem.eql(u8, tag.?.string[0..4], "Date")) {
+                const buf = env.allocator.dupe(u8, "Invalid Date") catch return .{ .value = .{ .void = {} } };
+                env.owned_strings.append(env.allocator, buf) catch {};
+                return .{ .value = .{ .string = buf } };
+            }
+        }
+        return .{ .value = .{ .void = {} } };
+    };
+    const p = DateUtils.partsFromTimestamp(ts);
+    const buf = std.fmt.allocPrint(env.allocator, "{s}, {d:0>2} {s} {d} {d:0>2}:{d:0>2}:{d:0>2} GMT", .{
+        DateUtils.DAY_NAMES[p.weekday],
+        p.day,
+        DateUtils.MONTH_NAMES[p.month],
+        p.year,
+        p.hour,
+        p.minute,
+        p.second,
+    }) catch return .{ .value = .{ .void = {} } };
+    env.owned_strings.append(env.allocator, buf) catch {};
+    return .{ .value = .{ .string = buf } };
+}
+
+/// `Date.prototype.getYear()` — local year minus 1900 (legacy).
+pub fn DateGetYear(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    _ = env;
+    const ts = requireDate(args) orelse return .{ .value = .{ .void = {} } };
+    const p = DateUtils.partsFromTimestampLocal(ts);
+    return .{ .value = .{ .integer = p.year - 1900 } };
+}
+
+/// `Date.prototype.setYear(year)` — legacy form of setFullYear(year + 1900)
+/// for years 0-99 (1900+year), plain year+1900 otherwise per spec
+/// (2-digit years map into 1900-1999 only when 0 <= year <= 99).
+pub fn DateSetYear(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    if (args.len < 2) return DateSetFullYear(args, env);
+    const year_num: f64 = switch (args[1]) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        else => return DateSetFullYear(args, env),
+    };
+    const y = @trunc(year_num);
+    if (std.math.isNan(y) or y < -4.0e15 or y > 4.0e15) return DateSetFullYear(args, env);
+    const full_year: i64 = if (y >= 0 and y <= 99) @as(i64, @intFromFloat(y)) + 1900 else @intFromFloat(y);
+    var buf: [8]Types.Value = undefined;
+    buf[0] = args[0];
+    buf[1] = .{ .integer = full_year };
+    const extra = @min(args.len - 2, 6);
+    for (args[2 .. 2 + extra], 0..) |a, i| buf[2 + i] = a;
+    return DateSetFullYear(buf[0 .. 2 + extra], env);
+}
+
 test "Date prototype getters" {
     const allocator = std.testing.allocator;
     var env = try @import("../../evaluator.zig").Environment.init(allocator, null);

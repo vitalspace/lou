@@ -9,9 +9,66 @@ pub const HANDLER_KEY = "@@proxy_handler";
 
 const PROXY_METHODS = [_]Types.BuiltinMethod{};
 
+/// `Proxy.revocable(target, handler)` — creates a proxy plus a `revoke`
+/// function that permanently disables it (every trap then throws).
+pub fn ProxyRevocable(args: []Types.Value, env: *Types.Environment) Types.BuiltinResult {
+    const fail: Types.BuiltinResult = .{ .value = .{ .void = {} } };
+    if (args.len < 2 or !isObjectLike(args[0]) or !isObjectLike(args[1])) {
+        _ = throwError(env, "TypeError", .{ .string = "Cannot create proxy with a non-object as target or handler" });
+        return fail;
+    }
+    const created = ProxyConstructor(args, env);
+    if (created != .value or created.value == .void) return fail;
+    const proxy = created.value;
+
+    const revoke_obj = Types.ObjectValue.init(env.allocator) catch return fail;
+    errdefer revoke_obj.deinit();
+    env.objects.append(env.allocator, revoke_obj) catch {
+        revoke_obj.deinit();
+        return fail;
+    };
+    revoke_obj.slotSet("@@native", .{ .string = "ProxyRevoke" }) catch {};
+    revoke_obj.slotSet("@@callable", .{ .boolean = true }) catch {};
+    revoke_obj.slotSet("@@proxy", proxy) catch {};
+    revoke_obj.properties.put("name", .{ .string = "revoke" }) catch return fail;
+    revoke_obj.setDescriptor("name", .{ .writable = false, .enumerable = false, .configurable = true }) catch return fail;
+    revoke_obj.properties.put("length", .{ .integer = 0 }) catch return fail;
+    revoke_obj.setDescriptor("length", .{ .writable = false, .enumerable = false, .configurable = true }) catch return fail;
+
+    const result = Types.ObjectValue.init(env.allocator) catch return fail;
+    errdefer result.deinit();
+    env.objects.append(env.allocator, result) catch {
+        result.deinit();
+        return fail;
+    };
+    result.properties.put("proxy", proxy) catch {};
+    result.properties.put("revoke", .{ .js_object = revoke_obj }) catch {};
+    result.setDescriptor("proxy", .{ .writable = true, .enumerable = true, .configurable = true }) catch {};
+    result.setDescriptor("revoke", .{ .writable = true, .enumerable = true, .configurable = true }) catch {};
+    return .{ .value = .{ .js_object = result } };
+}
+
+/// True when `value` is a proxy whose `revoke()` has run.
+pub fn isRevokedProxy(value: Types.Value) bool {
+    if (!isProxy(value)) return false;
+    const flag = value.js_object.slotGet("@@revoked") orelse return false;
+    return flag == .boolean and flag.boolean;
+}
+
+/// Disable a proxy created by `Proxy.revocable` (idempotent).
+pub fn revokeProxy(proxy: Types.Value) void {
+    if (!isProxy(proxy)) return;
+    proxy.js_object.slotSet("@@revoked", .{ .boolean = true }) catch {};
+    proxy.js_object.slotSet(TARGET_KEY, .{ .null = {} }) catch {};
+    proxy.js_object.slotSet(HANDLER_KEY, .{ .null = {} }) catch {};
+}
+
 pub const PROXY_OBJECT = Types.BuiltinObjectImpl{
     .name = "Proxy",
     .methods = &PROXY_METHODS,
+    .statics = &.{
+        .{ .name = "revocable", .func = ProxyRevocable, .length = 2 },
+    },
     .properties = &.{
         .{ .name = "name", .value = Types.Value{ .string = "Proxy" } },
     },
