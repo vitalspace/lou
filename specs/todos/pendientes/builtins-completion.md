@@ -1,7 +1,38 @@
 # Builtins completion (modern ECMAScript)
 
 ## status
-🟡 PARCIAL (2026-12-10) — `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
+🟡 PARCIAL (2026-12-11) — auditoría completa de `length`/`name` contra Node
+cerrada (tabla central `builtinMethodLength`/`builtinFunctionLength` en
+`src/types/types.zig`, cableada en los tres sitios de creación de stubs;
+`Object.prototype` stubs con metadatos, helpers `call`/`apply`/`bind` con
+`name`/`length`, funciones globales host (`parseInt`, `structuredClone`, …)
+con `name`/`length`, `Symbol` y `Function.prototype` con metadatos;
+fixture `builtin-lengths`). Métodos que faltaban implementados:
+`String.prototype` HTML wrappers (Annex B) y alias `trimLeft`/`trimRight`,
+`Date.prototype.toUTCString`/`toGMTString` (mismo objeto de función),
+`getYear`/`setYear`, `Object.prototype.isPrototypeOf`/`__defineGetter__`/
+`__defineSetter__`/`__lookupGetter__`/`__lookupSetter__`/`toLocaleString`
+y accesor `__proto__`, `Array.prototype.toLocaleString` (locales reenviados
+a cada elemento), `@@isConcatSpreadable` en `concat` (con props-símbolo en
+extras de arrays), `Proxy.revocable` (con guarda de revocación en traps),
+`JSON.rawJSON`/`isRawJSON`, `Math.f16round`, `SharedArrayBuffer.prototype.grow`
+(+ opciones `maxByteLength` en su constructor), `RegExp.prototype.compile`,
+`Error.captureStackTrace`/`stackTraceLimit`, `Intl.*.supportedLocalesOf`
+con canonicalización y filtro por idioma soportado, getters de datos de
+`Intl.Locale` (`getCollations`/`getHourCycles`/`getNumberingSystems`/
+`getTimeZones`/`getTextInfo`), `Intl.DurationFormat` completo
+(format/formatToParts/resolvedOptions, estilos long/short/narrow en `en`
+y `de`, signos, `numberingSystem`), `SuppressedError` y
+`AsyncDisposableStack` (con `@@asyncDispose`, `@@dispose` en
+`DisposableStack` y accesores `disposed`; fixtures `object-proto-legacy`,
+`intl-duration-format`, `suppressed-error`, `missing-statics`). La sonda
+directa de autorreferencias (typeof/name/length de ~670 rutas) solo difiere
+de Node en artefactos internos de Node (`Error.prepareStackTrace`,
+`structuredClone.prototype`), en `Temporal` (extra de Lou, Node lo exige
+tras flag) y en la sintaxis permisiva `RegExp.$``/`$'` (Node la rechaza al
+parsear; el acceso por corchetes funciona vía las props legacy existentes).
+
+Bloque anterior (2026-12-10): `Array.fromAsync`, `Intl.PluralRules`/`Segmenter`,
 `Number.prototype.toLocaleString`, typed arrays genéricos, `Float16Array`,
 hex/base64, `ArrayBuffer` resizable, `DataView` completo, `Atomics`,
 `structuredClone` con transferencia y `toLocaleString` con locale están
@@ -104,7 +135,12 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
   `Symbol.prototype.toString/valueOf` (fixture `symbols`).
 - ✅ `Promise.try`.
 - ✅ `RegExp.escape` (ES2025), con escapes hex para el primer carácter alfanumérico, sintaxis, `/` y whitespace.
-- ✅ `Number.prototype.toLocaleString` (delega en la negociación de locale de `Intl`).
+- ✅ `Number.prototype.toLocaleString` (delega en la negociación de locale de `Intl`), con validación de locale (`RangeError` como Node).
+- ✅ `Proxy.revocable` con `revoke()` idempotente y traps bloqueados tras revocar.
+- ✅ `JSON.rawJSON`/`JSON.isRawJSON` (texto JSON escalar validado como Node; `stringify` emite el texto crudo).
+- ✅ `Math.f16round` (round-to-nearest binary16).
+- ✅ `Error.captureStackTrace` y `Error.stackTraceLimit` (API Node).
+- ✅ Metadatos `name`/`length` de todas las builtins verificados contra Node con la tabla central `builtinMethodLength` (fixture `builtin-lengths`).
 
 ### B. Colecciones
 - ✅ `Set.prototype.union`, `intersection`, `difference`, `symmetricDifference`,
@@ -121,6 +157,14 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Function.prototype.name`/`length` (incluidas funciones `bind`eadas y
   arrows anónimas) y `toString` con representación estable (`function () {
   [native code] }`); la reconstrucción del source exacto queda fuera de alcance.
+- ✅ `Object.prototype.isPrototypeOf`, `__defineGetter__`/`__defineSetter__`,
+  `__lookupGetter__`/`__lookupSetter__`, `toLocaleString` (delega en el
+  `toString` del receptor) y el accesor Annex B `__proto__` (get/set con
+  chequeo de ciclos); stubs del prototipo con `name`/`length` (fixture
+  `object-proto-legacy`).
+- ✅ `Error.prototype.message` (`""` en cada prototipo de error) y
+  `SuppressedError` (ES2025: `error`/`suppressed` no enumerables, cadena a
+  `Error.prototype`; fixture `suppressed-error`).
 
 ### D. Arrays y strings
 - ✅ Holes/elisión, `thisArg`, métodos que mutan vs copian y métodos genéricos
@@ -135,6 +179,16 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `String.prototype.localeCompare` con locale, `sensitivity`, `numeric` e `ignorePunctuation` (fixture `locale-compare`).
 - ✅ Tagged templates y template objects (segmentos `raw`), incluida la caché
   por sitio y los descriptores congelados (fixture `tagged-template-cache`).
+- ✅ `String.prototype` HTML wrappers Annex B (`anchor`, `big`, `blink`,
+  `bold`, `fixed`, `fontcolor`, `fontsize`, `italics`, `link`, `small`,
+  `strike`, `sub`, `sup`) con escape de comillas y `RequireObjectCoercible`;
+  alias `trimLeft`/`trimRight` (mismo `name` que `trimStart`/`trimEnd`).
+- ✅ `Date.prototype.toUTCString`/`toGMTString` (idéntico objeto de función),
+  `getYear`/`setYear` legacy (años 0–99 → 1900+).
+- ✅ `Array.prototype.toLocaleString(locales, options)` reenviando los
+  argumentos a cada elemento y uniendo con `,`; `@@isConcatSpreadable`
+  honrado por `concat` (arrays y objetos array-like), con props-símbolo de
+  arrays en `extras` (fixture `object-proto-legacy`).
 
 ### E. Typed arrays, ArrayBuffer y structuredClone
 - ✅ `%TypedArray%.prototype`: `findLast`, `findLastIndex`, `lastIndexOf`,
@@ -146,6 +200,19 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
 - ✅ `Atomics` (load/store/add/sub/and/or/xor/exchange/compareExchange/isLockFree/notify/pause, `wait` no bloqueante y soporte BigInt64/BigUint64) y `SharedArrayBuffer.prototype.slice` llamable. `wait` con timeout y `waitAsync` con timers reales del event loop. Sin workers, `wait` sin timeout devuelve `timed-out` en vez de colgarse.
 - ✅ `ArrayBuffer` resizable real (`maxByteLength`, `resize`, vistas length-tracking y transferencia que preserva resizability) y `DataView` completo (todos los tipos, tracking y buffer detachado).
 - ✅ `structuredClone`: transferencia de `ArrayBuffer`, detach de las vistas, duplicados, buffers detachados y errores de tipo.
+- ✅ `SharedArrayBuffer.prototype.grow` y opciones `{maxByteLength}` en el
+  constructor (buffers fijos rechazan con el `TypeError` de Node).
+- ✅ `RegExp.prototype.compile(pattern, flags)` Annex B (reparseo en sitio,
+  `lastIndex` a 0, errores de sintaxis como `SyntaxError`).
+- ✅ `Intl.DurationFormat` (format/formatToParts/resolvedOptions;
+  long/short/narrow en `en` y `de`, signo único, `numberingSystem` vía ICU),
+  `Intl.*.supportedLocalesOf` y getters de `Intl.Locale`
+  (`getCollations`/`getHourCycles`/`getNumberingSystems`/`getTimeZones`/
+  `getTextInfo`); fixture `intl-duration-format`.
+- ✅ `AsyncDisposableStack` (`disposeAsync`/`@@asyncDispose`/`move`/
+  `disposed`, promesa rechazada con el primer error o `SuppressedError`
+  encadenado) y entradas `@@dispose`/`disposed` de `DisposableStack`;
+  fixture `suppressed-error`.
 
 ## Estrategia
 
@@ -187,6 +254,21 @@ Ver `tests/compat/array-from-async.lou` e `intl-expanded.lou`.
   CLDR (patterns compartidos, partes `shared`/`startRange`/`endRange`).
 - ✅ `tests/compat/intl-format-getters.js` / `.lou` cubre los getters
   bound de `format`/`compare` y `formatRange` como método plano.
+- ✅ `tests/compat/builtin-lengths.js` / `.lou` — matriz `typeof`/`name`/
+  `length` de statics, métodos de prototipo, métodos de `Object.prototype`,
+  helpers `call`/`apply`/`bind` y globales host, verificada contra Node.
+- ✅ `tests/compat/object-proto-legacy.js` / `.lou` — `isPrototypeOf`,
+  accessors `__define*`/`__lookup*`, `__proto__`, delegación
+  `toLocaleString`, `Array.prototype.toLocaleString`, `@@isConcatSpreadable`.
+- ✅ `tests/compat/intl-duration-format.js` / `.lou` — `DurationFormat`
+  (format/parts/resolvedOptions en `en`/`de`), `supportedLocalesOf` y
+  getters de datos de `Intl.Locale`.
+- ✅ `tests/compat/suppressed-error.js` / `.lou` — `SuppressedError`,
+  `DisposableStack` (`disposed`, `@@dispose`) y `AsyncDisposableStack`.
+- ✅ `tests/compat/missing-statics.js` / `.lou` — `Proxy.revocable`,
+  `JSON.rawJSON`/`isRawJSON`, `Math.f16round`, `SharedArrayBuffer.grow`,
+  `RegExp.prototype.compile`, `Error.captureStackTrace`, wrappers HTML de
+  `String` y legados de `Date`.
 - ⏭️ `tests/compat/weak-gc.js` / `.lou` — casos de recolección reales,
   declarados `@skip-if-no-gc` (SKIP=1 por diseño hasta que haya GC).
 - Unit tests por builtin en `src/builtins/`.

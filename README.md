@@ -7,7 +7,7 @@
 
   <p>
     <img alt="Zig 0.17.1" src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white&style=flat-square" />
-    <img alt="190 compatibility fixtures passing" src="https://img.shields.io/badge/compat-190%20fixtures%20passing-2ea44f?style=flat-square" />
+    <img alt="206 compatibility fixtures passing" src="https://img.shields.io/badge/compat-206%20fixtures%20passing-2ea44f?style=flat-square" />
     <img alt="Node console parity" src="https://img.shields.io/badge/console-Node%20parity-339933?logo=node.js&logoColor=white&style=flat-square" />
   </p>
 </div>
@@ -17,8 +17,8 @@ implemented in **Zig 0.17.1**. It combines a bytecode VM with a tree-walking
 evaluator, a type checker for `.lou`/`.ts` files, and a console implementation
 that follows Node's `util.inspect` output.
 
-Current verified status (2026-12-10): **190/190 compatibility
-fixtures pass**, `zig build test` is green, and the fresh Test262 adoption run
+Current verified status (2026-12-11): **206/207 compatibility
+fixtures pass** (1 SKIP by design: `weak-gc`, needs a tracing GC), `zig build test` is green, and the fresh Test262 adoption run
 is **18,122 PASS / 24,382 (74.3%)** with 6,251 FAIL and 9 CRASH. Test262 is
 not yet at parity; the remaining clusters are tracked in
 [`specs/todos/test262-coverage.md`](specs/todos/test262-coverage.md) and the
@@ -206,7 +206,7 @@ zig build test
 
 Current status:
 
-- **190** JavaScript compatibility fixtures pass against Node.
+- **206** JavaScript compatibility fixtures pass against Node (207 total; `weak-gc` is SKIP by design until a tracing GC exists).
 - The Zig unit suite passes as part of `zig build test` (see `Build Summary`
   for the exact step count on your Zig version).
 - Dedicated suites: `tests/ts/run.sh` (TypeScript/`tsconfig`), `tests/modules/run.sh`

@@ -28,9 +28,9 @@
 // Test 3: disposed getter
 {
     const stack = new DisposableStack();
-    console.log("before:false");
+    console.log("before:" + stack.disposed);
     stack.dispose();
-    console.log("after:true");
+    console.log("after:" + stack.disposed);
 }
 
 // Test 4: Move resources to new stack
@@ -39,7 +39,7 @@
     const stack1 = new DisposableStack();
     stack1.defer(() => results.push("from-move"));
     const stack2 = stack1.move();
-    console.log("old-disposed:" + (stack1.getDisposed() ? "true" : "false"));
+    console.log("old-disposed:" + stack1.disposed);
     stack2.dispose();
     console.log(results.join(","));
 }
